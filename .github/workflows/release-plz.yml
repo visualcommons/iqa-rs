@@ -23,8 +23,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust toolchain
+        # release-plz also runs cargo in copies outside this checkout; the
+        # exported variable keeps the pin in force there.
+        run: |
+          rustup toolchain install
+          echo "RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Run release-plz
         uses: release-plz/action@v0.5
         with:
@@ -48,8 +52,12 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust toolchain
+        # release-plz also runs cargo in copies outside this checkout; the
+        # exported variable keeps the pin in force there.
+        run: |
+          rustup toolchain install
+          echo "RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
       - name: Run release-plz

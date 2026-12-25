@@ -11,6 +11,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "build.rs"
+      - "rust-toolchain.toml"
       - "third_party/**"
       - "scripts/check-size.sh"
       - ".github/workflows/size.yml"
@@ -27,7 +28,8 @@ jobs:
         with:
           # ssimulacra2 + highway sources are needed for the FFI combos.
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
       - name: Measure size & verify FFI compiles away
