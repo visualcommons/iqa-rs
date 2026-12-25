@@ -82,25 +82,43 @@ macro_rules! pixel_format {
 
 pixel_format!(
     /// 8-bit sRGB, three channels per pixel (R, G, B).
-    Srgb8, u8, Channels::Rgb, ColorSpace::Srgb
+    Srgb8,
+    u8,
+    Channels::Rgb,
+    ColorSpace::Srgb
 );
 pixel_format!(
     /// 16-bit sRGB, three channels per pixel (R, G, B).
-    Srgb16, u16, Channels::Rgb, ColorSpace::Srgb
+    Srgb16,
+    u16,
+    Channels::Rgb,
+    ColorSpace::Srgb
 );
 pixel_format!(
     /// 8-bit grayscale, one channel per pixel.
-    Gray8, u8, Channels::Gray, ColorSpace::Grayscale
+    Gray8,
+    u8,
+    Channels::Gray,
+    ColorSpace::Grayscale
 );
 pixel_format!(
     /// 16-bit grayscale, one channel per pixel.
-    Gray16, u16, Channels::Gray, ColorSpace::Grayscale
+    Gray16,
+    u16,
+    Channels::Gray,
+    ColorSpace::Grayscale
 );
 pixel_format!(
     /// 8-bit sRGB with an alpha channel, four channels per pixel (R, G, B, A).
-    Rgba8, u8, Channels::Rgba, ColorSpace::Srgb
+    Rgba8,
+    u8,
+    Channels::Rgba,
+    ColorSpace::Srgb
 );
 pixel_format!(
     /// 16-bit sRGB with an alpha channel, four channels per pixel (R, G, B, A).
-    Rgba16, u16, Channels::Rgba, ColorSpace::Srgb
+    Rgba16,
+    u16,
+    Channels::Rgba,
+    ColorSpace::Srgb
 );
