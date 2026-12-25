@@ -116,3 +116,17 @@ required-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m"
 # valid build; name the metric set explicitly and pin the vendored backend so
 # docs.rs needs no system library (the vendored C++ ships in the published crate).
 features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "ssimulacra2", "butteraugli", "vendored-lcms2"]
+
+# Line tables only for workspace crates and no debug info for Rust dependencies,
+# so Rust debug info does not pile up in `target/` under fast iteration. (The
+# vendored C++ that build.rs compiles still gets cc's full `-g`, because cargo
+# only tells it whether debug info is on.) Workspace backtraces keep file:line;
+# dependency frames keep symbol names but lose file:line. `cargo test` inherits
+# both settings. For full debug info, use `CARGO_PROFILE_DEV_DEBUG=2`
+# (workspace) and `cargo --config 'profile.dev.package."*".debug=2' ...`
+# (dependencies).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
