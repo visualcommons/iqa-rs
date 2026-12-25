@@ -4,10 +4,9 @@
 # deliberately broken (mutated) copy of a metric still passes the tests, the
 # suite has a hole. See the "Mutation testing" section in the README.
 #
-# Feature selection differs per metric (the crate cannot build with
-# `--all-features` because the lcms2 backends are mutually exclusive), so it is
-# passed on the command line by the `mutants-*` recipes in the justfile rather
-# than pinned here.
+# Feature selection differs per metric, so that each run rebuilds only what its
+# metric needs. It is passed on the command line by the `mutants-*` recipes in
+# the justfile rather than pinned here.
 
 # The suite builds vendored C/C++ for the FFI metrics, so give the auto-derived
 # per-mutant test timeout generous headroom to avoid false timeouts.

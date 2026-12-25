@@ -221,8 +221,8 @@ Each metric is gated behind its own Cargo feature:
 | `ciede2000`      | yes     | Native Rust; CIEDE2000 (ΔE₀₀) mean color difference over sRGB→CIELAB (D65).                                        |
 | `ssimulacra2`    | yes     | Binds the vendored C++ reference; see the build requirements below.                                                |
 | `butteraugli`    | yes     | Binds vendored libjxl C++; shares the same native build as `ssimulacra2`.                                          |
-| `vendored-lcms2` | yes     | Builds the `lcms2` dependency from vendored source — no system lib needed. Mutually exclusive with `system-lcms2`. |
-| `system-lcms2`   | no      | Links a system `lcms2` via `pkg-config` instead. Mutually exclusive with `vendored-lcms2` — enable exactly one.    |
+| `vendored-lcms2` | yes     | Builds the `lcms2` dependency from vendored source — no system lib needed. Ignored when `system-lcms2` is on.      |
+| `system-lcms2`   | no      | Links a system `lcms2` via `pkg-config` instead. Wins when `vendored-lcms2` is also enabled.                       |
 
 **Every metric is enabled by default for convenience** — `cargo add iqa`
 gets you the full set. Some metrics (such as `ssimulacra2`) bind native C/C++
@@ -251,8 +251,9 @@ which `iqa` **vendors and builds from source by default** (the `vendored-lcms2`
 feature) — there is no system library to install.
 
 If you would rather link a system `lcms2` (for example, as a distro packager),
-turn the vendored feature off and enable `system-lcms2`, which locates the
-library via `pkg-config`:
+enable `system-lcms2`, which locates the library via `pkg-config`. It wins when
+both backends are enabled, so the default features may stay on; `iqa` 1.2.1 and
+earlier reject that combination and need the vendored feature turned off, as here:
 
 ```toml
 [dependencies]
@@ -335,9 +336,8 @@ just mutants                  # PSNR, SSIM, DSSIM
 just mutants-sweep            # the remaining metrics (slow: rebuilds vendored C/C++)
 ```
 
-Features are scoped per metric because the crate cannot build with
-`--all-features` (the `lcms2` backends are mutually exclusive). `cargo-mutants`
-is a developer tool, run on demand rather than in CI, and is not a crate
+Features are scoped per metric so each run rebuilds only what its metric needs.
+`cargo-mutants` is a developer tool, run on demand rather than in CI, and is not a crate
 dependency, so it has no effect on the published crate.
 
 ### Releasing
