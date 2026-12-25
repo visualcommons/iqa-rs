@@ -33,9 +33,8 @@ size:
 # --- Mutation testing -------------------------------------------------------
 # Install once with `cargo install cargo-mutants`. A surviving (MISSED) mutant
 # is a hole in the suite; the bar is zero survivors except the documented
-# equivalents in `.cargo/mutants.toml`. Features are scoped per metric because
-# the crate cannot build with `--all-features` (the lcms2 backends are
-# mutually exclusive).
+# equivalents in `.cargo/mutants.toml`. Features are scoped per metric so each
+# run rebuilds only what its metric needs.
 
 # Mutation-test PSNR.
 mutants-psnr:

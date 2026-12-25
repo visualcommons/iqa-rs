@@ -29,6 +29,17 @@ jobs:
         run: cargo test --no-default-features --features full,vendored-lcms2
       - name: Test (system lcms2 backend)
         run: cargo test --no-default-features --features full,system-lcms2
+      # Both backends enabled: the system one must win, so the vendored archive
+      # must not be built. The separate target directory keeps the archive from
+      # the vendored step above out of the search.
+      - name: Test (all features, system lcms2 wins)
+        run: |
+          cargo test --all-features --target-dir target/all-features
+          archives=$(find target/all-features -name liblcms2.a)
+          if [ -n "$archives" ]; then
+            echo "::error::vendored lcms2 was built although system-lcms2 is enabled: $archives"
+            exit 1
+          fi
       # iqa-cli is a separate workspace member; bare cargo above targets only the
       # root `iqa` package, so lint and test it explicitly. It builds `iqa` with
       # default features (vendored lcms2), so it needs the submodules above.

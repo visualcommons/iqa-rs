@@ -5,3 +5,12 @@
 # "every release is tagged" guarantee is explicit rather than implicit.
 git_tag_enable = true
 git_release_enable = true
+
+[[package]]
+name = "iqa"
+# Without a list, cargo-semver-checks enables every feature in both versions.
+# The published 1.2.1 baseline refuses to build with both lcms2 backends on, so
+# name every metric and the vendored backend. Once a release that accepts both
+# backends is the baseline, the list still keeps the release PR job free of a
+# system lcms2; a metric outside `full` has to be added here to be checked.
+semver_check_features = [["full", "vendored-lcms2"]]

@@ -23,17 +23,14 @@ mod native {
     use std::path::{Path, PathBuf};
     use std::{env, fs};
 
-    // The libjxl color management both metrics use needs exactly one lcms2
-    // backend. Cargo features are additive, so a plain pair of flags could be
-    // both enabled (e.g. `--all-features`) or both disabled; neither is a valid
-    // build. These guards make the choice a structural XOR: enable exactly one.
-    #[cfg(all(feature = "vendored-lcms2", feature = "system-lcms2"))]
-    compile_error!(
-        "features `vendored-lcms2` and `system-lcms2` are mutually exclusive: enable exactly one"
-    );
+    // The libjxl color management both metrics use links one lcms2 backend.
+    // Cargo unifies features across a dependency graph, so both can end up
+    // enabled (two dependants with different choices, or `--all-features`):
+    // `system-lcms2` then wins, because `vendored-lcms2` is on by default and
+    // the system library is only ever an explicit request.
     #[cfg(not(any(feature = "vendored-lcms2", feature = "system-lcms2")))]
     compile_error!(
-        "the `ssimulacra2`/`butteraugli` metrics need an lcms2 backend: enable exactly one of \
+        "the `ssimulacra2`/`butteraugli` metrics need an lcms2 backend: enable \
          `vendored-lcms2` or `system-lcms2`"
     );
 
@@ -183,17 +180,15 @@ mod native {
 
     /// Resolves the lcms2 header include directories for the jxl build.
     ///
-    /// The vendored and system backends are mutually exclusive (the
-    /// `compile_error!` guards above reject both-on and both-off). The system
-    /// variant additionally excludes `vendored-lcms2` so that an erroneous
-    /// both-on build emits only the XOR error, not a duplicate-definition one.
-    #[cfg(feature = "vendored-lcms2")]
+    /// `system-lcms2` takes precedence, so the vendored variant is compiled only
+    /// without it.
+    #[cfg(all(feature = "vendored-lcms2", not(feature = "system-lcms2")))]
     fn lcms2_include_dirs(lcms2: &Path) -> Vec<PathBuf> {
         assert_submodule(&lcms2.join("include/lcms2.h"), "lcms2");
         vec![lcms2.join("include")]
     }
 
-    #[cfg(all(feature = "system-lcms2", not(feature = "vendored-lcms2")))]
+    #[cfg(feature = "system-lcms2")]
     fn lcms2_include_dirs(_lcms2: &Path) -> Vec<PathBuf> {
         pkg_config::Config::new()
             .cargo_metadata(false)
@@ -207,7 +202,7 @@ mod native {
     /// lcms2 is plain C (unlike the C++ jxl subset), so it gets its own
     /// `cc::Build`. The math library is added explicitly: lcms2 calls `pow`/
     /// `sqrt`, and a static C archive does not pull `libm` in on its own.
-    #[cfg(feature = "vendored-lcms2")]
+    #[cfg(all(feature = "vendored-lcms2", not(feature = "system-lcms2")))]
     fn link_lcms2(lcms2: &Path) {
         let mut build = cc::Build::new();
         // Vendored code, not ours to fix; silence its warnings like the rest.
@@ -225,7 +220,7 @@ mod native {
         }
     }
 
-    #[cfg(all(feature = "system-lcms2", not(feature = "vendored-lcms2")))]
+    #[cfg(feature = "system-lcms2")]
     fn link_lcms2(_lcms2: &Path) {
         // Re-probe with cargo metadata enabled so the link directives are
         // emitted last in the link line.
