@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "numpy==2.5.5",
+# ]
+# ///
 #
 # gen-psnrhvs-goldens.py — a no-dependency cross-check of the PSNR-HVS-M goldens.
 #
@@ -9,12 +15,12 @@
 # uses, its DC-exempt masking threshold, and the 255^2/MSE dB conversion), written
 # separately from both the Rust and the .m. It exists so the goldens can be
 # re-derived without Octave and so a third implementation has to agree — it
-# reproduces the reference values exactly.
+# prints the same goldens.
 #
 # It reads the committed grayscale PGM fixtures and prints the Rust `GOLDENS`
 # table to paste into tests/psnr_hvs_m_reference.rs.
 #
-#   python3 scripts/gen-psnrhvs-goldens.py
+#   uv run scripts/gen-psnrhvs-goldens.py
 #
 # Regenerate the fixtures first if they changed:
 #   cargo test --features psnr-hvs-m --test psnr_hvs_m_reference \
@@ -66,10 +72,13 @@ CASES = [
     ("gradient_hi", "gradient_ref.pgm", "gradient_hi.pgm"),
     ("solid_dist", "solid_ref.pgm", "solid_dist.pgm"),
     ("texture_dist", "texture_ref.pgm", "texture_dist.pgm"),
+    ("odd_rect", "odd_rect_ref.pgm", "odd_rect_dist.pgm"),
+    ("sixteen_bit", "sixteen_bit_ref.pgm", "sixteen_bit_dist.pgm"),
 ]
 
 
 def read_pgm(path):
+    """Reads a binary (P5) PGM into an (h, w) float64 array on a 0..255 scale."""
     with open(path, "rb") as f:
         data = f.read()
     if data[:2] != b"P5":
@@ -87,10 +96,11 @@ def read_pgm(path):
         while data[idx] not in b" \t\n\r":
             idx += 1
         fields.append(int(data[start:idx]))
-    w, h, _maxv = fields
-    idx += 1
-    buf = np.frombuffer(data[idx : idx + w * h], dtype=np.uint8).astype(np.float64)
-    return buf.reshape(h, w)
+    w, h, maxv = fields
+    idx += 1  # exactly one whitespace byte follows maxval
+    dtype = np.dtype(">u2") if maxv > 255 else np.dtype(np.uint8)
+    buf = np.frombuffer(data, dtype=dtype, count=w * h, offset=idx)
+    return buf.reshape(h, w) / (maxv / 255.0)
 
 
 def dct_basis():
@@ -160,7 +170,7 @@ def main():
     for label, ref, dist in CASES:
         a = read_pgm(os.path.join(FIXTURE_DIR, ref))
         b = read_pgm(os.path.join(FIXTURE_DIR, dist))
-        print(f'    ("{label}", {psnr_hvs_m(a, b):.6f}),')
+        print(f'    ("{label}", {psnr_hvs_m(a, b):.10f}),')
     print("];")
 
 

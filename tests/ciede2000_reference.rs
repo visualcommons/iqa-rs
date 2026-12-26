@@ -9,19 +9,21 @@
 //! runs `colour.sRGB_to_XYZ → colour.XYZ_to_Lab → colour.difference.
 //! delta_E_CIE2000` over the same committed PPM fixtures and averages, so
 //! feeding both sides the *same* `.ppm` files isolates exactly what our pipeline
-//! computes. Binary PPM (P6) is uncompressed 8-bit sRGB, read identically by the
+//! computes. Binary PPM (P6) is uncompressed sRGB, read identically by the
 //! `image` crate and NumPy, so neither side can disagree about the pixels.
 //!
-//! The committed [`GOLDENS`] were produced by `scripts/gen-ciede2000-goldens.py`.
-//! The fixtures are written by the `#[ignore]`d [`write_ciede2000_fixtures`]
-//! below; if you regenerate them you must regenerate the goldens too.
+//! The committed [`GOLDENS`] and [`GOLDENS_SAME_MATRIX`] were produced by
+//! `scripts/gen-ciede2000-goldens.py`. The fixtures are written by the
+//! `#[ignore]`d [`write_ciede2000_fixtures`] below; if you regenerate them you
+//! must regenerate the goldens too.
 #![cfg(feature = "ciede2000")]
 
 mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Image, Srgb8, srgb8};
+use common::{Fixture, Image, Srgb8, Srgb16, srgb8, srgb16};
+use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use iqa::{Ciede2000Options, ciede2000};
 
 /// Committed PPM fixtures live here, relative to the crate root.
@@ -34,58 +36,95 @@ const CASES: &[(&str, &str, &str)] = &[
     ("gradient_hi", "gradient_ref.ppm", "gradient_hi.ppm"),
     ("solid_dist", "solid_ref.ppm", "solid_dist.ppm"),
     ("chroma_dist", "chroma_ref.ppm", "chroma_dist.ppm"),
+    ("odd_rect", "odd_rect_ref.ppm", "odd_rect_dist.ppm"),
+    ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
 ];
 
-/// Mean ΔE₀₀ from `colour-science` over the same fixtures. Regenerate with
-/// `python3 scripts/gen-ciede2000-goldens.py`.
+/// Mean ΔE₀₀ from `colour-science` as it ships. Its sRGB→XYZ matrix has the four
+/// decimals IEC 61966-2-1 prints and ours has seven, so this comparison cannot be
+/// tighter than that rounding: see [`MATRIX_TOLERANCE`]. Regenerate both tables
+/// with `uv run scripts/gen-ciede2000-goldens.py`.
 const GOLDENS: &[(&str, f64)] = &[
-    ("gradient_lo", 4.603349),
-    ("gradient_hi", 15.278680),
-    ("solid_dist", 3.169049),
-    ("chroma_dist", 2.970071),
+    ("gradient_lo", 4.6033485134),
+    ("gradient_hi", 15.2786795222),
+    ("solid_dist", 3.1690492922),
+    ("chroma_dist", 2.9700711663),
+    ("odd_rect", 3.0338749904),
+    ("sixteen_bit", 3.0344845445),
 ];
+
+/// The same `colour-science` functions given our matrix and D65 white, which
+/// leaves only the arithmetic to differ.
+const GOLDENS_SAME_MATRIX: &[(&str, f64)] = &[
+    ("gradient_lo", 4.6028922060),
+    ("gradient_hi", 15.2782491603),
+    ("solid_dist", 3.1686223105),
+    ("chroma_dist", 2.9700202468),
+    ("odd_rect", 3.0338147772),
+    ("sixteen_bit", 3.0344244416),
+];
+
+/// Room for the matrix and white-point rounding between `colour-science` and us.
+/// The largest difference over these fixtures is 0.00046 (`gradient_lo`).
+const MATRIX_TOLERANCE: f64 = 6e-4;
+
+/// One unit in the last digit the generator prints. Rounding alone accounts for
+/// half of it.
+const TOLERANCE: f64 = 1e-10;
 
 #[test]
 fn matches_colour_science_ciede2000() {
+    check(GOLDENS, MATRIX_TOLERANCE);
+}
+
+#[test]
+fn matches_colour_science_given_the_same_matrix() {
+    check(GOLDENS_SAME_MATRIX, TOLERANCE);
+}
+
+fn check(goldens: &[(&str, f64)], tolerance: f64) {
     for &(label, ref_ppm, dist_ppm) in CASES {
-        let reference = load(&fixture_path(ref_ppm));
-        let distorted = load(&fixture_path(dist_ppm));
+        let ours =
+            score(ref_ppm, dist_ppm).unwrap_or_else(|e| panic!("{label}: ciede2000 errored: {e}"));
+        let golden = golden(goldens, label);
 
-        let ours = ciede2000(&reference, &distorted, Ciede2000Options::default())
-            .unwrap_or_else(|e| panic!("{label}: ciede2000 errored: {e}"));
-        let golden = golden(label);
-
-        // 1% relative + a small absolute floor. The slack absorbs cross-target
-        // floating-point divergence and the 4th–5th-digit differences between
-        // colour-science's primaries-derived sRGB matrix / D65 white and ours. A
-        // missing EOTF or a wrong matrix would shift the value by tens of percent
-        // — far outside this band.
-        let tol = 1e-3 + 0.01 * golden;
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
-        eprintln!("{label}: ours={ours:.6} colour-science={golden:.6} (Δ={delta:.6})");
+        eprintln!("{label}: ours={ours:.10} colour-science={golden:.10} (Δ={delta:.1e})");
         assert!(
-            delta <= tol,
-            "{label}: ours={ours:.6} colour-science={golden:.6} (|Δ|={delta:.6} > tol={tol:.6})",
+            delta <= tolerance,
+            "{label}: ours={ours:.10} colour-science={golden:.10} (|Δ|={delta:.1e} > {tolerance:e})",
         );
     }
 }
 
-/// Decodes a committed fixture into the `iqa` input type, exactly as a caller
-/// would (mirrors `examples/compare.rs`, here for PPM).
-fn load(path: &Path) -> Image<Srgb8> {
-    let decoded = image::open(path)
-        .unwrap_or_else(|e| {
-            panic!(
-                "open {}: {e}\n\
-                 Run `cargo test --features ciede2000 --test ciede2000_reference \
-                 write_ciede2000_fixtures -- --ignored` to (re)generate fixtures.",
-                path.display(),
-            )
-        })
-        .to_rgb8();
-    let (width, height) = decoded.dimensions();
-    Image::srgb8(width, height, decoded.into_raw()).expect("fixture dimensions match its buffer")
+/// Scores a committed fixture pair at the bit depth it was stored in.
+fn score(ref_ppm: &str, dist_ppm: &str) -> iqa::Result<f64> {
+    match (open(ref_ppm), open(dist_ppm)) {
+        (DynamicImage::ImageRgb8(r), DynamicImage::ImageRgb8(d)) => {
+            let rgb = |i: RgbImage| Image::srgb8(i.width(), i.height(), i.into_raw());
+            ciede2000(&rgb(r)?, &rgb(d)?, Ciede2000Options::default())
+        }
+        (DynamicImage::ImageRgb16(r), DynamicImage::ImageRgb16(d)) => {
+            let rgb = |i: ImageBuffer<Rgb<u16>, Vec<u16>>| {
+                Image::srgb16(i.width(), i.height(), i.into_raw())
+            };
+            ciede2000(&rgb(r)?, &rgb(d)?, Ciede2000Options::default())
+        }
+        _ => panic!("{ref_ppm}, {dist_ppm}: not a pair of 8-bit or 16-bit PPMs"),
+    }
+}
+
+fn open(name: &str) -> DynamicImage {
+    let path = fixture_path(name);
+    image::open(&path).unwrap_or_else(|e| {
+        panic!(
+            "open {}: {e}\n\
+             Run `cargo test --features ciede2000 --test ciede2000_reference \
+             write_ciede2000_fixtures -- --ignored` to (re)generate fixtures.",
+            path.display(),
+        )
+    })
 }
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -94,8 +133,8 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn golden(label: &str) -> f64 {
-    GOLDENS
+fn golden(goldens: &[(&str, f64)], label: &str) -> f64 {
+    goldens
         .iter()
         .find(|(l, _)| *l == label)
         .map(|&(_, v)| v)
@@ -108,20 +147,29 @@ fn golden(label: &str) -> f64 {
 
 /// The complete set of committed fixture images, by filename. Both the Rust test
 /// and `gen-ciede2000-goldens.py` consume these exact files, so they are the
-/// single source of truth. All are 64x64 8-bit RGB; distortions reuse the
+/// single source of truth. All are RGB; distortions reuse the
 /// deterministic `Fixture::distort` from `tests/common`.
-fn fixtures() -> Vec<(&'static str, Image<Srgb8>)> {
+fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let gradient = Srgb8::base(64, 64);
     let solid = Srgb8::solid(64, 64, 128.0);
     let chroma = srgb8(64, 64, chroma_sample);
+    let odd_rect = srgb8(61, 43, chroma_sample);
+    let sixteen_bit = srgb16(61, 43, chroma_sample16);
     vec![
-        ("gradient_ref.ppm", Srgb8::base(64, 64)),
-        ("gradient_lo.ppm", Srgb8::distort(&gradient, 10.0)),
-        ("gradient_hi.ppm", Srgb8::distort(&gradient, 40.0)),
-        ("solid_ref.ppm", Srgb8::solid(64, 64, 128.0)),
-        ("solid_dist.ppm", Srgb8::distort(&solid, 5.0)),
-        ("chroma_ref.ppm", srgb8(64, 64, chroma_sample)),
-        ("chroma_dist.ppm", Srgb8::distort(&chroma, 20.0)),
+        ("gradient_ref.ppm", ppm8(&Srgb8::base(64, 64))),
+        ("gradient_lo.ppm", ppm8(&Srgb8::distort(&gradient, 10.0))),
+        ("gradient_hi.ppm", ppm8(&Srgb8::distort(&gradient, 40.0))),
+        ("solid_ref.ppm", ppm8(&Srgb8::solid(64, 64, 128.0))),
+        ("solid_dist.ppm", ppm8(&Srgb8::distort(&solid, 5.0))),
+        ("chroma_ref.ppm", ppm8(&srgb8(64, 64, chroma_sample))),
+        ("chroma_dist.ppm", ppm8(&Srgb8::distort(&chroma, 20.0))),
+        ("odd_rect_ref.ppm", ppm8(&odd_rect)),
+        ("odd_rect_dist.ppm", ppm8(&Srgb8::distort(&odd_rect, 20.0))),
+        ("sixteen_bit_ref.ppm", ppm16(&sixteen_bit)),
+        (
+            "sixteen_bit_dist.ppm",
+            ppm16(&Srgb16::distort(&sixteen_bit, 20.0)),
+        ),
     ]
 }
 
@@ -129,6 +177,16 @@ fn fixtures() -> Vec<(&'static str, Image<Srgb8>)> {
 /// chroma fixture exercises a* / b* (hue and chroma) rather than lightness alone
 /// — the part of ΔE₀₀ a color metric most needs to get right.
 fn chroma_sample(x: u32, y: u32, c: usize) -> u8 {
+    chroma(x, y, c).round() as u8
+}
+
+/// The same bands at 16 bits, keeping the precision [`chroma_sample`] rounds
+/// away, so the low byte carries content.
+fn chroma_sample16(x: u32, y: u32, c: usize) -> u16 {
+    (chroma(x, y, c) * 257.0).round() as u16
+}
+
+fn chroma(x: u32, y: u32, c: usize) -> f64 {
     const PALETTE: [[u8; 3]; 8] = [
         [255, 0, 0],
         [0, 255, 0],
@@ -142,24 +200,35 @@ fn chroma_sample(x: u32, y: u32, c: usize) -> u8 {
     let band = ((x / 8) % 8) as usize;
     let base = PALETTE[band][c] as f64;
     let scale = 0.7 + 0.3 * (y % 16) as f64 / 15.0;
-    (base * scale).round().clamp(0.0, 255.0) as u8
+    base * scale
+}
+
+/// A binary PPM (P6): uncompressed, and read identically by the `image` crate and
+/// the reference, so neither side can disagree about the pixels.
+fn ppm8(img: &Image<Srgb8>) -> Vec<u8> {
+    let mut bytes = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
+    bytes.extend_from_slice(img.samples());
+    bytes
+}
+
+/// The 16-bit form of [`ppm8`]; the format stores samples big-endian.
+fn ppm16(img: &Image<Srgb16>) -> Vec<u8> {
+    let mut bytes = format!("P6\n{} {}\n65535\n", img.width(), img.height()).into_bytes();
+    bytes.extend(img.samples().iter().flat_map(|s| s.to_be_bytes()));
+    bytes
 }
 
 /// Rewrites the committed PPM fixtures from the deterministic generators above.
 ///
 /// Ignored by default: it mutates checked-in files. Run it only to regenerate
 /// fixtures, and regenerate the goldens afterwards via
-/// `python3 scripts/gen-ciede2000-goldens.py`.
+/// `uv run scripts/gen-ciede2000-goldens.py`.
 #[test]
 #[ignore = "regenerates committed PPM fixtures; rerun scripts/gen-ciede2000-goldens.py after"]
 fn write_ciede2000_fixtures() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE_DIR);
     std::fs::create_dir_all(&dir).expect("create fixture dir");
-    for (name, img) in fixtures() {
-        // Hand-written binary PPM (P6): trivial, and read identically by both the
-        // `image` crate and NumPy, so neither side can disagree about the pixels.
-        let mut bytes = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
-        bytes.extend_from_slice(img.samples());
+    for (name, bytes) in fixtures() {
         std::fs::write(dir.join(name), bytes).unwrap_or_else(|e| panic!("write {name}: {e}"));
     }
     eprintln!("wrote {} fixtures to {}", fixtures().len(), dir.display());
