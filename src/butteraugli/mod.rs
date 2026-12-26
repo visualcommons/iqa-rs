@@ -161,8 +161,8 @@ impl ButteraugliOptions {
 ///   for color libjxl cannot convert: a chromaticity coordinate of exactly zero,
 ///   which the green of ACES AP0 has, or one beyond about ±2.097; a white with a
 ///   coordinate below 0 or above 1; or a gamma below 1 or above 8192. A few colors
-///   close to these limits are refused too, and for those libjxl also prints
-///   messages to standard error.
+///   close to these limits are refused too. Extreme colors may make libjxl print
+///   messages to standard error, whether they are refused or scored.
 /// - [`Error::SampleOutOfRange`] if a floating-point color sample is negative or
 ///   above the limit: 1 for PQ and HLG, 65,504 (the largest 16-bit float) for sRGB,
 ///   and otherwise the sample that decodes to 65,504 times full scale, for example
