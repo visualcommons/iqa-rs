@@ -359,7 +359,7 @@ fn one_refusal_does_not_discard_the_other_scores() {
         scores.contains_key("psnr-hvs-m"),
         cfg!(feature = "psnr-hvs-m")
     );
-    assert_eq!(scores.len(), 9 + usize::from(cfg!(feature = "psnr-hvs-m")));
+    assert_eq!(scores.len(), 11 + usize::from(cfg!(feature = "psnr-hvs-m")));
     for (metric, score) in scores {
         if refused.contains(&metric.as_str()) {
             let reason = score["error"].as_str().unwrap();
@@ -415,15 +415,20 @@ fn a_run_without_any_score_fails() {
 fn hlg_needs_a_peak_luminance_for_metrics_of_light() {
     let files = Files::new("hlg");
     let hlg = colored(cicp([9, 18, 0, 1]));
-    let output = files.run(&hlg, &hlg, &["-m", "psnr,butteraugli,delta-e-itp"]);
+    let output = files.run(
+        &hlg,
+        &hlg,
+        &["-m", "psnr,butteraugli,delta-e-itp,pu21-psnr,pu21-ssim"],
+    );
     assert!(!output.success);
     assert_eq!(output.json["psnr"], "Infinity");
-    for metric in ["butteraugli", "delta-e-itp"] {
+    for metric in ["butteraugli", "delta-e-itp", "pu21-psnr", "pu21-ssim"] {
         let reason = output.json[metric]["error"].as_str().unwrap();
         assert!(reason.contains("peak luminance"), "{metric}: {reason}");
     }
 
-    let args = ["-m", "butteraugli,delta-e-itp", "--peak-luminance", "1000"];
+    let metrics = "butteraugli,delta-e-itp,pu21-psnr,pu21-ssim";
+    let args = ["-m", metrics, "--peak-luminance", "1000"];
     assert!(files.run(&hlg, &hlg, &args).success);
 }
 
@@ -450,6 +455,25 @@ fn delta_e_itp_scores_files_as_colour_science_does() {
         assert!(output.success, "{color}: {}", output.stderr);
         let score = output.json["delta-e-itp"].as_f64().unwrap();
         assert!((score - golden).abs() < 1e-9, "{color}: {score}");
+    }
+}
+
+/// The files of the crate's own reference test, with the scores of the authors' code.
+#[test]
+fn pu21_scores_files_as_the_authors_code_does() {
+    let files = Files::new("pu21");
+    let read = |name| read(&Path::new("../../tests/fixtures/pu21").join(name));
+    let linear = ["--color", "1/8", "--peak-luminance", "50000"];
+    let mut args = vec!["-m", "pu21-psnr,pu21-ssim"];
+    args.extend(linear);
+    let output = files.run(&read("full_ref.ppm"), &read("full_dist.ppm"), &args);
+    assert!(output.success, "{}", output.stderr);
+    for (metric, golden) in [
+        ("pu21-psnr", 6.168_144_354_944),
+        ("pu21-ssim", 0.841_967_405_777),
+    ] {
+        let score = output.json[metric].as_f64().unwrap();
+        assert!((score - golden).abs() < 1e-9, "{metric}: {score}");
     }
 }
 

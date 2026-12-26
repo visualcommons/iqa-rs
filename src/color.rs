@@ -431,24 +431,35 @@ impl DisplayLight {
     /// is NaN for an HLG color other than black whose luminance is not positive, to
     /// which the system gamma cannot be applied.
     pub(crate) fn light(&self, rgb: [f64; 3]) -> [f64; 3] {
-        let convert = |linear| apply(&self.to_bt2020, linear);
+        let (linear, scale) = self.linear(rgb);
+        apply(&self.to_bt2020, linear).map(|v| v * scale)
+    }
+
+    /// The same light as [`light`](Self::light), with the primaries that the color
+    /// space declares.
+    pub(crate) fn declared_light(&self, rgb: [f64; 3]) -> [f64; 3] {
+        let (linear, scale) = self.linear(rgb);
+        linear.map(|v| v * scale)
+    }
+
+    /// Linear R, G, and B with the declared primaries, and the factor that makes them
+    /// light in cd/m².
+    fn linear(&self, rgb: [f64; 3]) -> ([f64; 3], f64) {
         match self.eotf {
-            Eotf::Relative { curve, peak } => {
-                convert(rgb.map(|v| curve.decode(v))).map(|v| v * peak)
-            }
-            Eotf::Pq => convert(rgb.map(pq_light)),
+            Eotf::Relative { curve, peak } => (rgb.map(|v| curve.decode(v)), peak),
+            Eotf::Pq => (rgb.map(pq_light), 1.0),
             Eotf::Hlg { peak, gamma } => {
-                let scene = convert(rgb.map(hlg_scene_light));
+                let signal = rgb.map(hlg_scene_light);
+                let scene = apply(&self.to_bt2020, signal);
                 if scene == [0.0; 3] {
                     // The gamma of a dim display is below 1, and the factor infinite.
-                    return scene;
+                    return (signal, 0.0);
                 }
                 let luminance: f64 = (0..3).map(|i| LUMA_2020[i] * scene[i]).sum();
                 if luminance <= 0.0 {
-                    return [f64::NAN; 3];
+                    return (signal, f64::NAN);
                 }
-                let factor = peak * luminance.powf(gamma - 1.0);
-                scene.map(|v| v * factor)
+                (signal, peak * luminance.powf(gamma - 1.0))
             }
         }
     }

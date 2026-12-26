@@ -16,8 +16,8 @@
 //! precision unless `--decimals` is given.
 //!
 //! The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
-//! `delta-e-itp`, `ssimulacra2`, and `butteraugli`, and `psnr-hvs-m` if the feature of that name is
-//! enabled. It is not by default, because its license restricts commercial use.
+//! `delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `ssimulacra2`, and `butteraugli`, and
+//! `psnr-hvs-m` if the feature of that name is enabled. It is not by default, because its license restricts commercial use.
 //!
 //! Files keep their bit depth, alpha, and gray or RGB layout, and are scored in
 //! the color they declare. Remarks, such as that a file declares none and is
@@ -46,7 +46,8 @@ use bands::Scale;
 use clap::Parser;
 use iqa::{
     ButteraugliOptions, Ciede2000Options, ColorSpace, DeltaEItpOptions, DssimOptions, Image,
-    IwssimOptions, MsssimOptions, PixelFormat, PsnrOptions, SsimOptions,
+    IwssimOptions, MsssimOptions, PixelFormat, PsnrOptions, Pu21PsnrOptions, Pu21SsimOptions,
+    SsimOptions,
 };
 use load::{Declared, Decoded, FullScale, Pair};
 use serde_json::{Map, Value, json};
@@ -63,6 +64,8 @@ pub enum Metric {
     PsnrHvsM,
     Ciede2000,
     DeltaEItp,
+    Pu21Psnr,
+    Pu21Ssim,
     Ssimulacra2,
     Butteraugli,
 }
@@ -81,6 +84,8 @@ impl Metric {
             Self::PsnrHvsM => iqa::psnr_hvs_m(a, b, iqa::PsnrHvsOptions::default()),
             Self::Ciede2000 => iqa::ciede2000(a, b, Ciede2000Options::default()),
             Self::DeltaEItp => iqa::delta_e_itp(a, b, DeltaEItpOptions::default()),
+            Self::Pu21Psnr => iqa::pu21_psnr(a, b, Pu21PsnrOptions::default()),
+            Self::Pu21Ssim => iqa::pu21_ssim(a, b, Pu21SsimOptions::default()),
             Self::Ssimulacra2 => iqa::ssimulacra2(a, b),
             Self::Butteraugli => iqa::butteraugli(a, b, ButteraugliOptions::default()),
         }
@@ -165,6 +170,20 @@ const METRICS: &[MetricDef] = &[
         scale: &bands::DELTA_E_ITP,
     },
     MetricDef {
+        name: "pu21-psnr",
+        // PSNR of light in a perceptually uniform encoding, over R, G, and B.
+        higher_is_better: true,
+        metric: Ok(Metric::Pu21Psnr),
+        scale: &bands::PU21_PSNR,
+    },
+    MetricDef {
+        name: "pu21-ssim",
+        // SSIM of luminance in the same encoding.
+        higher_is_better: true,
+        metric: Ok(Metric::Pu21Ssim),
+        scale: &bands::PU21_SSIM,
+    },
+    MetricDef {
         name: "ssimulacra2",
         higher_is_better: true,
         metric: Ok(Metric::Ssimulacra2),
@@ -224,9 +243,9 @@ struct Args {
     color: Option<ColorSpace>,
 
     /// Luminance of a full-scale sample in cd/m².
-    /// delta-e-itp needs it. Butteraugli needs it for HLG and for EXR files, and
-    /// otherwise assumes 80. In EXR files it is the luminance of a sample of 1. Not for
-    /// PQ, which fixes it.
+    /// delta-e-itp, pu21-psnr, and pu21-ssim need it. Butteraugli needs it for HLG and
+    /// for EXR files, and otherwise assumes 80. In EXR files it is the luminance of a
+    /// sample of 1. Not for PQ, which fixes it.
     #[arg(long, value_name = "NITS")]
     peak_luminance: Option<f32>,
 
@@ -521,7 +540,7 @@ mod tests {
         Image::srgb8(64, 64, bytes).unwrap()
     }
 
-    /// `img` with its white at 100 cd/m², which ΔE ITP has to know.
+    /// `img` with its white at 100 cd/m², which the metrics of light have to know.
     fn lit(img: &Image<Rgb8>) -> Image<Rgb8> {
         let color = ColorSpace::SRGB.with_peak_luminance(100.0).unwrap();
         Image::new(img.width(), img.height(), img.samples().to_vec(), color).unwrap()
@@ -538,6 +557,8 @@ mod tests {
         assert!(score(Metric::Dssim, &img, &img).abs() < 1e-6); // 0 = identical
         assert!(score(Metric::Ciede2000, &img, &img).abs() < 1e-6); // 0 = identical
         assert_eq!(score(Metric::DeltaEItp, &lit(&img), &lit(&img)), 0.0);
+        assert_eq!(score(Metric::Pu21Ssim, &lit(&img), &lit(&img)), 1.0);
+        assert!(!score(Metric::Pu21Psnr, &lit(&img), &lit(&img)).is_finite()); // +inf
         assert!(!score(Metric::Psnr, &img, &img).is_finite()); // +inf
         #[cfg(feature = "psnr-hvs-m")]
         assert!(!score(Metric::PsnrHvsM, &img, &img).is_finite()); // +inf
@@ -680,6 +701,8 @@ mod tests {
         assert!(score(Metric::Dssim, &reference, &distorted) > 0.0);
         assert!(score(Metric::Ciede2000, &reference, &distorted) > 0.0);
         assert!(score(Metric::DeltaEItp, &lit(&reference), &lit(&distorted)) > 0.0);
+        assert!(score(Metric::Pu21Ssim, &lit(&reference), &lit(&distorted)) < 1.0);
+        assert!(score(Metric::Pu21Psnr, &lit(&reference), &lit(&distorted)).is_finite());
         assert!(score(Metric::Butteraugli, &reference, &distorted) > 0.0);
         assert!(score(Metric::Psnr, &reference, &distorted).is_finite());
         #[cfg(feature = "psnr-hvs-m")]

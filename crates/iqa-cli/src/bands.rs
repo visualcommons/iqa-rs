@@ -114,6 +114,8 @@ pub const CIEDE2000: Scale =
 /// colour difference", but of two colors.
 pub const DELTA_E_ITP: Scale =
     Scale::None("BT.2124 describes the difference of two colors, and this is the mean of many");
+pub const PU21_PSNR: Scale = Scale::None("the authors' paper and code give none");
+pub const PU21_SSIM: Scale = PU21_PSNR;
 
 impl At {
     /// The scores in words, such as for a table.

@@ -106,23 +106,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         iqa::ciede2000(&reference, &distorted, iqa::Ciede2000Options::default()),
         "    (0 = identical, lower is better)",
     );
-    // This metric needs to know how bright the images are shown, so state it: here, as
+    // The next three need to know how bright the images are shown, so state it: here, as
     // on the reference display of sRGB, with a white of 80 cd/m².
     let shown = ColorSpace::SRGB.with_peak_luminance(80.0)?;
-    let (w, h) = (reference.width(), reference.height());
+    let (reference_light, distorted_light) = (lit(&reference, shown)?, lit(&distorted, shown)?);
     report(
         "ΔE ITP (white 80 cd/m²)",
         iqa::delta_e_itp(
-            ImageView::<Rgb8>::new(w, h, reference.samples(), shown)?,
-            ImageView::<Rgb8>::new(
-                distorted.width(),
-                distorted.height(),
-                distorted.samples(),
-                shown,
-            )?,
+            reference_light,
+            distorted_light,
             iqa::DeltaEItpOptions::default(),
         ),
         "    (0 = identical, lower is better)",
+    );
+    report(
+        "PU21-PSNR (at 80 cd/m²)",
+        iqa::pu21_psnr(
+            reference_light,
+            distorted_light,
+            iqa::Pu21PsnrOptions::default(),
+        ),
+        "dB  (higher is better)",
+    );
+    report(
+        "PU21-SSIM (at 80 cd/m²)",
+        iqa::pu21_ssim(
+            reference_light,
+            distorted_light,
+            iqa::Pu21SsimOptions::default(),
+        ),
+        "    (1.0 = identical)",
     );
     report(
         "SSIMULACRA2",
@@ -136,6 +149,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     Ok(())
+}
+
+/// The same samples, declared to be in `color`.
+fn lit(image: &Image<Rgb8>, color: ColorSpace) -> iqa::Result<ImageView<'_, Rgb8>> {
+    ImageView::new(image.width(), image.height(), image.samples(), color)
 }
 
 /// Prints a one-line summary of a loaded image.
