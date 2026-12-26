@@ -818,6 +818,20 @@ that uploads the same archives again. Re-running all jobs works too, and builds 
 A release that already has its `SHA256SUMS` is never changed. Do this in the run of the
 release commit, because later pushes do not touch a release made from an earlier commit.
 
+If `iqa-cli` is on crates.io but has no tag or GitHub release, release-plz does not create them
+any more, and `Attach binaries` fails after every later push. Create them at the commit
+that the crate was published from, which the crate itself names, and not at the latest one. Then
+re-run the failed jobs of that commit's own run, which GitHub allows for 30 days:
+
+```sh
+version=2.0.0
+commit=$(curl -sSf "https://static.crates.io/crates/iqa-cli/iqa-cli-$version.crate" |
+  tar -xzO "iqa-cli-$version/.cargo_vcs_info.json" | jq -r .git.sha1)
+gh release create "iqa-cli-v$version" --target "$commit" --title "iqa-cli-v$version" --notes ""
+gh run list --workflow release-plz.yml --commit "$commit"    # prints the ID of the run
+gh run rerun RUN_ID --failed
+```
+
 The [`Release binaries`](.github/workflows/release-binaries.yml) workflow builds and runs all
 five archives on pull requests that change how they are built. It publishes nothing.
 

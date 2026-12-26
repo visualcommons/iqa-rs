@@ -148,8 +148,10 @@ jobs:
       - name: Look at the release
         id: release
         run: |
+          # After a release that published the crate and then failed to create its tag, every
+          # later push gets here too, so the commit to tag may not be the one of this run.
           if ! assets=$(gh release view "$TAG" --json assets --jq '.assets[].name'); then
-            echo "::error::cannot read the release $TAG. If it does not exist although iqa-cli is on crates.io, create it and its tag at $GITHUB_SHA by hand, then re-run this job."
+            echo "::error::cannot read the release $TAG. If it does not exist although this version of iqa-cli is on crates.io, create it and its tag at the commit that the crate was published from, which may not be the commit of this run: .cargo_vcs_info.json in the published crate names it. Then re-run the failed jobs of the Release-plz run of that commit. 'Releasing' in README.md has the commands."
             exit 1
           fi
           commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
