@@ -12,5 +12,6 @@ name = "iqa"
 # The published 1.2.1 baseline refuses to build with both lcms2 backends on, so
 # name every metric and the vendored backend. Once a release that accepts both
 # backends is the baseline, the list still keeps the release PR job free of a
-# system lcms2; a metric outside `full` has to be added here to be checked.
-semver_check_features = [["full", "psnr-hvs-m", "vendored-lcms2"]]
+# system lcms2; a feature outside `full` has to be added here to be checked. One
+# that the baseline does not have yet is skipped there, with a warning.
+semver_check_features = [["full", "psnr-hvs-m", "vendored-lcms2", "gamut-core-4"]]

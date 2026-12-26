@@ -51,6 +51,17 @@ pub enum Error {
         reason: &'static str,
     },
 
+    /// An ITU-T H.273 code point does not lead to a color this crate supports.
+    #[error("H.273 {name} {code} cannot be used: {reason}")]
+    UnsupportedCodePoint {
+        /// What the code point describes, such as the color primaries.
+        name: &'static str,
+        /// The rejected code point.
+        code: u16,
+        /// Why it cannot be used.
+        reason: &'static str,
+    },
+
     /// The signal is limited-range, which no metric accepts. Expand it to full
     /// range first.
     #[error("limited-range signals are not supported; expand to full range first")]

@@ -29,22 +29,23 @@ jobs:
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
       # The license of PSNR-HVS-M restricts commercial use, so it must stay opt-in in both
-      # crates. The decoders are opt-in so that nobody builds one they did not ask for.
-      - name: Verify that default builds leave out PSNR-HVS-M and the opt-in decoders
+      # crates. The decoders and the conversions from `gamut-core` are opt-in so that
+      # nobody builds a crate they did not ask for. Only tests use dev-dependencies.
+      - name: Verify that default builds leave out PSNR-HVS-M and the opt-in dependencies
         run: |
-          tree=$(cargo tree --workspace --format '{p} {f}')
+          tree=$(cargo tree --workspace --edges no-dev --format '{p} {f}')
           if grep psnr-hvs-m <<< "$tree"; then
             echo "::error::the default features enable psnr-hvs-m"
             exit 1
           fi
           if grep -E '^[^a-z]*(gamut-|jxl |exr )' <<< "$tree"; then
-            echo "::error::the default features of iqa-cli build an opt-in decoder"
+            echo "::error::the default features build an opt-in dependency"
             exit 1
           fi
       - name: Format check
         run: cargo fmt --check
       - name: Lint
-        run: cargo clippy --all-targets --no-default-features --features full,psnr-hvs-m,vendored-lcms2 -- -D warnings
+        run: cargo clippy --all-targets --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4 -- -D warnings
       # The features users get: vendored lcms2 and no PSNR-HVS-M. This also builds
       # the example without that metric.
       - name: Lint (default features)
@@ -52,7 +53,7 @@ jobs:
       - name: Test (default features, vendored lcms2 backend)
         run: cargo test
       - name: Test (system lcms2 backend)
-        run: cargo test --no-default-features --features full,psnr-hvs-m,system-lcms2
+        run: cargo test --no-default-features --features full,psnr-hvs-m,system-lcms2,gamut-core-4
       # Both backends enabled: the system one must win, so the vendored archive
       # must not be built. The separate target directory keeps the archive from
       # the vendored step above out of the search.
@@ -80,14 +81,15 @@ jobs:
       - name: Test iqa-cli (with all formats)
         run: cargo test -p iqa-cli --features tiff,exr,avif,jxl
 
-  # Each metric enabled alone. Add every new metric feature here.
+  # Each metric, and the `gamut-core` conversions, enabled alone. Add every new
+  # metric feature here.
   features:
     name: Test (${{ matrix.feature }} alone)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        feature: [psnr, ssim, dssim, ms-ssim, iw-ssim, psnr-hvs-m, ciede2000]
+        feature: [psnr, ssim, dssim, ms-ssim, iw-ssim, psnr-hvs-m, ciede2000, gamut-core-4]
         # The C++ metrics also need an lcms2 backend and the vendored sources.
         # The pure-Rust ones run without submodules, which proves they need none.
         include:
@@ -141,7 +143,7 @@ jobs:
           rustup toolchain install "$msrv" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
       - name: Test
-        run: cargo test --workspace --features psnr-hvs-m,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
+        run: cargo test --workspace --features psnr-hvs-m,gamut-core-4,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
 
   platform:
     name: Test (${{ matrix.name }})
@@ -163,7 +165,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - name: Test
-        run: cargo test --workspace --features psnr-hvs-m,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
+        run: cargo test --workspace --features psnr-hvs-m,gamut-core-4,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
 
   # The C++ metrics pick their instruction set at run time, and GitHub has no
   # runner with SVE vectors wider than 128 bits, so QEMU supplies the CPU.
@@ -191,7 +193,7 @@ jobs:
           QEMU_CPU: max,sve512=on
 
   wasm:
-    name: Build (wasm32, pure-Rust metrics)
+    name: Build (wasm32, pure Rust)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -200,7 +202,7 @@ jobs:
       - name: Add the wasm32 target
         run: rustup target add wasm32-unknown-unknown
       - name: Build
-        run: cargo build --lib --target wasm32-unknown-unknown --no-default-features --features psnr,ssim,dssim,ms-ssim,iw-ssim,psnr-hvs-m,ciede2000
+        run: cargo build --lib --target wasm32-unknown-unknown --no-default-features --features psnr,ssim,dssim,ms-ssim,iw-ssim,psnr-hvs-m,ciede2000,gamut-core-4
 
   deny:
     name: Dependencies (cargo-deny)
@@ -232,7 +234,7 @@ jobs:
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
       - name: Generate coverage report
-        run: cargo llvm-cov --no-default-features --features full,psnr-hvs-m,vendored-lcms2 --lcov --output-path lcov.info
+        run: cargo llvm-cov --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4 --lcov --output-path lcov.info
       - name: Generate coverage summary
         run: cargo llvm-cov report --summary-only
       - name: Upload coverage artifact
