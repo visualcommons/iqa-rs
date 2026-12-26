@@ -20,7 +20,7 @@
 //!
 //! `ssimulacra2 original.png distorted.png` prints one line: the score (`-inf..100`,
 //! 100 = identical). It loads images via libjxl's built-in PNM decoder, so binary
-//! PPM (P6) — uncompressed 8-bit RGB, read as nonlinear sRGB on both sides — lets
+//! PPM (P6) — uncompressed RGB, read as nonlinear sRGB on both sides — lets
 //! us feed both the metric and the reference the *same committed `.ppm` files*,
 //! isolating exactly what our wrapper adds. (PPM, not PNG, because the reference
 //! tool's PNG codec needs system libpng; its PNM reader is built in.)
@@ -35,7 +35,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Image, Srgb8, srgb8};
+use common::{Fixture, Image, Srgb8, Srgb16, srgb8, srgb16};
+use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use iqa::ssimulacra2;
 
 /// Committed PPM fixtures live here, relative to the crate root.
@@ -49,24 +50,25 @@ const CASES: &[(&str, &str, &str)] = &[
     ("gradient_hi", "gradient_ref.ppm", "gradient_hi.ppm"),
     ("chroma_dist", "chroma_ref.ppm", "chroma_dist.ppm"),
     ("oddwidth_dist", "oddwidth_ref.ppm", "oddwidth_dist.ppm"),
+    ("odd_rect", "odd_rect_ref.ppm", "odd_rect_dist.ppm"),
+    ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
 ];
 
-/// Reference scores from libjxl v0.8.2 `ssimulacra2` (SSIMULACRA 2.1, no params).
+/// Reference scores from the vendored `ssimulacra2` tool (SSIMULACRA 2.1, no params).
 /// Regenerate with `scripts/gen-ssimulacra2-goldens.sh`.
 const GOLDENS: &[(&str, f64)] = &[
     ("gradient_lo", 53.78061578),
     ("gradient_hi", -9.72360450),
     ("chroma_dist", 50.83180715),
     ("oddwidth_dist", 19.06314962),
+    ("odd_rect", 33.55083830),
+    ("sixteen_bit", 33.54039265),
 ];
 
 #[test]
 fn matches_cloudinary_ssimulacra2() {
     for &(label, ref_ppm, dist_ppm) in CASES {
-        let reference = load(&fixture_path(ref_ppm));
-        let distorted = load(&fixture_path(dist_ppm));
-
-        let ours = ssimulacra2(&reference, &distorted)
+        let ours = score(ref_ppm, dist_ppm)
             .unwrap_or_else(|e| panic!("{label}: ssimulacra2 errored: {e}"));
         let golden = golden(label);
 
@@ -78,7 +80,7 @@ fn matches_cloudinary_ssimulacra2() {
         let tol = 1e-3 + 0.01 * golden.abs();
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
-        eprintln!("{label}: ours={ours:.6} cloudinary={golden:.6} (Δ={delta:.6})");
+        eprintln!("{label}: ours={ours:.9} cloudinary={golden:.6} (Δ={delta:.2e})");
         assert!(
             delta <= tol,
             "{label}: ours={ours:.6} cloudinary={golden:.6} (|Δ|={delta:.6} > tol={tol:.6})",
@@ -86,21 +88,33 @@ fn matches_cloudinary_ssimulacra2() {
     }
 }
 
-/// Decodes a committed fixture into the `iqa` input type, exactly as a caller
-/// would (mirrors `examples/compare.rs`, here for PPM).
-fn load(path: &Path) -> Image<Srgb8> {
-    let decoded = image::open(path)
-        .unwrap_or_else(|e| {
-            panic!(
-                "open {}: {e}\n\
-                 Run `cargo test --features ssimulacra2 --test ssimulacra2_reference \
-                 write_ssimulacra2_fixtures -- --ignored` to (re)generate fixtures.",
-                path.display(),
-            )
-        })
-        .to_rgb8();
-    let (width, height) = decoded.dimensions();
-    Image::srgb8(width, height, decoded.into_raw()).expect("fixture dimensions match its buffer")
+/// Scores a committed fixture pair at the bit depth it was stored in.
+fn score(ref_ppm: &str, dist_ppm: &str) -> iqa::Result<f64> {
+    match (open(ref_ppm), open(dist_ppm)) {
+        (DynamicImage::ImageRgb8(r), DynamicImage::ImageRgb8(d)) => {
+            let rgb = |i: RgbImage| Image::srgb8(i.width(), i.height(), i.into_raw());
+            ssimulacra2(&rgb(r)?, &rgb(d)?)
+        }
+        (DynamicImage::ImageRgb16(r), DynamicImage::ImageRgb16(d)) => {
+            let rgb = |i: ImageBuffer<Rgb<u16>, Vec<u16>>| {
+                Image::srgb16(i.width(), i.height(), i.into_raw())
+            };
+            ssimulacra2(&rgb(r)?, &rgb(d)?)
+        }
+        _ => panic!("{ref_ppm}, {dist_ppm}: not a pair of 8-bit or 16-bit PPMs"),
+    }
+}
+
+fn open(name: &str) -> DynamicImage {
+    let path = fixture_path(name);
+    image::open(&path).unwrap_or_else(|e| {
+        panic!(
+            "open {}: {e}\n\
+             Run `cargo test --features ssimulacra2 --test ssimulacra2_reference \
+             write_ssimulacra2_fixtures -- --ignored` to (re)generate fixtures.",
+            path.display(),
+        )
+    })
 }
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -125,20 +139,30 @@ fn golden(label: &str) -> f64 {
 /// and the reference `ssimulacra2` tool consume these exact files, so they are
 /// the single source of truth. Distortions reuse the deterministic
 /// `Fixture::distort` from `tests/common`. The 64x64 cases are vector-aligned
-/// (no SIMD row padding); the 65x65 `oddwidth` pair is deliberately non-aligned
-/// to cross-validate the shim's padding fill against the reference.
-fn fixtures() -> Vec<(&'static str, Image<Srgb8>)> {
+/// (no SIMD row padding); the 65x65 `oddwidth` pair and the 61x43 ones are
+/// deliberately non-aligned to cross-validate the shim's padding fill against the
+/// reference.
+fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let gradient = Srgb8::base(64, 64);
     let chroma = srgb8(64, 64, chroma_sample);
     let oddwidth = Srgb8::base(65, 65);
+    let odd_rect = srgb8(61, 43, chroma_sample);
+    let sixteen_bit = srgb16(61, 43, chroma_sample16);
     vec![
-        ("gradient_ref.ppm", Srgb8::base(64, 64)),
-        ("gradient_lo.ppm", Srgb8::distort(&gradient, 10.0)),
-        ("gradient_hi.ppm", Srgb8::distort(&gradient, 40.0)),
-        ("chroma_ref.ppm", srgb8(64, 64, chroma_sample)),
-        ("chroma_dist.ppm", Srgb8::distort(&chroma, 20.0)),
-        ("oddwidth_ref.ppm", Srgb8::base(65, 65)),
-        ("oddwidth_dist.ppm", Srgb8::distort(&oddwidth, 20.0)),
+        ("gradient_ref.ppm", ppm8(&Srgb8::base(64, 64))),
+        ("gradient_lo.ppm", ppm8(&Srgb8::distort(&gradient, 10.0))),
+        ("gradient_hi.ppm", ppm8(&Srgb8::distort(&gradient, 40.0))),
+        ("chroma_ref.ppm", ppm8(&srgb8(64, 64, chroma_sample))),
+        ("chroma_dist.ppm", ppm8(&Srgb8::distort(&chroma, 20.0))),
+        ("oddwidth_ref.ppm", ppm8(&Srgb8::base(65, 65))),
+        ("oddwidth_dist.ppm", ppm8(&Srgb8::distort(&oddwidth, 20.0))),
+        ("odd_rect_ref.ppm", ppm8(&odd_rect)),
+        ("odd_rect_dist.ppm", ppm8(&Srgb8::distort(&odd_rect, 20.0))),
+        ("sixteen_bit_ref.ppm", ppm16(&sixteen_bit)),
+        (
+            "sixteen_bit_dist.ppm",
+            ppm16(&Srgb16::distort(&sixteen_bit, 20.0)),
+        ),
     ]
 }
 
@@ -146,6 +170,16 @@ fn fixtures() -> Vec<(&'static str, Image<Srgb8>)> {
 /// chroma fixture exercises the chromatic (X / B-Y) channels rather than luma
 /// alone.
 fn chroma_sample(x: u32, y: u32, c: usize) -> u8 {
+    chroma(x, y, c).round() as u8
+}
+
+/// The same bands at 16 bits, keeping the precision [`chroma_sample`] rounds
+/// away, so the low byte carries content.
+fn chroma_sample16(x: u32, y: u32, c: usize) -> u16 {
+    (chroma(x, y, c) * 257.0).round() as u16
+}
+
+fn chroma(x: u32, y: u32, c: usize) -> f64 {
     const PALETTE: [[u8; 3]; 8] = [
         [255, 0, 0],
         [0, 255, 0],
@@ -159,7 +193,22 @@ fn chroma_sample(x: u32, y: u32, c: usize) -> u8 {
     let band = ((x / 8) % 8) as usize;
     let base = PALETTE[band][c] as f64;
     let scale = 0.7 + 0.3 * (y % 16) as f64 / 15.0;
-    (base * scale).round().clamp(0.0, 255.0) as u8
+    base * scale
+}
+
+/// A binary PPM (P6): uncompressed, and read identically by the `image` crate and
+/// the reference, so neither side can disagree about the pixels.
+fn ppm8(img: &Image<Srgb8>) -> Vec<u8> {
+    let mut bytes = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
+    bytes.extend_from_slice(img.samples());
+    bytes
+}
+
+/// The 16-bit form of [`ppm8`]; the format stores samples big-endian.
+fn ppm16(img: &Image<Srgb16>) -> Vec<u8> {
+    let mut bytes = format!("P6\n{} {}\n65535\n", img.width(), img.height()).into_bytes();
+    bytes.extend(img.samples().iter().flat_map(|s| s.to_be_bytes()));
+    bytes
 }
 
 /// Rewrites the committed PPM fixtures from the deterministic generators above.
@@ -172,12 +221,7 @@ fn chroma_sample(x: u32, y: u32, c: usize) -> u8 {
 fn write_ssimulacra2_fixtures() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE_DIR);
     std::fs::create_dir_all(&dir).expect("create fixture dir");
-    for (name, img) in fixtures() {
-        // Hand-written binary PPM (P6): trivial, and read identically by both
-        // libjxl's built-in PNM decoder and the `image` crate, so neither side
-        // can disagree about the pixels.
-        let mut bytes = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
-        bytes.extend_from_slice(img.samples());
+    for (name, bytes) in fixtures() {
         std::fs::write(dir.join(name), bytes).unwrap_or_else(|e| panic!("write {name}: {e}"));
     }
     eprintln!("wrote {} fixtures to {}", fixtures().len(), dir.display());

@@ -32,6 +32,7 @@
 set -euo pipefail
 
 LIBJXL_TAG="v0.8.2"
+LIBJXL_COMMIT="954b460768c08a147abf47689ad69b0e7beff65e"
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 FIXTURES="$REPO_ROOT/tests/fixtures/butteraugli"
 REF_DIR="${BUTTERAUGLI_REF_DIR:-$REPO_ROOT/target/butteraugli-ref}"
@@ -46,10 +47,24 @@ CASES=(
   "gradient_hi gradient_ref.ppm gradient_hi.ppm"
   "solid_dist  solid_ref.ppm   solid_dist.ppm"
   "chroma_dist chroma_ref.ppm  chroma_dist.ppm"
+  "odd_rect    odd_rect_ref.ppm odd_rect_dist.ppm"
+  "sixteen_bit sixteen_bit_ref.ppm sixteen_bit_dist.ppm"
 )
+
+# Stops unless $SRC is a clean checkout of the pinned commit. A commit id is a hash
+# of its content, submodule commits included, so this verifies the download.
+verify_source() {
+  if [ "$(git -C "$SRC" rev-parse HEAD)" != "$LIBJXL_COMMIT" ] ||
+     [ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]; then
+    echo "error: $SRC is not a clean checkout of $LIBJXL_COMMIT ($LIBJXL_TAG);" >&2
+    echo "       delete $REF_DIR to download it again" >&2
+    exit 1
+  fi
+}
 
 build_tool() {
   if [ -x "$BIN" ]; then
+    verify_source
     echo ">> reusing cached butteraugli_main ($BIN)" >&2
     return
   fi
@@ -63,6 +78,7 @@ build_tool() {
   fi
   echo ">> fetching libjxl deps (deps.sh)..." >&2
   ( cd "$SRC" && ./deps.sh ) >&2
+  verify_source
 
   echo ">> configuring (Release, devtools on, external codecs off)..." >&2
   cmake -S "$SRC" -B "$SRC/build" -G Ninja \

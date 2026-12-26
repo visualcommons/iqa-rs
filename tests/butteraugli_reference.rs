@@ -13,7 +13,7 @@
 //! `ComputeDistanceP(distmap, params, 3.0)`. With its defaults
 //! (`intensity_target = 80`, `hf_asymmetry = 1.0`, `--pnorm` default `3`) — which
 //! are exactly [`ButteraugliOptions::default`] — that `3-norm:` line is the value
-//! we reproduce. Binary PPM (P6) is uncompressed 8-bit RGB and is read as
+//! we reproduce. Binary PPM (P6) is uncompressed RGB and is read as
 //! nonlinear sRGB on both sides, so feeding both the *same committed `.ppm`
 //! files* isolates exactly what our wrapper adds. (PPM, not PNG, because the
 //! reference tool's PNG codec needs system libpng; its PNM reader is built in.)
@@ -28,7 +28,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Image, Srgb8, srgb8};
+use common::{Fixture, Image, Srgb8, Srgb16, srgb8, srgb16};
+use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use iqa::{ButteraugliOptions, butteraugli};
 
 /// Committed PPM fixtures live here, relative to the crate root.
@@ -42,6 +43,8 @@ const CASES: &[(&str, &str, &str)] = &[
     ("gradient_hi", "gradient_ref.ppm", "gradient_hi.ppm"),
     ("solid_dist", "solid_ref.ppm", "solid_dist.ppm"),
     ("chroma_dist", "chroma_ref.ppm", "chroma_dist.ppm"),
+    ("odd_rect", "odd_rect_ref.ppm", "odd_rect_dist.ppm"),
+    ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
 ];
 
 /// Reference 3-norm values from libjxl v0.8.2 `butteraugli_main`, default params
@@ -50,17 +53,16 @@ const CASES: &[(&str, &str, &str)] = &[
 const GOLDENS: &[(&str, f64)] = &[
     ("gradient_lo", 1.997707),
     ("gradient_hi", 6.692956),
-    ("solid_dist", 1.739092),
+    ("solid_dist", 1.739091),
     ("chroma_dist", 2.272068),
+    ("odd_rect", 2.254013),
+    ("sixteen_bit", 2.254897),
 ];
 
 #[test]
 fn matches_libjxl_butteraugli_main() {
     for &(label, ref_ppm, dist_ppm) in CASES {
-        let reference = load(&fixture_path(ref_ppm));
-        let distorted = load(&fixture_path(dist_ppm));
-
-        let ours = butteraugli(&reference, &distorted, ButteraugliOptions::default())
+        let ours = score(ref_ppm, dist_ppm)
             .unwrap_or_else(|e| panic!("{label}: butteraugli errored: {e}"));
         let golden = golden(label);
 
@@ -72,7 +74,7 @@ fn matches_libjxl_butteraugli_main() {
         let tol = 1e-3 + 0.01 * golden;
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
-        eprintln!("{label}: ours={ours:.6} libjxl-3-norm={golden:.6} (Δ={delta:.6})");
+        eprintln!("{label}: ours={ours:.9} libjxl-3-norm={golden:.6} (Δ={delta:.2e})");
         assert!(
             delta <= tol,
             "{label}: ours={ours:.6} libjxl 3-norm={golden:.6} (|Δ|={delta:.6} > tol={tol:.6})",
@@ -80,21 +82,33 @@ fn matches_libjxl_butteraugli_main() {
     }
 }
 
-/// Decodes a committed fixture into the `iqa` input type, exactly as a caller
-/// would (mirrors `examples/compare.rs`, here for PPM).
-fn load(path: &Path) -> Image<Srgb8> {
-    let decoded = image::open(path)
-        .unwrap_or_else(|e| {
-            panic!(
-                "open {}: {e}\n\
-                 Run `cargo test --features butteraugli --test butteraugli_reference \
-                 write_butteraugli_fixtures -- --ignored` to (re)generate fixtures.",
-                path.display(),
-            )
-        })
-        .to_rgb8();
-    let (width, height) = decoded.dimensions();
-    Image::srgb8(width, height, decoded.into_raw()).expect("fixture dimensions match its buffer")
+/// Scores a committed fixture pair at the bit depth it was stored in.
+fn score(ref_ppm: &str, dist_ppm: &str) -> iqa::Result<f64> {
+    match (open(ref_ppm), open(dist_ppm)) {
+        (DynamicImage::ImageRgb8(r), DynamicImage::ImageRgb8(d)) => {
+            let rgb = |i: RgbImage| Image::srgb8(i.width(), i.height(), i.into_raw());
+            butteraugli(&rgb(r)?, &rgb(d)?, ButteraugliOptions::default())
+        }
+        (DynamicImage::ImageRgb16(r), DynamicImage::ImageRgb16(d)) => {
+            let rgb = |i: ImageBuffer<Rgb<u16>, Vec<u16>>| {
+                Image::srgb16(i.width(), i.height(), i.into_raw())
+            };
+            butteraugli(&rgb(r)?, &rgb(d)?, ButteraugliOptions::default())
+        }
+        _ => panic!("{ref_ppm}, {dist_ppm}: not a pair of 8-bit or 16-bit PPMs"),
+    }
+}
+
+fn open(name: &str) -> DynamicImage {
+    let path = fixture_path(name);
+    image::open(&path).unwrap_or_else(|e| {
+        panic!(
+            "open {}: {e}\n\
+             Run `cargo test --features butteraugli --test butteraugli_reference \
+             write_butteraugli_fixtures -- --ignored` to (re)generate fixtures.",
+            path.display(),
+        )
+    })
 }
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -117,20 +131,29 @@ fn golden(label: &str) -> f64 {
 
 /// The complete set of committed fixture images, by filename. Both the Rust test
 /// and `butteraugli_main` consume these exact files, so they are the single
-/// source of truth. All are 64x64 8-bit RGB; distortions reuse the deterministic
+/// source of truth. All are RGB; distortions reuse the deterministic
 /// `Fixture::distort` from `tests/common`.
-fn fixtures() -> Vec<(&'static str, Image<Srgb8>)> {
+fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let gradient = Srgb8::base(64, 64);
     let solid = Srgb8::solid(64, 64, 128.0);
     let chroma = srgb8(64, 64, chroma_sample);
+    let odd_rect = srgb8(61, 43, chroma_sample);
+    let sixteen_bit = srgb16(61, 43, chroma_sample16);
     vec![
-        ("gradient_ref.ppm", Srgb8::base(64, 64)),
-        ("gradient_lo.ppm", Srgb8::distort(&gradient, 10.0)),
-        ("gradient_hi.ppm", Srgb8::distort(&gradient, 40.0)),
-        ("solid_ref.ppm", Srgb8::solid(64, 64, 128.0)),
-        ("solid_dist.ppm", Srgb8::distort(&solid, 5.0)),
-        ("chroma_ref.ppm", srgb8(64, 64, chroma_sample)),
-        ("chroma_dist.ppm", Srgb8::distort(&chroma, 20.0)),
+        ("gradient_ref.ppm", ppm8(&Srgb8::base(64, 64))),
+        ("gradient_lo.ppm", ppm8(&Srgb8::distort(&gradient, 10.0))),
+        ("gradient_hi.ppm", ppm8(&Srgb8::distort(&gradient, 40.0))),
+        ("solid_ref.ppm", ppm8(&Srgb8::solid(64, 64, 128.0))),
+        ("solid_dist.ppm", ppm8(&Srgb8::distort(&solid, 5.0))),
+        ("chroma_ref.ppm", ppm8(&srgb8(64, 64, chroma_sample))),
+        ("chroma_dist.ppm", ppm8(&Srgb8::distort(&chroma, 20.0))),
+        ("odd_rect_ref.ppm", ppm8(&odd_rect)),
+        ("odd_rect_dist.ppm", ppm8(&Srgb8::distort(&odd_rect, 20.0))),
+        ("sixteen_bit_ref.ppm", ppm16(&sixteen_bit)),
+        (
+            "sixteen_bit_dist.ppm",
+            ppm16(&Srgb16::distort(&sixteen_bit, 20.0)),
+        ),
     ]
 }
 
@@ -138,6 +161,16 @@ fn fixtures() -> Vec<(&'static str, Image<Srgb8>)> {
 /// chroma fixture exercises the opponent (X / B-Y) channels rather than luma
 /// alone.
 fn chroma_sample(x: u32, y: u32, c: usize) -> u8 {
+    chroma(x, y, c).round() as u8
+}
+
+/// The same bands at 16 bits, keeping the precision [`chroma_sample`] rounds
+/// away, so the low byte carries content.
+fn chroma_sample16(x: u32, y: u32, c: usize) -> u16 {
+    (chroma(x, y, c) * 257.0).round() as u16
+}
+
+fn chroma(x: u32, y: u32, c: usize) -> f64 {
     const PALETTE: [[u8; 3]; 8] = [
         [255, 0, 0],
         [0, 255, 0],
@@ -151,7 +184,22 @@ fn chroma_sample(x: u32, y: u32, c: usize) -> u8 {
     let band = ((x / 8) % 8) as usize;
     let base = PALETTE[band][c] as f64;
     let scale = 0.7 + 0.3 * (y % 16) as f64 / 15.0;
-    (base * scale).round().clamp(0.0, 255.0) as u8
+    base * scale
+}
+
+/// A binary PPM (P6): uncompressed, and read identically by the `image` crate and
+/// the reference, so neither side can disagree about the pixels.
+fn ppm8(img: &Image<Srgb8>) -> Vec<u8> {
+    let mut bytes = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
+    bytes.extend_from_slice(img.samples());
+    bytes
+}
+
+/// The 16-bit form of [`ppm8`]; the format stores samples big-endian.
+fn ppm16(img: &Image<Srgb16>) -> Vec<u8> {
+    let mut bytes = format!("P6\n{} {}\n65535\n", img.width(), img.height()).into_bytes();
+    bytes.extend(img.samples().iter().flat_map(|s| s.to_be_bytes()));
+    bytes
 }
 
 /// Rewrites the committed PPM fixtures from the deterministic generators above.
@@ -164,12 +212,7 @@ fn chroma_sample(x: u32, y: u32, c: usize) -> u8 {
 fn write_butteraugli_fixtures() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE_DIR);
     std::fs::create_dir_all(&dir).expect("create fixture dir");
-    for (name, img) in fixtures() {
-        // Hand-written binary PPM (P6): trivial, and read identically by both
-        // libjxl's built-in PNM decoder and the `image` crate, so neither side
-        // can disagree about the pixels.
-        let mut bytes = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
-        bytes.extend_from_slice(img.samples());
+    for (name, bytes) in fixtures() {
         std::fs::write(dir.join(name), bytes).unwrap_or_else(|e| panic!("write {name}: {e}"));
     }
     eprintln!("wrote {} fixtures to {}", fixtures().len(), dir.display());

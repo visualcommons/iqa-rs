@@ -37,9 +37,8 @@
 #   macOS:  brew install cmake ninja highway little-cms2 jpeg-turbo libpng
 #   Debian: sudo apt install cmake ninja-build libhwy-dev liblcms2-dev \
 #                            libjpeg-dev libpng-dev
-# Goldens were generated with Highway 1.4.0 + lcms2 2.19; a different SIMD target
-# or library version shifts the value only in the last few digits, well inside
-# the 1% test tolerance.
+# The printed scores do not depend on the platform to 8 decimals: Highway 1.2 on
+# x86-64 (at -O0 and -O3) and Highway 1.4 with lcms2 2.19 gave the same goldens.
 
 set -euo pipefail
 
@@ -58,13 +57,30 @@ CASES=(
   "gradient_hi   gradient_ref.ppm gradient_hi.ppm"
   "chroma_dist   chroma_ref.ppm   chroma_dist.ppm"
   "oddwidth_dist oddwidth_ref.ppm oddwidth_dist.ppm"
+  "odd_rect      odd_rect_ref.ppm odd_rect_dist.ppm"
+  "sixteen_bit   sixteen_bit_ref.ppm sixteen_bit_dist.ppm"
 )
 
 # Non-aligned-width cases whose reference value we only trust if the tool prints
 # the same score across repeated runs — i.e. the reference's own image loader
 # must initialize its SIMD row padding deterministically for the golden to be
 # admissible. (It does, as of the pinned submodule; this gate guards regressions.)
-ODD_CASES="oddwidth_dist"
+ODD_CASES="oddwidth_dist odd_rect sixteen_bit"
+
+# Stops unless the submodule is a clean checkout of the commit this repository
+# records, which pins the reference by hash.
+verify_source() {
+  case "$(git -C "$REPO_ROOT" submodule status third_party/ssimulacra2)" in
+    " "*) ;;
+    *) echo "error: third_party/ssimulacra2 is not at its recorded commit; run" >&2
+       echo "       git submodule update --init third_party/ssimulacra2" >&2
+       exit 1 ;;
+  esac
+  if [ -n "$(git -C "$SRC" status --porcelain)" ]; then
+    echo "error: third_party/ssimulacra2 has local changes" >&2
+    exit 1
+  fi
+}
 
 build_tool() {
   if [ -x "$BIN" ]; then
@@ -114,6 +130,7 @@ is_stable() {
   return 0
 }
 
+verify_source
 build_tool
 
 # Confirm the binary is 2.1, not a stray 2.0 — the usage banner prints the version.
