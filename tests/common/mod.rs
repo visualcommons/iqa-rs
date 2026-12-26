@@ -14,17 +14,20 @@
 // Each test crate that includes this module uses a different subset of it.
 #![allow(dead_code)]
 
-use iqa::{Error, PixelFormat};
+use iqa::{BitDepth, ColorSpace, Error, PixelFormat, Primaries, TransferFunction};
 
-pub use iqa::{Gray8, Gray16, Image, Rgba8, Rgba16, Srgb8, Srgb16};
+pub use iqa::{
+    Gray8, Gray16, GrayAlpha8, GrayAlpha16, GrayAlphaF32, GrayF32, Image, ImageView, Rgb8, Rgb16,
+    RgbF32, Rgba8, Rgba16, RgbaF32,
+};
 
 // ---------------------------------------------------------------------------
 // Sample-type helpers
 // ---------------------------------------------------------------------------
 
 /// Bridges the 8-bit "design domain" used by the fixtures to a concrete sample
-/// type. 16-bit fixtures are the 8-bit ones scaled by `SCALE`, so a given
-/// fixture has the same *relative* content at either bit depth.
+/// type. 16-bit and floating-point fixtures are the 8-bit ones scaled by
+/// `SCALE`, so a given fixture has the same *relative* content in any format.
 trait ScaledSample: Copy + Into<f64> {
     /// Multiplier from an 8-bit value to this sample type's full range.
     const SCALE: f64;
@@ -58,6 +61,17 @@ impl ScaledSample for u16 {
     }
 }
 
+impl ScaledSample for f32 {
+    const SCALE: f64 = 1.0 / 255.0;
+    const MAXV: f64 = 1.0;
+    fn from_8bit(value8: f64) -> Self {
+        Self::from_full(value8 * Self::SCALE)
+    }
+    fn from_full(value: f64) -> Self {
+        value.clamp(0.0, Self::MAXV) as f32
+    }
+}
+
 /// Builds a tightly packed, row-major sample buffer from a generator.
 fn grid<S>(
     width: u32,
@@ -81,12 +95,12 @@ fn grid<S>(
 // ---------------------------------------------------------------------------
 
 /// Builds an 8-bit sRGB image from a per-sample generator `f(x, y, c)`.
-pub fn srgb8(width: u32, height: u32, f: impl FnMut(u32, u32, usize) -> u8) -> Image<Srgb8> {
+pub fn srgb8(width: u32, height: u32, f: impl FnMut(u32, u32, usize) -> u8) -> Image<Rgb8> {
     Image::srgb8(width, height, grid(width, height, 3, f)).unwrap()
 }
 
 /// Builds a 16-bit sRGB image from a per-sample generator `f(x, y, c)`.
-pub fn srgb16(width: u32, height: u32, f: impl FnMut(u32, u32, usize) -> u16) -> Image<Srgb16> {
+pub fn srgb16(width: u32, height: u32, f: impl FnMut(u32, u32, usize) -> u16) -> Image<Rgb16> {
     Image::srgb16(width, height, grid(width, height, 3, f)).unwrap()
 }
 
@@ -155,6 +169,11 @@ pub trait Fixture: PixelFormat + Sized {
     fn alpha_variant(base: &Image<Self>) -> Option<Image<Self>>;
 }
 
+/// Whether channel `c` of format `F` is its alpha channel, which comes last.
+fn is_alpha<F: PixelFormat>(c: usize) -> bool {
+    F::CHANNELS.has_alpha() && c + 1 == F::CHANNELS.count()
+}
+
 /// Implements [`Fixture`] for one pixel format.
 macro_rules! impl_fixture {
     ($fmt:ty, $ctor:ident, $sample:ty) => {
@@ -162,7 +181,7 @@ macro_rules! impl_fixture {
             fn base(width: u32, height: u32) -> Image<$fmt> {
                 let ch = <$fmt as PixelFormat>::CHANNELS.count();
                 let data = grid::<$sample>(width, height, ch, |x, y, c| {
-                    if c == 3 {
+                    if is_alpha::<$fmt>(c) {
                         <$sample as ScaledSample>::from_8bit(255.0)
                     } else {
                         <$sample as ScaledSample>::from_8bit(gradient_8bit(x, y, c))
@@ -174,7 +193,7 @@ macro_rules! impl_fixture {
             fn solid(width: u32, height: u32, value8: f64) -> Image<$fmt> {
                 let ch = <$fmt as PixelFormat>::CHANNELS.count();
                 let data = grid::<$sample>(width, height, ch, |_, _, c| {
-                    let v = if c == 3 { 255.0 } else { value8 };
+                    let v = if is_alpha::<$fmt>(c) { 255.0 } else { value8 };
                     <$sample as ScaledSample>::from_8bit(v)
                 });
                 Image::$ctor(width, height, data).unwrap()
@@ -187,7 +206,7 @@ macro_rules! impl_fixture {
                 let scale = <$sample as ScaledSample>::SCALE;
                 let data = grid::<$sample>(base.width(), base.height(), ch, |x, y, c| {
                     let idx = (y as usize * w as usize + x as usize) * ch + c;
-                    if c == 3 {
+                    if is_alpha::<$fmt>(c) {
                         src[idx]
                     } else {
                         let orig: f64 = src[idx].into();
@@ -201,14 +220,14 @@ macro_rules! impl_fixture {
 
             fn alpha_variant(base: &Image<$fmt>) -> Option<Image<$fmt>> {
                 let ch = <$fmt as PixelFormat>::CHANNELS.count();
-                if ch < 4 {
+                if !<$fmt as PixelFormat>::CHANNELS.has_alpha() {
                     return None;
                 }
                 let w = base.width();
                 let src = base.samples();
                 let data = grid::<$sample>(base.width(), base.height(), ch, |x, y, c| {
                     let idx = (y as usize * w as usize + x as usize) * ch + c;
-                    if c == 3 {
+                    if is_alpha::<$fmt>(c) {
                         <$sample as ScaledSample>::from_8bit(((x * 7 + y) % 256) as f64)
                     } else {
                         src[idx]
@@ -220,12 +239,18 @@ macro_rules! impl_fixture {
     };
 }
 
-impl_fixture!(Srgb8, srgb8, u8);
-impl_fixture!(Srgb16, srgb16, u16);
+impl_fixture!(Rgb8, srgb8, u8);
+impl_fixture!(Rgb16, srgb16, u16);
+impl_fixture!(RgbF32, srgb_f32, f32);
 impl_fixture!(Gray8, gray8, u8);
 impl_fixture!(Gray16, gray16, u16);
+impl_fixture!(GrayF32, gray_f32, f32);
+impl_fixture!(GrayAlpha8, gray_alpha8, u8);
+impl_fixture!(GrayAlpha16, gray_alpha16, u16);
+impl_fixture!(GrayAlphaF32, gray_alpha_f32, f32);
 impl_fixture!(Rgba8, rgba8, u8);
 impl_fixture!(Rgba16, rgba16, u16);
+impl_fixture!(RgbaF32, rgba_f32, f32);
 
 // ---------------------------------------------------------------------------
 // Metric description
@@ -236,6 +261,8 @@ impl_fixture!(Rgba16, rgba16, u16);
 pub trait Metric<F: PixelFormat> {
     /// Human-readable name, used in assertion messages.
     const NAME: &'static str;
+    /// Name the metric gives itself in [`Error::UnsupportedColor`].
+    const ERROR_NAME: &'static str;
     /// Score returned for two pixel-identical images.
     const IDENTITY_SCORE: f64;
     /// Whether a numerically higher score means better quality.
@@ -244,8 +271,12 @@ pub trait Metric<F: PixelFormat> {
     const SYMMETRIC: bool;
     /// Smallest width/height the metric accepts.
     const MIN_DIM: u32;
-    /// Runs the metric.
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64>;
+    /// Runs the metric on borrowed images.
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64>;
+    /// Runs the metric on owned images.
+    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+        Self::compute_views(reference.into(), distorted.into())
+    }
 }
 
 /// PSNR in channel-pooled (`RgbAveraged`) mode.
@@ -255,17 +286,16 @@ pub struct PsnrRgbAvg;
 #[cfg(feature = "psnr")]
 impl<F: PixelFormat> Metric<F> for PsnrRgbAvg {
     const NAME: &'static str = "psnr (rgb-averaged)";
+    const ERROR_NAME: &'static str = "PSNR";
     const IDENTITY_SCORE: f64 = f64::INFINITY;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 1;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::psnr(
             reference,
             distorted,
-            iqa::PsnrOptions {
-                mode: iqa::PsnrMode::RgbAveraged,
-            },
+            iqa::PsnrOptions::new().with_mode(iqa::PsnrMode::RgbAveraged),
         )
     }
 }
@@ -277,17 +307,16 @@ pub struct PsnrLuma;
 #[cfg(feature = "psnr")]
 impl<F: PixelFormat> Metric<F> for PsnrLuma {
     const NAME: &'static str = "psnr (luma709)";
+    const ERROR_NAME: &'static str = "PSNR";
     const IDENTITY_SCORE: f64 = f64::INFINITY;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 1;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::psnr(
             reference,
             distorted,
-            iqa::PsnrOptions {
-                mode: iqa::PsnrMode::Luma709,
-            },
+            iqa::PsnrOptions::new().with_mode(iqa::PsnrMode::Luma709),
         )
     }
 }
@@ -299,17 +328,16 @@ pub struct SsimRgbAvg;
 #[cfg(feature = "ssim")]
 impl<F: PixelFormat> Metric<F> for SsimRgbAvg {
     const NAME: &'static str = "ssim (rgb-averaged)";
+    const ERROR_NAME: &'static str = "SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::ssim(
             reference,
             distorted,
-            iqa::SsimOptions {
-                mode: iqa::SsimMode::RgbAveraged,
-            },
+            iqa::SsimOptions::new().with_mode(iqa::SsimMode::RgbAveraged),
         )
     }
 }
@@ -321,17 +349,16 @@ pub struct SsimLuma;
 #[cfg(feature = "ssim")]
 impl<F: PixelFormat> Metric<F> for SsimLuma {
     const NAME: &'static str = "ssim (luma709)";
+    const ERROR_NAME: &'static str = "SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::ssim(
             reference,
             distorted,
-            iqa::SsimOptions {
-                mode: iqa::SsimMode::Luma709,
-            },
+            iqa::SsimOptions::new().with_mode(iqa::SsimMode::Luma709),
         )
     }
 }
@@ -343,19 +370,18 @@ pub struct DssimRgbAvg;
 #[cfg(feature = "dssim")]
 impl<F: PixelFormat> Metric<F> for DssimRgbAvg {
     const NAME: &'static str = "dssim (rgb-averaged)";
+    const ERROR_NAME: &'static str = "DSSIM";
     // DSSIM = (1 - SSIM)/2: a perfect match is 0.0, and lower is better.
     const IDENTITY_SCORE: f64 = 0.0;
     const HIGHER_IS_BETTER: bool = false;
     // DSSIM is a pure transform of SSIM, which is bit-exactly symmetric.
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::dssim(
             reference,
             distorted,
-            iqa::DssimOptions {
-                mode: iqa::SsimMode::RgbAveraged,
-            },
+            iqa::DssimOptions::new().with_mode(iqa::SsimMode::RgbAveraged),
         )
     }
 }
@@ -367,17 +393,16 @@ pub struct DssimLuma;
 #[cfg(feature = "dssim")]
 impl<F: PixelFormat> Metric<F> for DssimLuma {
     const NAME: &'static str = "dssim (luma709)";
+    const ERROR_NAME: &'static str = "DSSIM";
     const IDENTITY_SCORE: f64 = 0.0;
     const HIGHER_IS_BETTER: bool = false;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::dssim(
             reference,
             distorted,
-            iqa::DssimOptions {
-                mode: iqa::SsimMode::Luma709,
-            },
+            iqa::DssimOptions::new().with_mode(iqa::SsimMode::Luma709),
         )
     }
 }
@@ -389,18 +414,17 @@ pub struct MsssimRgbAvg;
 #[cfg(feature = "ms-ssim")]
 impl<F: PixelFormat> Metric<F> for MsssimRgbAvg {
     const NAME: &'static str = "ms-ssim (rgb-averaged)";
+    const ERROR_NAME: &'static str = "MS-SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     // A weighted product of bit-exactly symmetric per-scale SSIM terms.
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::msssim(
             reference,
             distorted,
-            iqa::MsssimOptions {
-                mode: iqa::SsimMode::RgbAveraged,
-            },
+            iqa::MsssimOptions::new().with_mode(iqa::SsimMode::RgbAveraged),
         )
     }
 }
@@ -412,18 +436,17 @@ pub struct PsnrHvsMRgbAvg;
 #[cfg(feature = "psnr-hvs-m")]
 impl<F: PixelFormat> Metric<F> for PsnrHvsMRgbAvg {
     const NAME: &'static str = "psnr-hvs-m (rgb-averaged)";
+    const ERROR_NAME: &'static str = "PSNR-HVS-M";
     const IDENTITY_SCORE: f64 = f64::INFINITY;
     const HIGHER_IS_BETTER: bool = true;
     // The masking threshold is max(reference, distorted), so it is symmetric.
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 8;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::psnr_hvs_m(
             reference,
             distorted,
-            iqa::PsnrHvsOptions {
-                mode: iqa::PsnrHvsMode::RgbAveraged,
-            },
+            iqa::PsnrHvsOptions::new().with_mode(iqa::PsnrHvsMode::RgbAveraged),
         )
     }
 }
@@ -435,17 +458,16 @@ pub struct MsssimLuma;
 #[cfg(feature = "ms-ssim")]
 impl<F: PixelFormat> Metric<F> for MsssimLuma {
     const NAME: &'static str = "ms-ssim (luma709)";
+    const ERROR_NAME: &'static str = "MS-SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::msssim(
             reference,
             distorted,
-            iqa::MsssimOptions {
-                mode: iqa::SsimMode::Luma709,
-            },
+            iqa::MsssimOptions::new().with_mode(iqa::SsimMode::Luma709),
         )
     }
 }
@@ -457,19 +479,18 @@ pub struct IwssimRgbAvg;
 #[cfg(feature = "iw-ssim")]
 impl<F: PixelFormat> Metric<F> for IwssimRgbAvg {
     const NAME: &'static str = "iw-ssim (rgb-averaged)";
+    const ERROR_NAME: &'static str = "IW-SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     // IW-SSIM's pooling weights come from a model of the *reference*, so swapping
     // the arguments can change the score: it is deliberately asymmetric.
     const SYMMETRIC: bool = false;
     const MIN_DIM: u32 = 11;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::iwssim(
             reference,
             distorted,
-            iqa::IwssimOptions {
-                mode: iqa::SsimMode::RgbAveraged,
-            },
+            iqa::IwssimOptions::new().with_mode(iqa::SsimMode::RgbAveraged),
         )
     }
 }
@@ -481,17 +502,16 @@ pub struct IwssimLuma;
 #[cfg(feature = "iw-ssim")]
 impl<F: PixelFormat> Metric<F> for IwssimLuma {
     const NAME: &'static str = "iw-ssim (luma709)";
+    const ERROR_NAME: &'static str = "IW-SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = false;
     const MIN_DIM: u32 = 11;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::iwssim(
             reference,
             distorted,
-            iqa::IwssimOptions {
-                mode: iqa::SsimMode::Luma709,
-            },
+            iqa::IwssimOptions::new().with_mode(iqa::SsimMode::Luma709),
         )
     }
 }
@@ -503,17 +523,16 @@ pub struct PsnrHvsMLuma;
 #[cfg(feature = "psnr-hvs-m")]
 impl<F: PixelFormat> Metric<F> for PsnrHvsMLuma {
     const NAME: &'static str = "psnr-hvs-m (luma709)";
+    const ERROR_NAME: &'static str = "PSNR-HVS-M";
     const IDENTITY_SCORE: f64 = f64::INFINITY;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 8;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::psnr_hvs_m(
             reference,
             distorted,
-            iqa::PsnrHvsOptions {
-                mode: iqa::PsnrHvsMode::Luma709,
-            },
+            iqa::PsnrHvsOptions::new().with_mode(iqa::PsnrHvsMode::Luma709),
         )
     }
 }
@@ -525,6 +544,7 @@ pub struct Ciede2000;
 #[cfg(feature = "ciede2000")]
 impl<F: PixelFormat> Metric<F> for Ciede2000 {
     const NAME: &'static str = "ciede2000";
+    const ERROR_NAME: &'static str = "CIEDE2000";
     // A perfect match is color difference zero, and lower is better.
     const IDENTITY_SCORE: f64 = 0.0;
     const HIGHER_IS_BETTER: bool = false;
@@ -532,7 +552,7 @@ impl<F: PixelFormat> Metric<F> for Ciede2000 {
     const SYMMETRIC: bool = true;
     // A per-pixel metric with no windowing: it works at any size.
     const MIN_DIM: u32 = 1;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::ciede2000(reference, distorted, iqa::Ciede2000Options::default())
     }
 }
@@ -542,14 +562,15 @@ impl<F: PixelFormat> Metric<F> for Ciede2000 {
 pub struct Ssim2;
 
 #[cfg(feature = "ssimulacra2")]
-impl<F: iqa::Ssimulacra2Input> Metric<F> for Ssim2 {
+impl<F: PixelFormat> Metric<F> for Ssim2 {
     const NAME: &'static str = "ssimulacra2";
+    const ERROR_NAME: &'static str = "SSIMULACRA2";
     const IDENTITY_SCORE: f64 = 100.0;
     const HIGHER_IS_BETTER: bool = true;
     // SSIMULACRA2 is deliberately asymmetric in reference vs distorted.
     const SYMMETRIC: bool = false;
     const MIN_DIM: u32 = 8;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::ssimulacra2(reference, distorted)
     }
 }
@@ -559,15 +580,16 @@ impl<F: iqa::Ssimulacra2Input> Metric<F> for Ssim2 {
 pub struct Butteraugli;
 
 #[cfg(feature = "butteraugli")]
-impl<F: iqa::ButteraugliInput> Metric<F> for Butteraugli {
+impl<F: PixelFormat> Metric<F> for Butteraugli {
     const NAME: &'static str = "butteraugli";
+    const ERROR_NAME: &'static str = "Butteraugli";
     // A perfect match is distance zero, and lower is better.
     const IDENTITY_SCORE: f64 = 0.0;
     const HIGHER_IS_BETTER: bool = false;
     // Butteraugli's masking is computed from the reference, so it is asymmetric.
     const SYMMETRIC: bool = false;
     const MIN_DIM: u32 = 8;
-    fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
+    fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::butteraugli(reference, distorted, iqa::ButteraugliOptions::default())
     }
 }
@@ -616,6 +638,9 @@ where
     check_determinism::<F, M>();
     check_dimension_mismatch::<F, M>();
     check_min_dimension::<F, M>();
+    check_color_mismatch::<F, M>();
+    check_unsupported_color::<F, M>();
+    check_borrowed_views::<F, M>();
     check_monotonicity::<F, M>();
     check_finite_and_bounded::<F, M>();
     check_alpha_ignored::<F, M>();
@@ -687,6 +712,169 @@ fn check_min_dimension<F: Fixture, M: Metric<F>>() {
         M::NAME,
         fmt_name::<F>(),
         min = M::MIN_DIM,
+    );
+}
+
+/// The samples of `img`, declared to be in another color space.
+fn declared_as<F: PixelFormat>(img: &Image<F>, color: ColorSpace) -> Image<F> {
+    Image::new(img.width(), img.height(), img.samples().to_vec(), color).unwrap()
+}
+
+/// Images that declare different colors must be rejected, even when only the
+/// luminance differs.
+fn check_color_mismatch<F: Fixture, M: Metric<F>>() {
+    let srgb = F::base(24, 24);
+    for color in [
+        ColorSpace::DISPLAY_P3,
+        ColorSpace::SRGB.with_peak_luminance(80.0).unwrap(),
+    ] {
+        let other = declared_as(&srgb, color);
+        for (a, b) in [(&srgb, &other), (&other, &srgb)] {
+            let result = M::compute(a, b);
+            assert!(
+                matches!(result, Err(Error::ColorMismatch { .. })),
+                "{} [{}]: sRGB vs {color:?} should fail with ColorMismatch, got {result:?}",
+                M::NAME,
+                fmt_name::<F>(),
+            );
+        }
+    }
+}
+
+/// Every color but sRGB must be rejected, since no metric handles another yet.
+fn check_unsupported_color<F: Fixture, M: Metric<F>>() {
+    let base = F::base(24, 24);
+    let bt709 = |transfer| ColorSpace::new(Primaries::BT709, transfer).unwrap();
+    for color in [
+        ColorSpace::DISPLAY_P3,
+        ColorSpace::BT2100_PQ,
+        ColorSpace::BT2100_HLG,
+        bt709(TransferFunction::Bt709),
+        bt709(TransferFunction::Gamma(2.2)),
+        bt709(TransferFunction::Linear),
+    ] {
+        let img = declared_as(&base, color);
+        let result = M::compute(&img, &img);
+        assert!(
+            matches!(result, Err(Error::UnsupportedColor { metric, .. }) if metric == M::ERROR_NAME),
+            "{} [{}]: {color:?} should fail with UnsupportedColor naming {}, got {result:?}",
+            M::NAME,
+            fmt_name::<F>(),
+            M::ERROR_NAME,
+        );
+    }
+}
+
+/// A view over a borrowed buffer must score exactly as the owned image does.
+fn check_borrowed_views<F: Fixture, M: Metric<F>>() {
+    let a = F::base(24, 24);
+    let b = F::distort(&a, 20.0);
+    let borrow = |img| -> ImageView<'_, F> {
+        let img: &Image<F> = img;
+        ImageView::new(24, 24, img.samples(), ColorSpace::SRGB).unwrap()
+    };
+    let owned = M::compute(&a, &b).unwrap();
+    let borrowed = M::compute_views(borrow(&a), borrow(&b)).unwrap();
+    assert_eq!(
+        owned.to_bits(),
+        borrowed.to_bits(),
+        "{} [{}]: owned {owned} != borrowed {borrowed}",
+        M::NAME,
+        fmt_name::<F>(),
+    );
+}
+
+/// The declared bit depth, not the sample type, must decide how samples score.
+///
+/// `tests/properties.rs` calls this once per metric.
+pub fn run_bit_depth_suite<M>()
+where
+    M: Metric<Rgb8> + Metric<Rgb16> + Metric<RgbF32>,
+{
+    let name = <M as Metric<Rgb8>>::NAME;
+    // Noise in the reference too: IW-SSIM inverts its covariance, and that of the
+    // bare gradient is singular, which magnifies the rounding of `f32`.
+    let base = Rgb8::distort(&Rgb8::base(32, 32), 30.0);
+    let pair = [&base, &Rgb8::distort(&base, 20.0)];
+    let as_u16 = |step: u16, depth| {
+        pair.map(|img| {
+            let samples = img.samples().iter().map(|&s| u16::from(s) * step).collect();
+            let img = Image::srgb16(32, 32, samples).unwrap();
+            img.with_bit_depth(depth).unwrap()
+        })
+    };
+
+    let eight = M::compute(pair[0], pair[1]).unwrap();
+    let [a, b] = as_u16(1, BitDepth::Eight);
+    assert_eq!(
+        eight.to_bits(),
+        M::compute(&a, &b).unwrap().to_bits(),
+        "{name}: 8-bit samples score differently when stored as u16",
+    );
+
+    // Floating-point samples are the only independent route to these depths.
+    for (step, depth, max) in [(4, BitDepth::Ten, 1023.0), (16, BitDepth::Twelve, 4095.0)] {
+        let [a, b] = as_u16(step, depth);
+        let score = M::compute(&a, &b).unwrap();
+        let [fa, fb] = [&a, &b].map(|img| {
+            let samples = img.samples().iter().map(|&s| f32::from(s) / max).collect();
+            Image::srgb_f32(32, 32, samples).unwrap()
+        });
+        let float = M::compute(&fa, &fb).unwrap();
+        assert!(
+            (score - float).abs() <= 1e-5 * score.abs(),
+            "{name}: {depth:?} scored {score}, the same content as f32 scored {float}",
+        );
+
+        // The same code values at full 16-bit depth are different content.
+        let [full, _] = as_u16(step, BitDepth::Sixteen);
+        for (x, y) in [(&a, &full), (&full, &a)] {
+            assert!(
+                matches!(M::compute(x, y), Err(Error::BitDepthMismatch { .. })),
+                "{name}: {depth:?} vs Sixteen should fail with BitDepthMismatch",
+            );
+        }
+    }
+}
+
+/// Samples the C++ metrics cannot represent must be refused in either image, and
+/// the largest one they accept must not hide the distortion around it.
+///
+/// The tests of the C++ metrics call this once each.
+pub fn check_extreme_samples<M: Metric<RgbF32>>() {
+    let pair = [
+        RgbF32::base(64, 64),
+        RgbF32::distort(&RgbF32::base(64, 64), 40.0),
+    ];
+    let index = (32 * 64 + 32) * 3 + 1;
+    let with = |img: &Image<RgbF32>, value| {
+        let mut samples = img.samples().to_vec();
+        samples[index] = value;
+        Image::srgb_f32(64, 64, samples).unwrap()
+    };
+
+    for bad in [1e10, 1e20, f32::MAX, -0.5, -1e10] {
+        let [a, b] = [with(&pair[0], bad), with(&pair[1], bad)];
+        for (x, y) in [(&a, &b), (&a, &pair[1]), (&pair[0], &b)] {
+            let result = M::compute(x, y);
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::SampleOutOfRange { metric, index: i, value, .. })
+                        if metric == M::ERROR_NAME && i == index && value == f64::from(bad)
+                ),
+                "{}: a sample of {bad} should be refused, got {result:?}",
+                M::NAME,
+            );
+        }
+    }
+
+    let plain = M::compute(&pair[0], &pair[1]).unwrap();
+    let largest = M::compute(&with(&pair[0], 65_504.0), &with(&pair[1], 65_504.0)).unwrap();
+    assert!(
+        (largest - plain).abs() <= 0.1 * (plain - M::IDENTITY_SCORE).abs(),
+        "{}: one shared sample moved the score from {plain} to {largest}",
+        M::NAME,
     );
 }
 

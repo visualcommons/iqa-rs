@@ -4,12 +4,13 @@
 //! decibels, where `MAX` is derived from the image bit depth and `MSE` is the
 //! mean squared error. Identical images yield [`f64::INFINITY`].
 
-use crate::error::{Error, Result};
-use crate::format::{PixelFormat, Sample};
-use crate::image::{Channels, Image};
+use crate::error::Result;
+use crate::format::PixelFormat;
+use crate::image::ImageView;
 
 /// Which signal PSNR is computed over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum PsnrMode {
     /// Mean squared error pooled across the R, G, and B channels.
     ///
@@ -24,21 +25,42 @@ pub enum PsnrMode {
 
 /// Options controlling a PSNR computation.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct PsnrOptions {
     /// The signal PSNR is computed over.
     pub mode: PsnrMode,
 }
 
+impl PsnrOptions {
+    /// The default options.
+    pub const fn new() -> Self {
+        Self {
+            mode: PsnrMode::RgbAveraged,
+        }
+    }
+
+    /// Sets the signal PSNR is computed over.
+    pub const fn with_mode(mut self, mode: PsnrMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
 /// Computes the PSNR (in decibels) between `reference` and `distorted`.
 ///
-/// Both images share the pixel format `F`, so a difference in color space,
-/// channel layout, or bit depth is rejected by the compiler rather than at
-/// run time. An alpha channel, if present, is ignored. Returns
-/// [`f64::INFINITY`] when the two images are pixel-identical.
+/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
+/// `F`, so a difference in channel layout or sample type is rejected by the
+/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// Returns [`f64::INFINITY`] when the two images are pixel-identical.
 ///
 /// # Errors
 ///
-/// Returns [`Error::DimensionMismatch`] if the images differ in size.
+/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
+///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
+///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
+///   in size, bit depth, or color space.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
+///   sRGB.
 ///
 /// # Examples
 ///
@@ -71,84 +93,60 @@ pub struct PsnrOptions {
 /// let _ = psnr(&eight, &sixteen, PsnrOptions::default()); // bit-depth mismatch
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn psnr<F: PixelFormat>(
-    reference: &Image<F>,
-    distorted: &Image<F>,
+pub fn psnr<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
     opts: PsnrOptions,
 ) -> Result<f64> {
-    if reference.dimensions() != distorted.dimensions() {
-        return Err(Error::DimensionMismatch {
-            a: reference.dimensions(),
-            b: distorted.dimensions(),
-        });
-    }
+    let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_pair(&distorted, "PSNR")?;
 
     let mse = match opts.mode {
-        PsnrMode::RgbAveraged => mse_rgb(reference, distorted),
-        PsnrMode::Luma709 => mse_luma(reference, distorted),
+        PsnrMode::RgbAveraged => mse_rgb(&reference, &distorted),
+        PsnrMode::Luma709 => mse_luma(&reference, &distorted),
     };
 
     if mse == 0.0 {
         return Ok(f64::INFINITY);
     }
-    let max = <F::Sample as Sample>::MAX;
+    let max = reference.max_value();
     Ok(10.0 * (max * max / mse).log10())
 }
 
-/// Channel indices contributing to a color computation (alpha excluded).
-fn color_channels(channels: Channels) -> &'static [usize] {
-    match channels {
-        Channels::Gray => &[0],
-        Channels::Rgb | Channels::Rgba => &[0, 1, 2],
-    }
-}
-
 /// Mean squared error pooled across all color channels.
-fn mse_rgb<F: PixelFormat>(a: &Image<F>, b: &Image<F>) -> f64 {
-    let channels = color_channels(F::CHANNELS);
+fn mse_rgb<F: PixelFormat>(a: &ImageView<'_, F>, b: &ImageView<'_, F>) -> f64 {
     let mut sum = 0.0;
     let mut count = 0usize;
     for y in 0..a.height() {
         for x in 0..a.width() {
-            for &c in channels {
+            for c in 0..a.color_channels() {
                 let d = a.sample_at(x, y, c) - b.sample_at(x, y, c);
                 sum += d * d;
                 count += 1;
             }
         }
     }
-    if count == 0 { 0.0 } else { sum / count as f64 }
-}
-
-/// Rec.709 luma of the pixel at `(x, y)`.
-fn luma<F: PixelFormat>(img: &Image<F>, x: u32, y: u32) -> f64 {
-    match F::CHANNELS {
-        Channels::Gray => img.sample_at(x, y, 0),
-        Channels::Rgb | Channels::Rgba => {
-            0.2126 * img.sample_at(x, y, 0)
-                + 0.7152 * img.sample_at(x, y, 1)
-                + 0.0722 * img.sample_at(x, y, 2)
-        }
-    }
+    sum / count as f64
 }
 
 /// Mean squared error of Rec.709 luma.
-fn mse_luma<F: PixelFormat>(a: &Image<F>, b: &Image<F>) -> f64 {
+fn mse_luma<F: PixelFormat>(a: &ImageView<'_, F>, b: &ImageView<'_, F>) -> f64 {
     let mut sum = 0.0;
     let mut count = 0usize;
     for y in 0..a.height() {
         for x in 0..a.width() {
-            let d = luma(a, x, y) - luma(b, x, y);
+            let d = a.luma709_at(x, y) - b.luma709_at(x, y);
             sum += d * d;
             count += 1;
         }
     }
-    if count == 0 { 0.0 } else { sum / count as f64 }
+    sum / count as f64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::image::Image;
 
     #[test]
@@ -203,9 +201,7 @@ mod tests {
         let luma = psnr(
             &reference,
             &distorted,
-            PsnrOptions {
-                mode: PsnrMode::Luma709,
-            },
+            PsnrOptions::new().with_mode(PsnrMode::Luma709),
         )
         .unwrap();
         assert!(luma > rgb + 10.0, "rgb={rgb}, luma={luma}");

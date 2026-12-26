@@ -35,7 +35,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Image, Srgb8, Srgb16, srgb8, srgb16};
+use common::{Fixture, Image, Rgb8, Rgb16, srgb8, srgb16};
 use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use iqa::ssimulacra2;
 
@@ -178,25 +178,25 @@ fn golden(label: &str) -> f64 {
 /// deliberately non-aligned to cross-validate the shim's padding fill against the
 /// reference.
 fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
-    let gradient = Srgb8::base(64, 64);
+    let gradient = Rgb8::base(64, 64);
     let chroma = srgb8(64, 64, chroma_sample);
-    let oddwidth = Srgb8::base(65, 65);
+    let oddwidth = Rgb8::base(65, 65);
     let odd_rect = srgb8(61, 43, chroma_sample);
     let sixteen_bit = srgb16(61, 43, chroma_sample16);
     vec![
-        ("gradient_ref.ppm", ppm8(&Srgb8::base(64, 64))),
-        ("gradient_lo.ppm", ppm8(&Srgb8::distort(&gradient, 10.0))),
-        ("gradient_hi.ppm", ppm8(&Srgb8::distort(&gradient, 40.0))),
+        ("gradient_ref.ppm", ppm8(&Rgb8::base(64, 64))),
+        ("gradient_lo.ppm", ppm8(&Rgb8::distort(&gradient, 10.0))),
+        ("gradient_hi.ppm", ppm8(&Rgb8::distort(&gradient, 40.0))),
         ("chroma_ref.ppm", ppm8(&srgb8(64, 64, chroma_sample))),
-        ("chroma_dist.ppm", ppm8(&Srgb8::distort(&chroma, 20.0))),
-        ("oddwidth_ref.ppm", ppm8(&Srgb8::base(65, 65))),
-        ("oddwidth_dist.ppm", ppm8(&Srgb8::distort(&oddwidth, 20.0))),
+        ("chroma_dist.ppm", ppm8(&Rgb8::distort(&chroma, 20.0))),
+        ("oddwidth_ref.ppm", ppm8(&Rgb8::base(65, 65))),
+        ("oddwidth_dist.ppm", ppm8(&Rgb8::distort(&oddwidth, 20.0))),
         ("odd_rect_ref.ppm", ppm8(&odd_rect)),
-        ("odd_rect_dist.ppm", ppm8(&Srgb8::distort(&odd_rect, 20.0))),
+        ("odd_rect_dist.ppm", ppm8(&Rgb8::distort(&odd_rect, 20.0))),
         ("sixteen_bit_ref.ppm", ppm16(&sixteen_bit)),
         (
             "sixteen_bit_dist.ppm",
-            ppm16(&Srgb16::distort(&sixteen_bit, 20.0)),
+            ppm16(&Rgb16::distort(&sixteen_bit, 20.0)),
         ),
     ]
 }
@@ -233,14 +233,14 @@ fn chroma(x: u32, y: u32, c: usize) -> f64 {
 
 /// A binary PPM (P6): uncompressed, and read identically by the `image` crate and
 /// the reference, so neither side can disagree about the pixels.
-fn ppm8(img: &Image<Srgb8>) -> Vec<u8> {
+fn ppm8(img: &Image<Rgb8>) -> Vec<u8> {
     let mut bytes = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
     bytes.extend_from_slice(img.samples());
     bytes
 }
 
 /// The 16-bit form of [`ppm8`]; the format stores samples big-endian.
-fn ppm16(img: &Image<Srgb16>) -> Vec<u8> {
+fn ppm16(img: &Image<Rgb16>) -> Vec<u8> {
     let mut bytes = format!("P6\n{} {}\n65535\n", img.width(), img.height()).into_bytes();
     bytes.extend(img.samples().iter().flat_map(|s| s.to_be_bytes()));
     bytes

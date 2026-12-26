@@ -12,18 +12,14 @@ mod common;
 use common::*;
 use iqa::{Error, PsnrHvsMode, PsnrHvsOptions, psnr_hvs_m};
 
-const RGB_AVERAGED: PsnrHvsOptions = PsnrHvsOptions {
-    mode: PsnrHvsMode::RgbAveraged,
-};
-const LUMA709: PsnrHvsOptions = PsnrHvsOptions {
-    mode: PsnrHvsMode::Luma709,
-};
+const RGB_AVERAGED: PsnrHvsOptions = PsnrHvsOptions::new().with_mode(PsnrHvsMode::RgbAveraged);
+const LUMA709: PsnrHvsOptions = PsnrHvsOptions::new().with_mode(PsnrHvsMode::Luma709);
 
 #[test]
 fn identical_images_are_infinite() {
     // One case per pixel format, in both modes: identical inputs score infinite.
-    let rgb8 = Srgb8::base(16, 16);
-    let rgb16 = Srgb16::base(16, 16);
+    let rgb8 = Rgb8::base(16, 16);
+    let rgb16 = Rgb16::base(16, 16);
     let gray8 = Gray8::base(16, 16);
     let gray16 = Gray16::base(16, 16);
     let rgba8 = Rgba8::base(16, 16);
@@ -77,8 +73,8 @@ fn black_versus_white_goes_negative() {
 fn argument_order_does_not_matter() {
     // The masking threshold is max(reference, distorted), so the metric is
     // symmetric down to the last bit.
-    let a = Srgb8::base(24, 24);
-    let b = Srgb8::distort(&a, 18.0);
+    let a = Rgb8::base(24, 24);
+    let b = Rgb8::distort(&a, 18.0);
     for opts in [RGB_AVERAGED, LUMA709] {
         let forward = psnr_hvs_m(&a, &b, opts).unwrap();
         let backward = psnr_hvs_m(&b, &a, opts).unwrap();
@@ -92,10 +88,10 @@ fn argument_order_does_not_matter() {
 
 #[test]
 fn quality_decreases_with_distortion() {
-    let base = Srgb8::base(32, 32);
+    let base = Rgb8::base(32, 32);
     let scores: Vec<f64> = [0.0, 8.0, 24.0, 60.0]
         .iter()
-        .map(|&amp| psnr_hvs_m(&base, &Srgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
+        .map(|&amp| psnr_hvs_m(&base, &Rgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
         .collect();
     assert_eq!(
         scores[0],

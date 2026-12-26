@@ -16,9 +16,9 @@
 //! An alpha channel, if present, is ignored, and each image must be at least
 //! 11x11 — the window has to fit at least once.
 
-use crate::error::{Error, Result};
-use crate::format::{PixelFormat, Sample};
-use crate::image::{Channels, Image};
+use crate::error::Result;
+use crate::format::PixelFormat;
+use crate::image::ImageView;
 
 /// Side length of the (square) Gaussian window.
 pub(crate) const WINDOW: usize = 11;
@@ -31,6 +31,7 @@ pub(crate) const K2: f64 = 0.03;
 
 /// Which signal SSIM is computed over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum SsimMode {
     /// SSIM computed independently for the R, G, and B channels, then averaged.
     ///
@@ -45,23 +46,46 @@ pub enum SsimMode {
 
 /// Options controlling an SSIM computation.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct SsimOptions {
     /// The signal SSIM is computed over.
     pub mode: SsimMode,
 }
 
+impl SsimOptions {
+    /// The default options.
+    pub const fn new() -> Self {
+        Self {
+            mode: SsimMode::RgbAveraged,
+        }
+    }
+
+    /// Sets the signal SSIM is computed over.
+    pub const fn with_mode(mut self, mode: SsimMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
 /// Computes the mean SSIM between `reference` and `distorted`.
 ///
-/// Both images share the pixel format `F`, so a difference in color space,
-/// channel layout, or bit depth is rejected by the compiler rather than at
-/// run time. An alpha channel, if present, is ignored. The score ranges over
-/// `(-1, 1]`; higher is better, and pixel-identical images score exactly `1.0`.
-/// Each image must be at least 11x11 (the size of the Gaussian window).
+/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
+/// `F`, so a difference in channel layout or sample type is rejected by the
+/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
+/// images score exactly `1.0`. Each image must be at least 11x11 (the size of
+/// the Gaussian window).
 ///
 /// # Errors
 ///
-/// - [`Error::DimensionMismatch`] if the images differ in size.
-/// - [`Error::ImageTooSmall`] if either dimension is below 11 pixels.
+/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
+///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
+///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
+///   in size, bit depth, or color space.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
+///   sRGB.
+/// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
+///   below 11 pixels.
 ///
 /// # Examples
 ///
@@ -94,34 +118,26 @@ pub struct SsimOptions {
 /// let _ = ssim(&eight, &sixteen, SsimOptions::default()); // bit-depth mismatch
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn ssim<F: PixelFormat>(
-    reference: &Image<F>,
-    distorted: &Image<F>,
+pub fn ssim<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
     opts: SsimOptions,
 ) -> Result<f64> {
-    if reference.dimensions() != distorted.dimensions() {
-        return Err(Error::DimensionMismatch {
-            a: reference.dimensions(),
-            b: distorted.dimensions(),
-        });
-    }
+    let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_pair(&distorted, "SSIM")?;
+    reference.check_min_size(WINDOW as u32)?;
 
     let (width, height) = reference.dimensions();
-    if width < WINDOW as u32 || height < WINDOW as u32 {
-        return Err(Error::ImageTooSmall(width, height, WINDOW as u32));
-    }
-
     let window = gaussian_window();
-    let l = <F::Sample as Sample>::MAX;
+    let l = reference.max_value();
     let c1 = (K1 * l).powi(2);
     let c2 = (K2 * l).powi(2);
 
     let score = match opts.mode {
         SsimMode::RgbAveraged => {
-            let channels = color_channels(F::CHANNELS);
-            let total: f64 = channels
-                .iter()
-                .map(|&c| {
+            let channels = reference.color_channels();
+            let total: f64 = (0..channels)
+                .map(|c| {
                     ssim_map_mean(
                         width,
                         height,
@@ -133,7 +149,7 @@ pub fn ssim<F: PixelFormat>(
                     )
                 })
                 .sum();
-            total / channels.len() as f64
+            total / channels as f64
         }
         SsimMode::Luma709 => ssim_map_mean(
             width,
@@ -141,32 +157,12 @@ pub fn ssim<F: PixelFormat>(
             &window,
             c1,
             c2,
-            |x, y| luma(reference, x, y),
-            |x, y| luma(distorted, x, y),
+            |x, y| reference.luma709_at(x, y),
+            |x, y| distorted.luma709_at(x, y),
         ),
     };
 
     Ok(score)
-}
-
-/// Channel indices contributing to a color computation (alpha excluded).
-pub(crate) fn color_channels(channels: Channels) -> &'static [usize] {
-    match channels {
-        Channels::Gray => &[0],
-        Channels::Rgb | Channels::Rgba => &[0, 1, 2],
-    }
-}
-
-/// Rec.709 luma of the pixel at `(x, y)`.
-pub(crate) fn luma<F: PixelFormat>(img: &Image<F>, x: u32, y: u32) -> f64 {
-    match F::CHANNELS {
-        Channels::Gray => img.sample_at(x, y, 0),
-        Channels::Rgb | Channels::Rgba => {
-            0.2126 * img.sample_at(x, y, 0)
-                + 0.7152 * img.sample_at(x, y, 1)
-                + 0.0722 * img.sample_at(x, y, 2)
-        }
-    }
 }
 
 /// Builds the normalized 11x11 Gaussian window (weights sum to 1.0).
@@ -262,19 +258,28 @@ pub(crate) fn ssim_cs_maps(
     c2: f64,
     a: impl Fn(u32, u32) -> f64,
     b: impl Fn(u32, u32) -> f64,
-) -> (Vec<f64>, Vec<f64>, u32, u32) {
-    let map_w = width - WINDOW as u32 + 1;
-    let map_h = height - WINDOW as u32 + 1;
-    let mut full = Vec::with_capacity((map_w * map_h) as usize);
-    let mut cs = Vec::with_capacity((map_w * map_h) as usize);
+) -> (Vec<f64>, Vec<f64>, usize, usize) {
+    let (map_w, map_h) = map_size(width, height);
+    let mut full = Vec::with_capacity(map_w * map_h);
+    let mut cs = Vec::with_capacity(map_w * map_h);
     for y0 in 0..map_h {
         for x0 in 0..map_w {
-            let (f, c) = ssim_at(window, c1, c2, x0, y0, &a, &b);
+            let (f, c) = ssim_at(window, c1, c2, x0 as u32, y0 as u32, &a, &b);
             full.push(f);
             cs.push(c);
         }
     }
     (full, cs, map_w, map_h)
+}
+
+/// Width and height of the map of fully covered window positions.
+///
+/// They are `usize` because their product passes `u32::MAX` for images from
+/// about 65,546 pixels square. It always fits `usize`: it is smaller than the
+/// pixel count, which image construction has checked.
+fn map_size(width: u32, height: u32) -> (usize, usize) {
+    let positions = |side: u32| side as usize - WINDOW + 1;
+    (positions(width), positions(height))
 }
 
 /// Full SSIM and its contrast-structure term `cs` at the single window whose
@@ -338,11 +343,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::image::Image;
 
     /// An 11x11 solid sRGB image filled with `value` in every color channel.
-    fn solid_srgb8(value: u8) -> Image<crate::format::Srgb8> {
+    fn solid_srgb8(value: u8) -> Image<crate::format::Rgb8> {
         Image::srgb8(11, 11, vec![value; 11 * 11 * 3]).unwrap()
+    }
+
+    #[test]
+    fn map_size_counts_window_positions() {
+        assert_eq!(map_size(11, 11), (1, 1));
+        assert_eq!(map_size(20, 30), (10, 20));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn map_size_does_not_wrap_past_u32() {
+        // 65,536 positions per side: their count is 2^32, which is 0 in `u32`.
+        let (w, h) = map_size(65_546, 65_546);
+        assert_eq!(w * h, 1 << 32);
     }
 
     #[test]
@@ -409,9 +429,7 @@ mod tests {
         let luma = ssim(
             &reference,
             &distorted,
-            SsimOptions {
-                mode: SsimMode::Luma709,
-            },
+            SsimOptions::new().with_mode(SsimMode::Luma709),
         )
         .unwrap();
         assert!(luma > rgb, "rgb={rgb}, luma={luma}");

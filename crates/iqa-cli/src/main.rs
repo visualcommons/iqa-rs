@@ -31,7 +31,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use iqa::{
     ButteraugliOptions, Ciede2000Options, DssimOptions, Image, IwssimOptions, MsssimOptions,
-    PsnrHvsOptions, PsnrOptions, Srgb8, SsimOptions,
+    PsnrHvsOptions, PsnrOptions, Rgb8, SsimOptions,
 };
 use serde_json::{Map, Value};
 
@@ -43,34 +43,34 @@ struct MetricDef {
     /// where `0.0` is identical and larger is worse.
     higher_is_better: bool,
     /// Computes the metric between a reference and a distorted image.
-    compute: fn(&Image<Srgb8>, &Image<Srgb8>) -> iqa::Result<f64>,
+    compute: fn(&Image<Rgb8>, &Image<Rgb8>) -> iqa::Result<f64>,
 }
 
-fn compute_ssimulacra2(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_ssimulacra2(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::ssimulacra2(reference, distorted)
 }
-fn compute_psnr(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_psnr(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::psnr(reference, distorted, PsnrOptions::default())
 }
-fn compute_ssim(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_ssim(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::ssim(reference, distorted, SsimOptions::default())
 }
-fn compute_butteraugli(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_butteraugli(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::butteraugli(reference, distorted, ButteraugliOptions::default())
 }
-fn compute_dssim(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_dssim(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::dssim(reference, distorted, DssimOptions::default())
 }
-fn compute_msssim(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_msssim(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::msssim(reference, distorted, MsssimOptions::default())
 }
-fn compute_iwssim(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_iwssim(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::iwssim(reference, distorted, IwssimOptions::default())
 }
-fn compute_psnr_hvs_m(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_psnr_hvs_m(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::psnr_hvs_m(reference, distorted, PsnrHvsOptions::default())
 }
-fn compute_ciede2000(reference: &Image<Srgb8>, distorted: &Image<Srgb8>) -> iqa::Result<f64> {
+fn compute_ciede2000(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
     iqa::ciede2000(reference, distorted, Ciede2000Options::default())
 }
 
@@ -170,7 +170,7 @@ struct Args {
 }
 
 /// Decodes an image file into the RGB8 buffer `iqa` consumes.
-fn load(path: &Path) -> Result<Image<Srgb8>> {
+fn load(path: &Path) -> Result<Image<Rgb8>> {
     let decoded = image::open(path)
         .with_context(|| format!("failed to decode image: {}", path.display()))?
         .to_rgb8();
@@ -228,8 +228,8 @@ fn score_value(score: f64, decimals: Option<u8>) -> Value {
 /// scores rounded when `decimals` is given. Non-finite scores serialize as
 /// `null` (`serde_json` maps non-finite floats to null).
 fn compute(
-    reference: &Image<Srgb8>,
-    distorted: &Image<Srgb8>,
+    reference: &Image<Rgb8>,
+    distorted: &Image<Rgb8>,
     metrics: &[&str],
     decimals: Option<u8>,
 ) -> Result<Value> {
@@ -290,7 +290,7 @@ mod tests {
 
     /// A deterministic gradient, large enough for SSIMULACRA2's and
     /// Butteraugli's multi-scale downsampling.
-    fn sample() -> Image<Srgb8> {
+    fn sample() -> Image<Rgb8> {
         let (w, h) = (64u32, 64u32);
         let mut data = Vec::with_capacity((w * h * 3) as usize);
         for y in 0..h {
@@ -304,7 +304,7 @@ mod tests {
     }
 
     /// `sample()` brightened uniformly — a clear distortion in every metric.
-    fn distorted() -> Image<Srgb8> {
+    fn distorted() -> Image<Rgb8> {
         let base = sample();
         let bytes: Vec<u8> = base
             .samples()

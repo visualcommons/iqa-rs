@@ -17,14 +17,14 @@
 //! perceptual MSE, then reported as `10 * log10(MAX^2 / MSE)` in decibels.
 //!
 //! Higher is better; pixel-identical images yield [`f64::INFINITY`]. The CSF and
-//! masking tables are tuned for the 8-bit value range, so 16-bit input is scaled
-//! into the 8-bit domain first, making the two bit depths consistent. An alpha
+//! masking tables are tuned for the 8-bit value range, so input of any other bit
+//! depth is scaled into the 8-bit domain first, making them consistent. An alpha
 //! channel, if present, is ignored, and each image must be at least 8x8 (one
 //! block).
 
-use crate::error::{Error, Result};
-use crate::format::{PixelFormat, Sample};
-use crate::image::{Channels, Image};
+use crate::error::Result;
+use crate::format::PixelFormat;
+use crate::image::ImageView;
 
 /// Side length of the (square) DCT block.
 const BLOCK: usize = 8;
@@ -65,6 +65,7 @@ const MASK_COF: [[f64; 8]; 8] = [
 
 /// Which signal PSNR-HVS-M is computed over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum PsnrHvsMode {
     /// Computed independently for the R, G, and B channels, with the masked
     /// errors pooled across channels into a single perceptual MSE.
@@ -81,23 +82,45 @@ pub enum PsnrHvsMode {
 
 /// Options controlling a PSNR-HVS-M computation.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct PsnrHvsOptions {
     /// The signal PSNR-HVS-M is computed over.
     pub mode: PsnrHvsMode,
 }
 
+impl PsnrHvsOptions {
+    /// The default options.
+    pub const fn new() -> Self {
+        Self {
+            mode: PsnrHvsMode::RgbAveraged,
+        }
+    }
+
+    /// Sets the signal PSNR-HVS-M is computed over.
+    pub const fn with_mode(mut self, mode: PsnrHvsMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
 /// Computes the PSNR-HVS-M (in decibels) between `reference` and `distorted`.
 ///
-/// Both images share the pixel format `F`, so a difference in color space,
-/// channel layout, or bit depth is rejected by the compiler rather than at
-/// run time. An alpha channel, if present, is ignored. Returns
-/// [`f64::INFINITY`] when the two images are pixel-identical. Each image must be
-/// at least 8x8 (one DCT block).
+/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
+/// `F`, so a difference in channel layout or sample type is rejected by the
+/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// Returns [`f64::INFINITY`] when the two images are pixel-identical. Each image
+/// must be at least 8x8 (one DCT block).
 ///
 /// # Errors
 ///
-/// - [`Error::DimensionMismatch`] if the images differ in size.
-/// - [`Error::ImageTooSmall`] if either dimension is below 8 pixels.
+/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
+///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
+///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
+///   in size, bit depth, or color space.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
+///   sRGB.
+/// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
+///   below 8 pixels.
 ///
 /// # Examples
 ///
@@ -130,48 +153,38 @@ pub struct PsnrHvsOptions {
 /// let _ = psnr_hvs_m(&eight, &sixteen, PsnrHvsOptions::default()); // bit-depth mismatch
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn psnr_hvs_m<F: PixelFormat>(
-    reference: &Image<F>,
-    distorted: &Image<F>,
+pub fn psnr_hvs_m<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
     opts: PsnrHvsOptions,
 ) -> Result<f64> {
-    if reference.dimensions() != distorted.dimensions() {
-        return Err(Error::DimensionMismatch {
-            a: reference.dimensions(),
-            b: distorted.dimensions(),
-        });
-    }
-
+    let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_pair(&distorted, "PSNR-HVS-M")?;
+    reference.check_min_size(MIN_DIMENSION)?;
     let (width, height) = reference.dimensions();
-    if width < MIN_DIMENSION || height < MIN_DIMENSION {
-        return Err(Error::ImageTooSmall(width, height, MIN_DIMENSION));
-    }
 
     // The CSF/masking tables are tuned for 8-bit amplitudes; scale samples into
-    // that domain so 8-bit and 16-bit inputs of the same content score alike.
-    let scale = 255.0 / <F::Sample as Sample>::MAX;
+    // that domain so the same content scores alike at every bit depth.
+    let scale = 255.0 / reference.max_value();
     let basis = dct_basis();
 
     let mut sse = 0.0;
     let mut count = 0u64;
     match opts.mode {
         PsnrHvsMode::RgbAveraged => {
-            for &c in color_channels(F::CHANNELS) {
-                let r = channel_buffer(reference, c, scale);
-                let d = channel_buffer(distorted, c, scale);
+            for c in 0..reference.color_channels() {
+                let r = channel_buffer(&reference, c, scale);
+                let d = channel_buffer(&distorted, c, scale);
                 accumulate(&r, &d, width, height, &basis, &mut sse, &mut count);
             }
         }
         PsnrHvsMode::Luma709 => {
-            let r = luma_buffer(reference, scale);
-            let d = luma_buffer(distorted, scale);
+            let r = luma_buffer(&reference, scale);
+            let d = luma_buffer(&distorted, scale);
             accumulate(&r, &d, width, height, &basis, &mut sse, &mut count);
         }
     }
 
-    if count == 0 {
-        return Ok(f64::INFINITY);
-    }
     let mse = sse / count as f64;
     if mse == 0.0 {
         return Ok(f64::INFINITY);
@@ -179,17 +192,9 @@ pub fn psnr_hvs_m<F: PixelFormat>(
     Ok(10.0 * (255.0 * 255.0 / mse).log10())
 }
 
-/// Channel indices contributing to a color computation (alpha excluded).
-fn color_channels(channels: Channels) -> &'static [usize] {
-    match channels {
-        Channels::Gray => &[0],
-        Channels::Rgb | Channels::Rgba => &[0, 1, 2],
-    }
-}
-
 /// Extracts channel `c` of `img` into a row-major `f64` buffer, scaled into the
 /// 8-bit value domain.
-fn channel_buffer<F: PixelFormat>(img: &Image<F>, c: usize, scale: f64) -> Vec<f64> {
+fn channel_buffer<F: PixelFormat>(img: &ImageView<'_, F>, c: usize, scale: f64) -> Vec<f64> {
     let (width, height) = img.dimensions();
     let mut buf = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
@@ -202,20 +207,12 @@ fn channel_buffer<F: PixelFormat>(img: &Image<F>, c: usize, scale: f64) -> Vec<f
 
 /// Extracts the Rec.709 luma of `img` into a row-major `f64` buffer, scaled into
 /// the 8-bit value domain.
-fn luma_buffer<F: PixelFormat>(img: &Image<F>, scale: f64) -> Vec<f64> {
+fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>, scale: f64) -> Vec<f64> {
     let (width, height) = img.dimensions();
     let mut buf = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
         for x in 0..width {
-            let v = match F::CHANNELS {
-                Channels::Gray => img.sample_at(x, y, 0),
-                Channels::Rgb | Channels::Rgba => {
-                    0.2126 * img.sample_at(x, y, 0)
-                        + 0.7152 * img.sample_at(x, y, 1)
-                        + 0.0722 * img.sample_at(x, y, 2)
-                }
-            };
-            buf.push(v * scale);
+            buf.push(img.luma709_at(x, y) * scale);
         }
     }
     buf
@@ -363,6 +360,7 @@ fn vari(vals: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::image::Image;
 
     fn opts() -> PsnrHvsOptions {

@@ -13,23 +13,27 @@ use iqa::{Error, ssimulacra2};
 
 #[test]
 fn identical_image_scores_exactly_100() {
-    let img = Srgb8::base(64, 64);
+    let img = Rgb8::base(64, 64);
     assert_eq!(ssimulacra2(&img, &img).unwrap(), 100.0);
 }
 
 #[test]
+fn extreme_float_samples_are_refused() {
+    check_extreme_samples::<Ssim2>();
+}
+
+#[test]
 fn grayscale_input_is_accepted() {
-    // Compiles only because `Gray8: Ssimulacra2Input`; grayscale is replicated
-    // to R=G=B internally.
+    // Grayscale is replicated to R=G=B internally.
     let img = gray8(32, 32, |x, y| (x * 4 + y * 3) as u8);
     assert_eq!(ssimulacra2(&img, &img).unwrap(), 100.0);
 }
 
 #[test]
 fn score_never_exceeds_100() {
-    let base = Srgb8::base(64, 64);
+    let base = Rgb8::base(64, 64);
     for amplitude in [4.0, 16.0, 48.0] {
-        let score = ssimulacra2(&base, &Srgb8::distort(&base, amplitude)).unwrap();
+        let score = ssimulacra2(&base, &Rgb8::distort(&base, amplitude)).unwrap();
         assert!(
             score <= 100.0 && score.is_finite(),
             "amplitude {amplitude}: score {score} is out of range",
@@ -39,9 +43,9 @@ fn score_never_exceeds_100() {
 
 #[test]
 fn quality_decreases_with_distortion() {
-    let base = Srgb8::base(64, 64);
-    let light = ssimulacra2(&base, &Srgb8::distort(&base, 6.0)).unwrap();
-    let heavy = ssimulacra2(&base, &Srgb8::distort(&base, 60.0)).unwrap();
+    let base = Rgb8::base(64, 64);
+    let light = ssimulacra2(&base, &Rgb8::distort(&base, 6.0)).unwrap();
+    let heavy = ssimulacra2(&base, &Rgb8::distort(&base, 60.0)).unwrap();
     assert!(
         light > heavy,
         "light distortion {light} should beat heavy {heavy}"
@@ -54,7 +58,7 @@ fn quality_decreases_with_distortion() {
 
 #[test]
 fn images_below_8x8_are_rejected() {
-    let tiny = Srgb8::base(7, 7);
+    let tiny = Rgb8::base(7, 7);
     assert!(matches!(
         ssimulacra2(&tiny, &tiny),
         Err(Error::ImageTooSmall(7, 7, 8)),
@@ -82,7 +86,7 @@ fn identical_odd_width_scores_exactly_100() {
     // bit-identical bundle (hence exactly 100) when the native image carries SIMD
     // row padding. Would also catch a regression that started reading mismatched
     // padding from the two separate `Image3F` allocations.
-    let img = Srgb8::base(35, 33);
+    let img = Rgb8::base(35, 33);
     assert_eq!(ssimulacra2(&img, &img).unwrap(), 100.0);
 }
 
@@ -96,8 +100,8 @@ fn score_ignores_row_padding() {
     // a regression (here or in libjxl) that started reading uninitialized padding,
     // which on a dirty-memory allocator would surface as nondeterminism. The shim
     // edge-clamps the padding regardless, so the result stays defined either way.
-    let reference = Srgb8::base(35, 33);
-    let distorted = Srgb8::distort(&reference, 20.0);
+    let reference = Rgb8::base(35, 33);
+    let distorted = Rgb8::distort(&reference, 20.0);
 
     let first = ssimulacra2(&reference, &distorted).unwrap();
     for i in 0..16u8 {
@@ -121,16 +125,16 @@ fn score_ignores_row_padding() {
 #[test]
 fn score_is_invariant_to_bit_depth() {
     // 255 * 257 == 65535, so the shared fixtures' identical 8-/16-bit content
-    // normalizes (in `Image::to_rgb_f32_normalized`) to essentially the same
+    // normalizes (in `ImageView::to_rgb_f32_normalized`) to essentially the same
     // floats and must score the same. The odd width additionally exercises the
     // shim's padding initialization at a non-vector-aligned width. Not bit-exact:
     // f32 rounding of `v/255` vs `v*257/65535` differs in the last place and
     // SSIMULACRA2's nonlinearities amplify it slightly, so a small tolerance
     // applies.
-    let ref8 = Srgb8::base(35, 33);
-    let dist8 = Srgb8::distort(&ref8, 20.0);
-    let ref16 = Srgb16::base(35, 33);
-    let dist16 = Srgb16::distort(&ref16, 20.0);
+    let ref8 = Rgb8::base(35, 33);
+    let dist8 = Rgb8::distort(&ref8, 20.0);
+    let ref16 = Rgb16::base(35, 33);
+    let dist16 = Rgb16::distort(&ref16, 20.0);
 
     let score8 = ssimulacra2(&ref8, &dist8).unwrap();
     let score16 = ssimulacra2(&ref16, &dist16).unwrap();

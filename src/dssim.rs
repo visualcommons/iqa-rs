@@ -16,7 +16,7 @@
 
 use crate::error::Result;
 use crate::format::PixelFormat;
-use crate::image::Image;
+use crate::image::ImageView;
 use crate::ssim::{SsimMode, SsimOptions, ssim};
 
 /// Options controlling a DSSIM computation.
@@ -24,28 +24,48 @@ use crate::ssim::{SsimMode, SsimOptions, ssim};
 /// DSSIM's only parameter is the SSIM signal it is built on, so it reuses
 /// [`SsimMode`] directly rather than introducing a parallel enum.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct DssimOptions {
     /// The signal SSIM is computed over before the dissimilarity transform.
     pub mode: SsimMode,
 }
 
+impl DssimOptions {
+    /// The default options.
+    pub const fn new() -> Self {
+        Self {
+            mode: SsimMode::RgbAveraged,
+        }
+    }
+
+    /// Sets the signal SSIM is computed over.
+    pub const fn with_mode(mut self, mode: SsimMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
 /// Computes the structural dissimilarity (DSSIM) between `reference` and
 /// `distorted` as `(1 - SSIM) / 2`.
 ///
-/// Both images share the pixel format `F`, so a difference in color space,
-/// channel layout, or bit depth is rejected by the compiler rather than at run
-/// time. An alpha channel, if present, is ignored. The score ranges over
-/// `[0, 1)`; **lower is better**, and pixel-identical images score exactly
-/// `0.0`. Each image must be at least 11x11 (the size of SSIM's Gaussian
-/// window).
+/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
+/// `F`, so a difference in channel layout or sample type is rejected by the
+/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// The score ranges over `[0, 1)`; **lower is better**, and pixel-identical
+/// images score exactly `0.0`. Each image must be at least 11x11 (the size of
+/// SSIM's Gaussian window).
 ///
 /// This is the classic `(1 - SSIM) / 2` dissimilarity, not the multi-scale
 /// L\*a\*b\* metric of `kornelski/dssim` (see this module's documentation).
 ///
 /// # Errors
 ///
-/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch) if the images
-///   differ in size.
+/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
+///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
+///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
+///   in size, bit depth, or color space.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
+///   sRGB.
 /// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
 ///   below 11 pixels.
 ///
@@ -90,11 +110,14 @@ pub struct DssimOptions {
 /// let _ = dssim(&eight, &sixteen, DssimOptions::default()); // bit-depth mismatch
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn dssim<F: PixelFormat>(
-    reference: &Image<F>,
-    distorted: &Image<F>,
+pub fn dssim<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
     opts: DssimOptions,
 ) -> Result<f64> {
+    let (reference, distorted) = (reference.into(), distorted.into());
+    // `ssim` checks the same, but its error would name the wrong metric.
+    reference.check_pair(&distorted, "DSSIM")?;
     let s = ssim(reference, distorted, SsimOptions { mode: opts.mode })?;
     Ok((1.0 - s) / 2.0)
 }
@@ -103,9 +126,10 @@ pub fn dssim<F: PixelFormat>(
 mod tests {
     use super::*;
     use crate::error::Error;
+    use crate::image::Image;
 
     /// An 11x11 solid sRGB image filled with `value` in every color channel.
-    fn solid_srgb8(value: u8) -> Image<crate::format::Srgb8> {
+    fn solid_srgb8(value: u8) -> Image<crate::format::Rgb8> {
         Image::srgb8(11, 11, vec![value; 11 * 11 * 3]).unwrap()
     }
 

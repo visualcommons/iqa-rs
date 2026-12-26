@@ -19,9 +19,9 @@
 //! cross-validated against the `colour-science` reference in
 //! `tests/ciede2000_reference.rs`.
 
-use crate::error::{Error, Result};
-use crate::format::{PixelFormat, Sample};
-use crate::image::{Channels, Image};
+use crate::error::Result;
+use crate::format::PixelFormat;
+use crate::image::ImageView;
 
 // --- CIEDE2000 constants (references/CIEDE2000.md §0, §1, §4) ---------------
 
@@ -213,23 +213,13 @@ fn linear_rgb_to_lab(r: f64, g: f64, b: f64) -> Lab {
     }
 }
 
-/// CIELAB of the pixel at `(x, y)`: sample → normalize by `Sample::MAX` → sRGB
+/// CIELAB of the pixel at `(x, y)`: sample → normalize by full scale → sRGB
 /// EOTF → XYZ → Lab. Grayscale replicates its one channel to `R = G = B` (the
 /// neutral axis); an alpha channel is dropped.
-fn lab_at<F: PixelFormat>(img: &Image<F>, x: u32, y: u32) -> Lab {
-    let max = <F::Sample as Sample>::MAX;
-    let (r, g, b) = match F::CHANNELS {
-        Channels::Gray => {
-            let v = img.sample_at(x, y, 0) / max;
-            (v, v, v)
-        }
-        Channels::Rgb | Channels::Rgba => (
-            img.sample_at(x, y, 0) / max,
-            img.sample_at(x, y, 1) / max,
-            img.sample_at(x, y, 2) / max,
-        ),
-    };
-    linear_rgb_to_lab(srgb_eotf(r), srgb_eotf(g), srgb_eotf(b))
+fn lab_at<F: PixelFormat>(img: &ImageView<'_, F>, x: u32, y: u32) -> Lab {
+    let max = img.max_value();
+    let [r, g, b] = img.rgb_at(x, y).map(|v| srgb_eotf(v / max));
+    linear_rgb_to_lab(r, g, b)
 }
 
 /// Options controlling a CIEDE2000 computation.
@@ -238,7 +228,15 @@ fn lab_at<F: PixelFormat>(img: &Image<F>, x: u32, y: u32) -> Lab {
 /// currently exposes no tunable fields; it exists so options can be added later
 /// without a breaking change.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct Ciede2000Options {}
+
+impl Ciede2000Options {
+    /// The default options.
+    pub const fn new() -> Self {
+        Self {}
+    }
+}
 
 /// Computes the mean CIEDE2000 (ΔE₀₀) color difference between `reference` and
 /// `distorted`.
@@ -249,13 +247,18 @@ pub struct Ciede2000Options {}
 /// yield `0.0`, and larger values mean a larger color difference. An alpha
 /// channel, if present, is ignored. The metric has no minimum size.
 ///
-/// Both images share the pixel format `F`, so a difference in color space,
-/// channel layout, or bit depth is rejected by the compiler rather than at run
-/// time.
+/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
+/// `F`, so a difference in channel layout or sample type is rejected by the
+/// compiler rather than at run time.
 ///
 /// # Errors
 ///
-/// Returns [`Error::DimensionMismatch`] if the images differ in size.
+/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
+///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
+///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
+///   in size, bit depth, or color space.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
+///   sRGB.
 ///
 /// # Examples
 ///
@@ -268,32 +271,29 @@ pub struct Ciede2000Options {}
 /// assert!(score >= 0.0);
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn ciede2000<F: PixelFormat>(
-    reference: &Image<F>,
-    distorted: &Image<F>,
+pub fn ciede2000<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
     _opts: Ciede2000Options,
 ) -> Result<f64> {
-    if reference.dimensions() != distorted.dimensions() {
-        return Err(Error::DimensionMismatch {
-            a: reference.dimensions(),
-            b: distorted.dimensions(),
-        });
-    }
+    let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_pair(&distorted, "CIEDE2000")?;
 
     let mut sum = 0.0;
     let mut count = 0usize;
     for y in 0..reference.height() {
         for x in 0..reference.width() {
-            sum += delta_e_2000(lab_at(reference, x, y), lab_at(distorted, x, y));
+            sum += delta_e_2000(lab_at(&reference, x, y), lab_at(&distorted, x, y));
             count += 1;
         }
     }
-    Ok(if count == 0 { 0.0 } else { sum / count as f64 })
+    Ok(sum / count as f64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::image::Image;
 
     /// The complete 34-pair Sharma–Wu–Dalal supplemental set (Table I), the

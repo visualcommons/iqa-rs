@@ -50,8 +50,14 @@ mutants-ssim:
 mutants-dssim:
     cargo mutants --no-default-features --features dssim -f src/dssim.rs
 
-# Mutation-test all three previously-untested metrics.
-mutants: mutants-psnr mutants-ssim mutants-dssim
+# Mutation-test the image and color model every metric reads its input through,
+# including the Rec.709 luma weights and the channel selection. `ssim` is enabled
+# as the user of the minimum-size check.
+mutants-model:
+    cargo mutants --no-default-features --features psnr,ssim -f src/image.rs -f src/color.rs
+
+# Mutation-test the model and all three previously-untested metrics.
+mutants: mutants-model mutants-psnr mutants-ssim mutants-dssim
 
 # Audit sweep over the already-"stable" metrics. Slow: the FFI metrics rebuild
 # vendored C/C++. cargo-mutants only mutates the Rust wrappers; the C++ cores

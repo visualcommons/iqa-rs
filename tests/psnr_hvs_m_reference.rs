@@ -81,9 +81,7 @@ fn matches_reference_psnr_hvs_m() {
 /// The fixtures are grayscale, so the two modes coincide and either pins the
 /// luma path.
 fn score(ref_pgm: &str, dist_pgm: &str) -> iqa::Result<f64> {
-    let opts = PsnrHvsOptions {
-        mode: PsnrHvsMode::Luma709,
-    };
+    let opts = PsnrHvsOptions::new().with_mode(PsnrHvsMode::Luma709);
     match (open(ref_pgm), open(dist_pgm)) {
         (DynamicImage::ImageLuma8(r), DynamicImage::ImageLuma8(d)) => {
             let gray = |i: GrayImage| Image::gray8(i.width(), i.height(), i.into_raw());

@@ -9,28 +9,11 @@
 mod ffi;
 
 use crate::error::{Error, Result};
-use crate::format::{Gray8, Gray16, PixelFormat, Rgba8, Rgba16, Srgb8, Srgb16};
-use crate::image::Image;
+use crate::format::PixelFormat;
+use crate::image::ImageView;
 
 /// Minimum width and height the reference implementation accepts.
 const MIN_DIMENSION: u32 = 8;
-
-/// A pixel format that [`butteraugli`] can score.
-///
-/// Butteraugli expects sRGB-encoded input (it gamma-expands internally), so
-/// this trait is implemented only for the sRGB-family formats (grayscale
-/// counts: it is treated as sRGB-encoded luma). It is the seam that keeps a
-/// non-sRGB image from reaching the metric: were a linear-light format added to
-/// the crate, omitting its `ButteraugliInput` impl would make passing it to
-/// [`butteraugli`] a compile error, with no change to the function signature.
-pub trait ButteraugliInput: PixelFormat {}
-
-impl ButteraugliInput for Srgb8 {}
-impl ButteraugliInput for Srgb16 {}
-impl ButteraugliInput for Gray8 {}
-impl ButteraugliInput for Gray16 {}
-impl ButteraugliInput for Rgba8 {}
-impl ButteraugliInput for Rgba16 {}
 
 /// Tuning parameters for [`butteraugli`].
 ///
@@ -41,6 +24,7 @@ impl ButteraugliInput for Rgba16 {}
 /// Every field must be finite and greater than zero; [`butteraugli`] returns
 /// [`Error::InvalidOption`] otherwise.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct ButteraugliOptions {
     /// Display luminance, in nits, that an input value of `1.0` maps to. libjxl
     /// uses `80.0`; raising it models a brighter viewing environment and makes
@@ -61,28 +45,44 @@ pub struct ButteraugliOptions {
 
 impl Default for ButteraugliOptions {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ButteraugliOptions {
+    /// The default options.
+    pub const fn new() -> Self {
         Self {
             intensity_target: 80.0,
             hf_asymmetry: 1.0,
             pnorm: 3.0,
         }
     }
-}
 
-impl ButteraugliOptions {
+    /// Sets [`intensity_target`](Self::intensity_target), in nits.
+    pub const fn with_intensity_target(mut self, intensity_target: f32) -> Self {
+        self.intensity_target = intensity_target;
+        self
+    }
+
+    /// Sets [`hf_asymmetry`](Self::hf_asymmetry).
+    pub const fn with_hf_asymmetry(mut self, hf_asymmetry: f32) -> Self {
+        self.hf_asymmetry = hf_asymmetry;
+        self
+    }
+
+    /// Sets [`pnorm`](Self::pnorm).
+    pub const fn with_pnorm(mut self, pnorm: f64) -> Self {
+        self.pnorm = pnorm;
+        self
+    }
+
     /// Rejects values the metric is not defined for: it multiplies by
     /// `intensity_target` and divides by `hf_asymmetry` and `pnorm`.
     fn validate(&self) -> Result<()> {
-        for (name, value) in [
-            ("intensity_target", f64::from(self.intensity_target)),
-            ("hf_asymmetry", f64::from(self.hf_asymmetry)),
-            ("pnorm", self.pnorm),
-        ] {
-            if !(value.is_finite() && value > 0.0) {
-                return Err(Error::InvalidOption { name, value });
-            }
-        }
-        Ok(())
+        Error::check_positive("intensity_target", self.intensity_target.into())?;
+        Error::check_positive("hf_asymmetry", self.hf_asymmetry.into())?;
+        Error::check_positive("pnorm", self.pnorm)
     }
 }
 
@@ -90,13 +90,23 @@ impl ButteraugliOptions {
 ///
 /// The distance is `0.0` for identical images and grows with perceived
 /// difference (**lower is better**); a value near `1.0` corresponds roughly to
-/// a just-noticeable difference. Both images share the format `F`, which the
-/// [`ButteraugliInput`] bound additionally constrains to an sRGB-family format.
-/// Each must be at least 8x8. See [`ButteraugliOptions`] for tuning.
+/// a just-noticeable difference. Each image is an `&Image` or an [`ImageView`].
+/// Both share the pixel format `F`, so a difference in channel layout or sample
+/// type is rejected by the compiler rather than at run time. An alpha channel,
+/// if present, is ignored. Each image must be at least 8x8. See
+/// [`ButteraugliOptions`] for tuning.
 ///
 /// # Errors
 ///
-/// - [`Error::DimensionMismatch`] if the images differ in size.
+/// - [`Error::DimensionMismatch`], [`Error::BitDepthMismatch`], or
+///   [`Error::ColorMismatch`] if the images differ in size, bit depth, or color
+///   space.
+/// - [`Error::UnsupportedColor`] if they are not sRGB, or if they state a peak
+///   luminance other than [`ButteraugliOptions::intensity_target`].
+/// - [`Error::SampleOutOfRange`] if a floating-point color sample is negative or
+///   above 65,504, the largest 16-bit float. A single such sample can ruin the
+///   score of the whole image. Clamp small undershoots, such as those of a
+///   sharpening resize filter, to zero.
 /// - [`Error::ImageTooSmall`] if either dimension is below 8 pixels.
 /// - [`Error::ImageTooLarge`] if the native implementation cannot address an
 ///   image of this size.
@@ -139,25 +149,27 @@ impl ButteraugliOptions {
 /// let _ = butteraugli(&rgb, &gray, ButteraugliOptions::default()); // mismatched formats
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn butteraugli<F: ButteraugliInput>(
-    reference: &Image<F>,
-    distorted: &Image<F>,
+pub fn butteraugli<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
     opts: ButteraugliOptions,
 ) -> Result<f64> {
-    if reference.dimensions() != distorted.dimensions() {
-        return Err(Error::DimensionMismatch {
-            a: reference.dimensions(),
-            b: distorted.dimensions(),
-        });
-    }
-
+    let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_pair(&distorted, "Butteraugli")?;
+    reference.check_min_size(MIN_DIMENSION)?;
     let (width, height) = reference.dimensions();
-    if width < MIN_DIMENSION || height < MIN_DIMENSION {
-        return Err(Error::ImageTooSmall(width, height, MIN_DIMENSION));
-    }
-
     ffi::check_size(width, height)?;
     opts.validate()?;
+    // Both state how bright a full-scale sample is, so they must agree.
+    let peak = reference.color_space().peak_luminance();
+    if peak.is_some_and(|peak| peak != opts.intensity_target) {
+        return Err(Error::UnsupportedColor {
+            metric: "Butteraugli",
+            reason: "the stated peak luminance differs from the `intensity_target` option",
+        });
+    }
+    reference.check_native_range("Butteraugli")?;
+    distorted.check_native_range("Butteraugli")?;
 
     let orig = reference.to_rgb_f32_normalized();
     let dist = distorted.to_rgb_f32_normalized();

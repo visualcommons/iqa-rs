@@ -85,9 +85,7 @@ fn matches_reference_iwssim() {
 /// The fixtures are grayscale, so the two modes coincide and either pins the
 /// luma path.
 fn score(ref_pgm: &str, dist_pgm: &str) -> iqa::Result<f64> {
-    let opts = IwssimOptions {
-        mode: SsimMode::Luma709,
-    };
+    let opts = IwssimOptions::new().with_mode(SsimMode::Luma709);
     match (open(ref_pgm), open(dist_pgm)) {
         (DynamicImage::ImageLuma8(r), DynamicImage::ImageLuma8(d)) => {
             let gray = |i: GrayImage| Image::gray8(i.width(), i.height(), i.into_raw());

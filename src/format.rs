@@ -1,18 +1,16 @@
 //! Pixel-format marker types and the [`PixelFormat`] trait.
 //!
-//! A *pixel format* bundles three properties — color space, channel layout,
-//! and bit depth — into a single zero-sized marker type ([`Srgb8`], [`Gray16`],
-//! ...). [`Image`](crate::Image) is generic over that marker, so those three
-//! properties are part of an image's type.
+//! A *pixel format* bundles two properties, channel layout and sample type,
+//! into a single zero-sized marker type ([`Rgb8`], [`GrayF32`], ...).
+//! [`Image`](crate::Image) and [`ImageView`](crate::ImageView) are generic over
+//! that marker, so both properties are part of an image's type, and a metric
+//! requires its two inputs to share them: comparing an 8-bit image with a
+//! 16-bit one, or a color image with a grayscale one, does not compile.
 //!
-//! This is what makes the metrics dummy-proof: a metric requires its two
-//! inputs to share one format, so comparing an sRGB image with a linear one,
-//! an 8-bit image with a 16-bit one, or a color image with a grayscale one is
-//! a *compile* error rather than a silent wrong answer. The only image
-//! property left to a runtime check is its pixel dimensions, which cannot be
-//! known at compile time.
+//! What cannot be known at compile time is checked at run time instead: the
+//! dimensions, the significant bits, and the [`ColorSpace`](crate::ColorSpace).
 
-use crate::image::{BitDepth, Channels, ColorSpace};
+use crate::image::{BitDepth, Channels};
 
 mod private {
     /// Seals [`super::Sample`] and [`super::PixelFormat`] so that the set of
@@ -20,52 +18,52 @@ mod private {
     pub trait Sealed {}
 }
 
-/// A raw image sample type: either [`u8`] or [`u16`].
+/// A raw image sample type: [`u8`], [`u16`], or [`f32`].
 ///
 /// This trait is sealed; the crate defines every implementor.
 pub trait Sample: Copy + Into<f64> + private::Sealed + 'static {
-    /// The largest representable value, as `f64` (the `MAX` term in PSNR).
-    const MAX: f64;
-    /// The bit depth corresponding to this sample type.
+    /// The bit depth an image of this sample type has unless it declares fewer
+    /// significant bits.
     const BIT_DEPTH: BitDepth;
 }
 
 impl private::Sealed for u8 {}
 impl Sample for u8 {
-    const MAX: f64 = 255.0;
     const BIT_DEPTH: BitDepth = BitDepth::Eight;
 }
 
 impl private::Sealed for u16 {}
 impl Sample for u16 {
-    const MAX: f64 = 65_535.0;
     const BIT_DEPTH: BitDepth = BitDepth::Sixteen;
 }
 
+impl private::Sealed for f32 {}
+impl Sample for f32 {
+    const BIT_DEPTH: BitDepth = BitDepth::Float;
+}
+
 /// A compile-time description of how an [`Image`](crate::Image)'s pixels are
-/// laid out and interpreted.
+/// laid out in memory.
 ///
-/// Every implementor is a zero-sized marker type. Because
-/// [`Image`](crate::Image) is generic over this trait, the color space,
-/// channel layout, and bit depth of an image all live in its type, so a
-/// metric can reject mismatched inputs at compile time.
+/// Every implementor is a zero-sized marker type. It says nothing about color,
+/// which is the image's [`ColorSpace`](crate::ColorSpace).
 ///
-/// This trait is sealed; the crate defines every valid format, so downstream
-/// code cannot introduce nonsensical combinations.
+/// In the formats with an alpha channel, alpha is *straight* (unassociated): the
+/// color samples are not multiplied by it. Divide premultiplied samples, which
+/// OpenEXR files usually hold, by their alpha first. Alpha is a linear share of
+/// coverage from zero to full scale, whatever the transfer function.
+///
+/// This trait is sealed; the crate defines every valid format.
 pub trait PixelFormat: private::Sealed + Copy + 'static {
-    /// The storage sample type, [`u8`] or [`u16`].
+    /// The storage sample type: [`u8`], [`u16`], or [`f32`].
     type Sample: Sample;
     /// Channel layout.
     const CHANNELS: Channels;
-    /// Color space the samples are encoded in.
-    const COLOR_SPACE: ColorSpace;
-    /// Bits per sample (mirrors [`Sample::BIT_DEPTH`] for convenience).
-    const BIT_DEPTH: BitDepth;
 }
 
 /// Defines a zero-sized pixel-format marker and its [`PixelFormat`] impl.
 macro_rules! pixel_format {
-    ($(#[$doc:meta])* $name:ident, $sample:ty, $channels:expr, $color:expr) => {
+    ($(#[$doc:meta])* $name:ident, $sample:ty, $channels:expr) => {
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub struct $name;
@@ -74,51 +72,79 @@ macro_rules! pixel_format {
         impl PixelFormat for $name {
             type Sample = $sample;
             const CHANNELS: Channels = $channels;
-            const COLOR_SPACE: ColorSpace = $color;
-            const BIT_DEPTH: BitDepth = <$sample as Sample>::BIT_DEPTH;
         }
     };
 }
 
 pixel_format!(
-    /// 8-bit sRGB, three channels per pixel (R, G, B).
-    Srgb8,
-    u8,
-    Channels::Rgb,
-    ColorSpace::Srgb
-);
-pixel_format!(
-    /// 16-bit sRGB, three channels per pixel (R, G, B).
-    Srgb16,
-    u16,
-    Channels::Rgb,
-    ColorSpace::Srgb
-);
-pixel_format!(
-    /// 8-bit grayscale, one channel per pixel.
+    /// [`u8`] grayscale, one channel per pixel.
     Gray8,
     u8,
-    Channels::Gray,
-    ColorSpace::Grayscale
+    Channels::Gray
 );
 pixel_format!(
-    /// 16-bit grayscale, one channel per pixel.
+    /// [`u16`] grayscale, one channel per pixel.
     Gray16,
     u16,
-    Channels::Gray,
-    ColorSpace::Grayscale
+    Channels::Gray
 );
 pixel_format!(
-    /// 8-bit sRGB with an alpha channel, four channels per pixel (R, G, B, A).
+    /// [`f32`] grayscale, one channel per pixel.
+    GrayF32,
+    f32,
+    Channels::Gray
+);
+pixel_format!(
+    /// [`u8`] grayscale with straight alpha, two channels per pixel (gray, alpha).
+    GrayAlpha8,
+    u8,
+    Channels::GrayAlpha
+);
+pixel_format!(
+    /// [`u16`] grayscale with straight alpha, two channels per pixel (gray, alpha).
+    GrayAlpha16,
+    u16,
+    Channels::GrayAlpha
+);
+pixel_format!(
+    /// [`f32`] grayscale with straight alpha, two channels per pixel (gray, alpha).
+    GrayAlphaF32,
+    f32,
+    Channels::GrayAlpha
+);
+pixel_format!(
+    /// [`u8`] RGB, three channels per pixel (R, G, B).
+    Rgb8,
+    u8,
+    Channels::Rgb
+);
+pixel_format!(
+    /// [`u16`] RGB, three channels per pixel (R, G, B).
+    Rgb16,
+    u16,
+    Channels::Rgb
+);
+pixel_format!(
+    /// [`f32`] RGB, three channels per pixel (R, G, B).
+    RgbF32,
+    f32,
+    Channels::Rgb
+);
+pixel_format!(
+    /// [`u8`] RGB with straight alpha, four channels per pixel (R, G, B, A).
     Rgba8,
     u8,
-    Channels::Rgba,
-    ColorSpace::Srgb
+    Channels::Rgba
 );
 pixel_format!(
-    /// 16-bit sRGB with an alpha channel, four channels per pixel (R, G, B, A).
+    /// [`u16`] RGB with straight alpha, four channels per pixel (R, G, B, A).
     Rgba16,
     u16,
-    Channels::Rgba,
-    ColorSpace::Srgb
+    Channels::Rgba
+);
+pixel_format!(
+    /// [`f32`] RGB with straight alpha, four channels per pixel (R, G, B, A).
+    RgbaF32,
+    f32,
+    Channels::Rgba
 );

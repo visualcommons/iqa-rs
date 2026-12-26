@@ -28,8 +28,22 @@ mod common;
 use common::*;
 
 /// Generates one `#[test]` per pixel format, each running the full property
-/// suite for the given metric on that format.
+/// suite for the given metric on that format, and one for the bit depths.
 macro_rules! property_matrix {
+    ($metric:ty) => {
+        property_matrix!(
+            $metric,
+            Gray8, Gray16, GrayF32,
+            GrayAlpha8, GrayAlpha16, GrayAlphaF32,
+            Rgb8, Rgb16, RgbF32,
+            Rgba8, Rgba16, RgbaF32,
+        );
+
+        #[test]
+        fn declared_bit_depth() {
+            run_bit_depth_suite::<$metric>();
+        }
+    };
     ($metric:ty, $($fmt:ident),+ $(,)?) => {
         $(
             #[test]
@@ -44,94 +58,89 @@ macro_rules! property_matrix {
 #[cfg(feature = "psnr")]
 mod psnr_rgb_averaged {
     use super::*;
-    property_matrix!(PsnrRgbAvg, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(PsnrRgbAvg);
 }
 
 #[cfg(feature = "psnr")]
 mod psnr_luma709 {
     use super::*;
-    property_matrix!(PsnrLuma, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(PsnrLuma);
 }
 
 #[cfg(feature = "ssim")]
 mod ssim_rgb_averaged {
     use super::*;
-    property_matrix!(SsimRgbAvg, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(SsimRgbAvg);
 }
 
 #[cfg(feature = "ssim")]
 mod ssim_luma709 {
     use super::*;
-    property_matrix!(SsimLuma, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(SsimLuma);
 }
 
 #[cfg(feature = "dssim")]
 mod dssim_rgb_averaged {
     use super::*;
-    property_matrix!(DssimRgbAvg, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(DssimRgbAvg);
 }
 
 #[cfg(feature = "dssim")]
 mod dssim_luma709 {
     use super::*;
-    property_matrix!(DssimLuma, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(DssimLuma);
 }
 
 #[cfg(feature = "ms-ssim")]
 mod ms_ssim_rgb_averaged {
     use super::*;
-    property_matrix!(MsssimRgbAvg, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(MsssimRgbAvg);
 }
 
 #[cfg(feature = "ms-ssim")]
 mod ms_ssim_luma709 {
     use super::*;
-    property_matrix!(MsssimLuma, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(MsssimLuma);
 }
 
 #[cfg(feature = "iw-ssim")]
 mod iw_ssim_rgb_averaged {
     use super::*;
-    property_matrix!(IwssimRgbAvg, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(IwssimRgbAvg);
 }
 
 #[cfg(feature = "iw-ssim")]
 mod iw_ssim_luma709 {
     use super::*;
-    property_matrix!(IwssimLuma, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(IwssimLuma);
 }
 
 #[cfg(feature = "psnr-hvs-m")]
 mod psnr_hvs_m_rgb_averaged {
     use super::*;
-    property_matrix!(PsnrHvsMRgbAvg, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(PsnrHvsMRgbAvg);
 }
 
 #[cfg(feature = "psnr-hvs-m")]
 mod psnr_hvs_m_luma709 {
     use super::*;
-    property_matrix!(PsnrHvsMLuma, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(PsnrHvsMLuma);
 }
 
 #[cfg(feature = "ciede2000")]
 mod ciede2000 {
     use super::*;
-    property_matrix!(Ciede2000, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(Ciede2000);
 }
 
-// Every line below compiles only because the named format implements
-// `Ssimulacra2Input`; a non-sRGB format would be rejected here by the type
-// checker, which is exactly the guarantee the metric's signature provides.
 #[cfg(feature = "ssimulacra2")]
 mod ssimulacra2 {
     use super::*;
-    property_matrix!(Ssim2, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(Ssim2);
 }
 
-// Like the ssimulacra2 block, every line compiles only because the named format
-// implements `ButteraugliInput`.
 #[cfg(feature = "butteraugli")]
 mod butteraugli {
     use super::*;
-    property_matrix!(Butteraugli, Srgb8, Srgb16, Gray8, Gray16, Rgba8, Rgba16);
+    property_matrix!(Butteraugli);
 }

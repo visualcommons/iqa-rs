@@ -9,40 +9,33 @@
 
 mod ffi;
 
-use crate::error::{Error, Result};
-use crate::format::{Gray8, Gray16, PixelFormat, Rgba8, Rgba16, Srgb8, Srgb16};
-use crate::image::Image;
+#[cfg(doc)]
+use crate::error::Error;
+use crate::error::Result;
+use crate::format::PixelFormat;
+use crate::image::ImageView;
 
 /// Minimum width and height the reference implementation accepts.
 const MIN_DIMENSION: u32 = 8;
 
-/// A pixel format that [`ssimulacra2`] can score.
-///
-/// SSIMULACRA2's reference implementation requires sRGB-encoded input, so this
-/// trait is implemented only for the sRGB-family formats (grayscale counts: it
-/// is treated as sRGB-encoded luma). It is the seam that keeps a non-sRGB
-/// image from reaching the metric: were a linear-light format added to the
-/// crate, omitting its `Ssimulacra2Input` impl would make passing it to
-/// [`ssimulacra2`] a compile error, with no change to the function signature.
-pub trait Ssimulacra2Input: PixelFormat {}
-
-impl Ssimulacra2Input for Srgb8 {}
-impl Ssimulacra2Input for Srgb16 {}
-impl Ssimulacra2Input for Gray8 {}
-impl Ssimulacra2Input for Gray16 {}
-impl Ssimulacra2Input for Rgba8 {}
-impl Ssimulacra2Input for Rgba16 {}
-
 /// Computes the SSIMULACRA2 score between `reference` and `distorted`.
 ///
 /// The score ranges up to `100` (mathematically lossless) and is unbounded
-/// below; higher is better. Both images share the format `F`, which the
-/// [`Ssimulacra2Input`] bound additionally constrains to an sRGB-family
-/// format. Each must be at least 8x8.
+/// below; higher is better. Each image is an `&Image` or an [`ImageView`]. Both
+/// share the pixel format `F`, so a difference in channel layout or sample type
+/// is rejected by the compiler rather than at run time. An alpha channel, if
+/// present, is ignored. Each image must be at least 8x8.
 ///
 /// # Errors
 ///
-/// - [`Error::DimensionMismatch`] if the images differ in size.
+/// - [`Error::DimensionMismatch`], [`Error::BitDepthMismatch`], or
+///   [`Error::ColorMismatch`] if the images differ in size, bit depth, or color
+///   space.
+/// - [`Error::UnsupportedColor`] if they are not sRGB.
+/// - [`Error::SampleOutOfRange`] if a floating-point color sample is negative or
+///   above 65,504, the largest 16-bit float. A single such sample can ruin the
+///   score of the whole image. Clamp small undershoots, such as those of a
+///   sharpening resize filter, to zero.
 /// - [`Error::ImageTooSmall`] if either dimension is below 8 pixels.
 /// - [`Error::ImageTooLarge`] if the native implementation cannot address an
 ///   image of this size.
@@ -84,20 +77,17 @@ impl Ssimulacra2Input for Rgba16 {}
 /// let _ = ssimulacra2(&rgb, &gray); // mismatched formats
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn ssimulacra2<F: Ssimulacra2Input>(reference: &Image<F>, distorted: &Image<F>) -> Result<f64> {
-    if reference.dimensions() != distorted.dimensions() {
-        return Err(Error::DimensionMismatch {
-            a: reference.dimensions(),
-            b: distorted.dimensions(),
-        });
-    }
-
+pub fn ssimulacra2<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
+) -> Result<f64> {
+    let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_pair(&distorted, "SSIMULACRA2")?;
+    reference.check_min_size(MIN_DIMENSION)?;
     let (width, height) = reference.dimensions();
-    if width < MIN_DIMENSION || height < MIN_DIMENSION {
-        return Err(Error::ImageTooSmall(width, height, MIN_DIMENSION));
-    }
-
     ffi::check_size(width, height)?;
+    reference.check_native_range("SSIMULACRA2")?;
+    distorted.check_native_range("SSIMULACRA2")?;
 
     let orig = reference.to_rgb_f32_normalized();
     let dist = distorted.to_rgb_f32_normalized();

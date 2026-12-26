@@ -92,10 +92,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Both inputs must share one pixel format, so a color-space, channel, or bit-depth
-mismatch is a compile error rather than a meaningless score. See
-[`examples/compare.rs`](examples/compare.rs) for the full pipeline — run it with
-`cargo run --release --example compare -- reference.png distorted.jpg`.
+See [`examples/compare.rs`](examples/compare.rs) for the full pipeline — run it
+with `cargo run --release --example compare -- reference.png distorted.jpg`.
+
+### Describing an image
+
+Both inputs must share one pixel format, so a mismatch in channels or sample type
+is a compile error rather than a meaningless score. Everything else an image
+declares is compared at run time, and a difference is a typed error:
+
+- **Pixel format:** gray, gray+alpha, RGB, or RGBA, each as `u8`, `u16`, or `f32`.
+  Alpha is straight: color samples must not be multiplied by it.
+- **Bit depth:** `u16` samples may declare 8, 10, 12, or 16 significant bits.
+- **Color:** primaries, transfer function, and, where known, peak luminance. You
+  state it; `iqa` never guesses. `Image::srgb8` and the other named constructors
+  mean sRGB. Only full-range signals are accepted.
+
+```rust
+use iqa::{BitDepth, ColorSpace, ImageView, Rgb16};
+
+// Borrows the samples instead of copying them.
+let frame = ImageView::<Rgb16>::new(width, height, &samples, ColorSpace::BT2100_PQ)?
+    .with_bit_depth(BitDepth::Ten)?;
+```
+
+Floating-point color may leave the range 0 to 1, but SSIMULACRA2 and Butteraugli
+refuse negative samples and those above 65,504, because their single-precision
+arithmetic can turn one into a wrong score for the whole image.
+
+Images can carry any of these colors, but **every metric currently scores sRGB
+only** and returns `Error::UnsupportedColor` for the rest.
 
 ## Command-line interface
 
@@ -243,7 +269,8 @@ an external tool: `tests/psnr.rs` checks `iqa::psnr` against
 Rec.709 luma weights (`0.2126 / 0.7152 / 0.0722`) by distorting every channel at
 once. A closed form is an exact oracle, and the suite's *completeness* is proven
 by mutation testing — `just mutants-psnr` reports every mutant of `src/psnr.rs`
-caught — so a green run leaves no untested path. See
+caught, and `just mutants-model` every mutant of `src/image.rs`, which holds the
+luma weights, and `src/color.rs` — so a green run leaves no untested path. See
 [Mutation testing](#mutation-testing).
 
 SSIM is pinned by the authors' code and by a second implementation, both in
@@ -383,7 +410,7 @@ with their justification in `.cargo/mutants.toml`.
 
 ```sh
 cargo install cargo-mutants   # once
-just mutants                  # PSNR, SSIM, DSSIM
+just mutants                  # the image model, PSNR, SSIM, DSSIM
 just mutants-sweep            # the remaining metrics (slow: rebuilds vendored C/C++)
 ```
 

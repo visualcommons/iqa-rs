@@ -1,16 +1,40 @@
 //! `iqa` provides a single, ergonomic API over the patchwork of visual
 //! quality assessment metrics available in the Rust ecosystem.
 //!
-//! Every metric consumes the same [`Image<F>`](Image) type, parameterized by a
-//! [`PixelFormat`] marker. The format fixes an image's color space, channel
-//! layout, and bit depth at the type level, and a metric requires its two
-//! inputs to share one format. Comparing images that differ in any of those
-//! properties — a classic source of meaningless scores — is therefore a
-//! compile error, not a silent surprise. Only a dimension mismatch, which
-//! cannot be known at compile time, remains a runtime error.
+//! Every metric takes two images, each an owned [`Image<F>`](Image) by reference
+//! or a borrowed [`ImageView<F>`](ImageView). Comparing images that differ in
+//! what their samples mean is a classic source of meaningless scores, so it
+//! never happens silently:
+//!
+//! - The [`PixelFormat`] marker `F` fixes the channel layout and sample type.
+//!   Both images must share it, or the call does not compile.
+//! - Dimensions, significant bits ([`BitDepth`]), and [`ColorSpace`] are runtime
+//!   values. Metrics compare them first and return a typed [`Error`] when they
+//!   differ.
+//!
+//! The caller states the color; this crate never guesses it. The named
+//! constructors, such as [`Image::srgb8`], mean sRGB, and [`Image::new`] takes
+//! any [`ColorSpace`]. A metric refuses color it does not handle, and at present
+//! every metric handles sRGB only.
 //!
 //! Decoding external image formats into an [`Image`] is out of scope: callers
-//! build one directly from a sample buffer via [`Image::srgb8`] and friends.
+//! build one directly from a sample buffer.
+//!
+#![cfg_attr(feature = "psnr", doc = "```")]
+#![cfg_attr(not(feature = "psnr"), doc = "```ignore")]
+//! use iqa::{BitDepth, Error, Image, PsnrOptions, psnr};
+//!
+//! let ten_bit = |value| Image::srgb16(1, 1, vec![value; 3])?.with_bit_depth(BitDepth::Ten);
+//! let score = psnr(&ten_bit(1023)?, &ten_bit(0)?, PsnrOptions::default())?;
+//! assert_eq!(score, 0.0);
+//!
+//! let sixteen_bit = Image::srgb16(1, 1, vec![1023; 3])?;
+//! assert!(matches!(
+//!     psnr(&ten_bit(1023)?, &sixteen_bit, PsnrOptions::default()),
+//!     Err(Error::BitDepthMismatch { .. })
+//! ));
+//! # Ok::<(), iqa::Error>(())
+//! ```
 //!
 //! # Features
 //!
@@ -39,13 +63,18 @@
 
 #![deny(missing_docs)]
 
+mod color;
 mod error;
 mod format;
 mod image;
 
+pub use color::{ColorSpace, Primaries, SignalRange, TransferFunction};
 pub use error::{Error, Result};
-pub use format::{Gray8, Gray16, PixelFormat, Rgba8, Rgba16, Sample, Srgb8, Srgb16};
-pub use image::{BitDepth, Channels, ColorSpace, Image};
+pub use format::{
+    Gray8, Gray16, GrayAlpha8, GrayAlpha16, GrayAlphaF32, GrayF32, PixelFormat, Rgb8, Rgb16,
+    RgbF32, Rgba8, Rgba16, RgbaF32, Sample,
+};
+pub use image::{BitDepth, Channels, Image, ImageView};
 
 #[cfg(feature = "psnr")]
 mod psnr;
@@ -85,9 +114,9 @@ pub use ciede2000::{Ciede2000Options, ciede2000};
 #[cfg(feature = "ssimulacra2")]
 mod ssimulacra2;
 #[cfg(feature = "ssimulacra2")]
-pub use ssimulacra2::{Ssimulacra2Input, ssimulacra2};
+pub use ssimulacra2::ssimulacra2;
 
 #[cfg(feature = "butteraugli")]
 mod butteraugli;
 #[cfg(feature = "butteraugli")]
-pub use butteraugli::{ButteraugliInput, ButteraugliOptions, butteraugli};
+pub use butteraugli::{ButteraugliOptions, butteraugli};
