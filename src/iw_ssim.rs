@@ -39,10 +39,10 @@
 //!
 //! [`ssim`]: crate::ssim
 
-use crate::error::{Error, Result};
-use crate::format::{PixelFormat, Sample};
-use crate::image::Image;
-use crate::ssim::{K1, K2, SsimMode, WINDOW, color_channels, gaussian_window, luma, ssim_cs_maps};
+use crate::error::Result;
+use crate::format::PixelFormat;
+use crate::image::{BitDepth, ImageView};
+use crate::ssim::{K1, K2, SsimMode, WINDOW, gaussian_window, ssim_cs_maps};
 
 /// Maximum number of pyramid scales (the canonical IW-SSIM uses five).
 const MAX_SCALES: usize = 5;
@@ -72,29 +72,51 @@ const TOL: f64 = 1e-15;
 /// IW-SSIM reuses [`SsimMode`], so the color handling matches [`ssim`](crate::ssim)
 /// exactly.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct IwssimOptions {
     /// The signal IW-SSIM is computed over.
     pub mode: SsimMode,
 }
 
+impl IwssimOptions {
+    /// The default options.
+    pub const fn new() -> Self {
+        Self {
+            mode: SsimMode::RgbAveraged,
+        }
+    }
+
+    /// Sets the signal IW-SSIM is computed over.
+    pub const fn with_mode(mut self, mode: SsimMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
 /// Computes the IW-SSIM between `reference` and `distorted`.
 ///
-/// Both images share the pixel format `F`, so a difference in color space,
-/// channel layout, or bit depth is rejected by the compiler rather than at
-/// run time. An alpha channel, if present, is ignored. The score ranges over
-/// `(-1, 1]`; higher is better, and pixel-identical images score exactly `1.0`.
-/// Each image must be at least 11x11 (the size of the Gaussian window). The
-/// metric uses up to five pyramid scales, dropping coarser scales (and
-/// renormalizing their weights) for images too small to hold them; all five run
-/// at 176x176 and larger, matching the reference.
+/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
+/// `F`, so a difference in channel layout or sample type is rejected by the
+/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
+/// images score exactly `1.0`. Each image must be at least 11x11 (the size of
+/// the Gaussian window). The metric uses up to five pyramid scales, dropping
+/// coarser scales (and renormalizing their weights) for images too small to
+/// hold them; all five run at 176x176 and larger, matching the reference.
 ///
 /// Unlike SSIM and MS-SSIM, IW-SSIM is **not symmetric**: its weights come from
 /// a model of the *reference*, so swapping the arguments can change the score.
 ///
 /// # Errors
 ///
-/// - [`Error::DimensionMismatch`] if the images differ in size.
-/// - [`Error::ImageTooSmall`] if either dimension is below 11 pixels.
+/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
+///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
+///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
+///   in size, bit depth, or color space.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
+///   sRGB.
+/// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
+///   below 11 pixels.
 ///
 /// # Examples
 ///
@@ -118,44 +140,42 @@ pub struct IwssimOptions {
 /// let _ = iwssim(&rgb, &gray, IwssimOptions::default()); // channel mismatch
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn iwssim<F: PixelFormat>(
-    reference: &Image<F>,
-    distorted: &Image<F>,
+pub fn iwssim<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
     opts: IwssimOptions,
 ) -> Result<f64> {
-    if reference.dimensions() != distorted.dimensions() {
-        return Err(Error::DimensionMismatch {
-            a: reference.dimensions(),
-            b: distorted.dimensions(),
-        });
-    }
+    let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_pair(&distorted, "IW-SSIM")?;
+    reference.check_min_size(WINDOW as u32)?;
 
-    let (width, height) = reference.dimensions();
-    if width < WINDOW as u32 || height < WINDOW as u32 {
-        return Err(Error::ImageTooSmall(width, height, WINDOW as u32));
-    }
-
-    let l = <F::Sample as Sample>::MAX;
+    // The reference's tolerances (`TOL`) are absolute and chosen for integer
+    // code values, so float samples are scored in the 8-bit range. Integer
+    // samples keep theirs, as the reference's do.
+    let scale = match reference.bit_depth() {
+        BitDepth::Float => 255.0,
+        _ => 1.0,
+    };
+    let l = reference.max_value() * scale;
     let c1 = (K1 * l).powi(2);
     let c2 = (K2 * l).powi(2);
     let sigma_nsq = SIGMA_NSQ_8BIT * (l / 255.0).powi(2);
 
     let score = match opts.mode {
         SsimMode::RgbAveraged => {
-            let channels = color_channels(F::CHANNELS);
-            let total: f64 = channels
-                .iter()
-                .map(|&c| {
-                    let r = channel_plane(reference, c);
-                    let d = channel_plane(distorted, c);
+            let channels = reference.color_channels();
+            let total: f64 = (0..channels)
+                .map(|c| {
+                    let r = channel_plane(&reference, c, scale);
+                    let d = channel_plane(&distorted, c, scale);
                     iwssim_of_signal(&r, &d, c1, c2, sigma_nsq)
                 })
                 .sum();
-            total / channels.len() as f64
+            total / channels as f64
         }
         SsimMode::Luma709 => {
-            let r = luma_plane(reference);
-            let d = luma_plane(distorted);
+            let r = luma_plane(&reference, scale);
+            let d = luma_plane(&distorted, scale);
             iwssim_of_signal(&r, &d, c1, c2, sigma_nsq)
         }
     };
@@ -189,27 +209,27 @@ impl Plane {
     }
 }
 
-/// Extracts channel `c` of `img` into a [`Plane`].
-fn channel_plane<F: PixelFormat>(img: &Image<F>, c: usize) -> Plane {
+/// Extracts channel `c` of `img` into a [`Plane`], multiplied by `scale`.
+fn channel_plane<F: PixelFormat>(img: &ImageView<'_, F>, c: usize, scale: f64) -> Plane {
     let (width, height) = img.dimensions();
     let (w, h) = (width as usize, height as usize);
     let mut p = Plane::new(w, h);
     for y in 0..height {
         for x in 0..width {
-            p.data[y as usize * w + x as usize] = img.sample_at(x, y, c);
+            p.data[y as usize * w + x as usize] = img.sample_at(x, y, c) * scale;
         }
     }
     p
 }
 
-/// Extracts the Rec.709 luma of `img` into a [`Plane`].
-fn luma_plane<F: PixelFormat>(img: &Image<F>) -> Plane {
+/// Extracts the Rec.709 luma of `img` into a [`Plane`], multiplied by `scale`.
+fn luma_plane<F: PixelFormat>(img: &ImageView<'_, F>, scale: f64) -> Plane {
     let (width, height) = img.dimensions();
     let (w, h) = (width as usize, height as usize);
     let mut p = Plane::new(w, h);
     for y in 0..height {
         for x in 0..width {
-            p.data[y as usize * w + x as usize] = luma(img, x, y);
+            p.data[y as usize * w + x as usize] = img.luma709_at(x, y) * scale;
         }
     }
     p
@@ -242,7 +262,6 @@ fn iwssim_of_signal(reference: &Plane, distorted: &Plane, c1: f64, c2: f64, sigm
             |x, y| band_r.at(x as usize, y as usize),
             |x, y| band_d.at(x as usize, y as usize),
         );
-        let (map_w, map_h) = (map_w as usize, map_h as usize);
 
         // The coarsest scale (the low-pass residual) contributes the full SSIM
         // (which folds in luminance) pooled uniformly; the finer (band-pass)
@@ -793,11 +812,12 @@ fn jacobi_symmetric(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::Srgb8;
+    use crate::error::Error;
+    use crate::format::Rgb8;
     use crate::image::Image;
     use crate::ssim::{SsimOptions, ssim};
 
-    fn solid_srgb8(width: u32, height: u32, value: u8) -> Image<Srgb8> {
+    fn solid_srgb8(width: u32, height: u32, value: u8) -> Image<Rgb8> {
         Image::srgb8(width, height, vec![value; (width * height * 3) as usize]).unwrap()
     }
 

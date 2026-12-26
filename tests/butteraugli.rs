@@ -10,11 +10,11 @@
 mod common;
 
 use common::*;
-use iqa::{ButteraugliOptions, Error, butteraugli};
+use iqa::{ButteraugliOptions, ColorSpace, Error, butteraugli};
 
 #[test]
 fn identical_image_scores_zero() {
-    let img = Srgb8::base(64, 64);
+    let img = Rgb8::base(64, 64);
     assert_eq!(
         butteraugli(&img, &img, ButteraugliOptions::default()).unwrap(),
         0.0
@@ -23,8 +23,7 @@ fn identical_image_scores_zero() {
 
 #[test]
 fn grayscale_input_is_accepted() {
-    // Compiles only because `Gray8: ButteraugliInput`; grayscale is replicated
-    // to R=G=B internally.
+    // Grayscale is replicated to R=G=B internally.
     let img = gray8(32, 32, |x, y| (x * 4 + y * 3) as u8);
     assert_eq!(
         butteraugli(&img, &img, ButteraugliOptions::default()).unwrap(),
@@ -36,14 +35,14 @@ fn grayscale_input_is_accepted() {
 fn smallest_accepted_size_does_not_panic() {
     // 8x8 is the minimum; the reference aborts below it, so this guards the
     // boundary the shim enforces.
-    let base = Srgb8::base(8, 8);
+    let base = Rgb8::base(8, 8);
     assert_eq!(
         butteraugli(&base, &base, ButteraugliOptions::default()).unwrap(),
         0.0
     );
     let score = butteraugli(
         &base,
-        &Srgb8::distort(&base, 30.0),
+        &Rgb8::distort(&base, 30.0),
         ButteraugliOptions::default(),
     )
     .unwrap();
@@ -52,16 +51,16 @@ fn smallest_accepted_size_does_not_panic() {
 
 #[test]
 fn distance_grows_with_distortion() {
-    let base = Srgb8::base(64, 64);
+    let base = Rgb8::base(64, 64);
     let light = butteraugli(
         &base,
-        &Srgb8::distort(&base, 6.0),
+        &Rgb8::distort(&base, 6.0),
         ButteraugliOptions::default(),
     )
     .unwrap();
     let heavy = butteraugli(
         &base,
-        &Srgb8::distort(&base, 60.0),
+        &Rgb8::distort(&base, 60.0),
         ButteraugliOptions::default(),
     )
     .unwrap();
@@ -78,19 +77,10 @@ fn larger_pnorm_strictly_increases_distance() {
     // *strict* ordering across three exponents is what catches a `pnorm` that is
     // silently ignored or hard-coded: with `>=`, a wrapper that pinned the
     // exponent at 3.0 would still pass, since equal values satisfy it.
-    let base = Srgb8::base(64, 64);
-    let dist = Srgb8::distort(&base, 30.0);
-    let at = |pnorm| {
-        butteraugli(
-            &base,
-            &dist,
-            ButteraugliOptions {
-                pnorm,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    };
+    let base = Rgb8::base(64, 64);
+    let dist = Rgb8::distort(&base, 30.0);
+    let at =
+        |pnorm| butteraugli(&base, &dist, ButteraugliOptions::new().with_pnorm(pnorm)).unwrap();
     let (one, three, twelve) = (at(1.0), at(3.0), at(12.0));
     assert!(
         one < three && three < twelve,
@@ -100,24 +90,18 @@ fn larger_pnorm_strictly_increases_distance() {
 
 #[test]
 fn higher_intensity_target_increases_distance() {
-    let base = Srgb8::base(64, 64);
-    let dist = Srgb8::distort(&base, 30.0);
+    let base = Rgb8::base(64, 64);
+    let dist = Rgb8::distort(&base, 30.0);
     let dim = butteraugli(
         &base,
         &dist,
-        ButteraugliOptions {
-            intensity_target: 80.0,
-            ..Default::default()
-        },
+        ButteraugliOptions::new().with_intensity_target(80.0),
     )
     .unwrap();
     let bright = butteraugli(
         &base,
         &dist,
-        ButteraugliOptions {
-            intensity_target: 255.0,
-            ..Default::default()
-        },
+        ButteraugliOptions::new().with_intensity_target(255.0),
     )
     .unwrap();
     assert!(bright > dim, "brighter target {bright} should exceed {dim}");
@@ -125,8 +109,8 @@ fn higher_intensity_target_increases_distance() {
 
 #[test]
 fn dimension_mismatch_is_an_error() {
-    let a = Srgb8::base(32, 32);
-    let b = Srgb8::base(32, 24);
+    let a = Rgb8::base(32, 32);
+    let b = Rgb8::base(32, 24);
     assert!(matches!(
         butteraugli(&a, &b, ButteraugliOptions::default()),
         Err(Error::DimensionMismatch { .. }),
@@ -135,7 +119,7 @@ fn dimension_mismatch_is_an_error() {
 
 #[test]
 fn images_below_8x8_are_rejected() {
-    let tiny = Srgb8::base(7, 7);
+    let tiny = Rgb8::base(7, 7);
     assert!(matches!(
         butteraugli(&tiny, &tiny, ButteraugliOptions::default()),
         Err(Error::ImageTooSmall(7, 7, 8)),
@@ -145,8 +129,8 @@ fn images_below_8x8_are_rejected() {
 /// Asserts that `opts` is rejected with an error naming `option`, whatever the
 /// images hold.
 fn assert_option_rejected(option: &str, opts: ButteraugliOptions) {
-    let base = Srgb8::base(32, 32);
-    let dist = Srgb8::distort(&base, 30.0);
+    let base = Rgb8::base(32, 32);
+    let dist = Rgb8::distort(&base, 30.0);
     let result = butteraugli(&base, &dist, opts);
     assert!(
         matches!(result, Err(Error::InvalidOption { name, .. }) if name == option),
@@ -159,10 +143,7 @@ fn invalid_intensity_target_is_rejected() {
     for intensity_target in [0.0, -0.0, -80.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_option_rejected(
             "intensity_target",
-            ButteraugliOptions {
-                intensity_target,
-                ..Default::default()
-            },
+            ButteraugliOptions::new().with_intensity_target(intensity_target),
         );
     }
 }
@@ -172,10 +153,7 @@ fn invalid_hf_asymmetry_is_rejected() {
     for hf_asymmetry in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         assert_option_rejected(
             "hf_asymmetry",
-            ButteraugliOptions {
-                hf_asymmetry,
-                ..Default::default()
-            },
+            ButteraugliOptions::new().with_hf_asymmetry(hf_asymmetry),
         );
     }
 }
@@ -183,27 +161,31 @@ fn invalid_hf_asymmetry_is_rejected() {
 #[test]
 fn invalid_pnorm_is_rejected() {
     for pnorm in [0.0, -0.0, -3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_option_rejected(
-            "pnorm",
-            ButteraugliOptions {
-                pnorm,
-                ..Default::default()
-            },
-        );
+        assert_option_rejected("pnorm", ButteraugliOptions::new().with_pnorm(pnorm));
     }
 }
 
 #[test]
 fn invalid_option_error_reports_the_value() {
-    let img = Srgb8::base(16, 16);
-    let opts = ButteraugliOptions {
-        hf_asymmetry: -1.5,
-        ..Default::default()
-    };
+    let img = Rgb8::base(16, 16);
+    let opts = ButteraugliOptions::new().with_hf_asymmetry(-1.5);
     assert_eq!(
         butteraugli(&img, &img, opts).unwrap_err().to_string(),
         "invalid hf_asymmetry: -1.5, must be finite and greater than zero",
     );
+}
+
+#[test]
+fn stated_peak_luminance_must_equal_the_intensity_target() {
+    let srgb = Rgb8::base(16, 16);
+    let bright = ColorSpace::SRGB.with_peak_luminance(255.0).unwrap();
+    let img = Image::<Rgb8>::new(16, 16, srgb.samples().to_vec(), bright).unwrap();
+    let at = |target| {
+        let opts = ButteraugliOptions::new().with_intensity_target(target);
+        butteraugli(&img, &img, opts)
+    };
+    assert_eq!(at(255.0).unwrap(), 0.0);
+    assert!(matches!(at(80.0), Err(Error::UnsupportedColor { .. })));
 }
 
 #[test]
@@ -218,24 +200,18 @@ fn hf_asymmetry_changes_the_distance() {
     // Only the >1.0 side is asserted: the pooled distance is *not* monotonic in
     // hf_asymmetry (1.0 sits near a local minimum, since the diffmap mixes added
     // and removed detail), so a value below 1.0 is deliberately not compared.
-    let base = Srgb8::base(64, 64);
-    let dist = Srgb8::distort(&base, 30.0);
+    let base = Rgb8::base(64, 64);
+    let dist = Rgb8::distort(&base, 30.0);
     let neutral = butteraugli(
         &base,
         &dist,
-        ButteraugliOptions {
-            hf_asymmetry: 1.0,
-            ..Default::default()
-        },
+        ButteraugliOptions::new().with_hf_asymmetry(1.0),
     )
     .unwrap();
     let weighted = butteraugli(
         &base,
         &dist,
-        ButteraugliOptions {
-            hf_asymmetry: 2.0,
-            ..Default::default()
-        },
+        ButteraugliOptions::new().with_hf_asymmetry(2.0),
     )
     .unwrap();
     assert!(
@@ -255,7 +231,7 @@ fn argument_order_matters() {
     // distorted, is caught by the reference goldens, which fix the direction:
     // the ~9% gap here is comfortably outside the 1% band that test allows.
     let reference = chroma_bands(64, 64);
-    let distorted = Srgb8::distort(&reference, 25.0);
+    let distorted = Rgb8::distort(&reference, 25.0);
     let forward = butteraugli(&reference, &distorted, ButteraugliOptions::default()).unwrap();
     let backward = butteraugli(&distorted, &reference, ButteraugliOptions::default()).unwrap();
     assert!(
@@ -268,7 +244,7 @@ fn argument_order_matters() {
 #[test]
 fn grayscale_equals_replicated_rgb() {
     // A grayscale image reaches the metric by replicating its single channel to
-    // R=G=B (in `Image::to_rgb_f32_normalized`). Feeding an sRGB image whose
+    // R=G=B (in `ImageView::to_rgb_f32_normalized`). Feeding an sRGB image whose
     // three channels already hold that same gray value must therefore produce a
     // *bit-identical* packed buffer, and so a bit-identical score. This pins the
     // grayscale-expansion path end to end; a transposed or mis-strided
@@ -289,8 +265,8 @@ fn grayscale_equals_replicated_rgb() {
 
 #[test]
 fn score_is_invariant_to_bit_depth() {
-    // The `/max` normalization in `Image::to_rgb_f32_normalized` divides by the
-    // sample type's full range (255 for 8-bit, 65535 for 16-bit). The shared
+    // The `/max` normalization in `ImageView::to_rgb_f32_normalized` divides by the
+    // declared depth's full scale (255 for 8-bit, 65535 for 16-bit). The shared
     // fixtures scale the 8-bit design domain by exactly 257 to reach 16-bit, so
     // 255*257 == 65535: the *same* content at either depth must normalize to the
     // (essentially) same floats and score the same. A normalization that used a
@@ -304,10 +280,10 @@ fn score_is_invariant_to_bit_depth() {
     // uninitialized padding is what first surfaced through this invariant). That
     // failure mode is heap-state dependent and so not reliably caught by a value
     // assertion in a warm test run; the durable guard is the shim itself.
-    let ref8 = Srgb8::base(41, 40);
-    let dist8 = Srgb8::distort(&ref8, 20.0);
-    let ref16 = Srgb16::base(41, 40);
-    let dist16 = Srgb16::distort(&ref16, 20.0);
+    let ref8 = Rgb8::base(41, 40);
+    let dist8 = Rgb8::distort(&ref8, 20.0);
+    let ref16 = Rgb16::base(41, 40);
+    let dist16 = Rgb16::distort(&ref16, 20.0);
 
     let score8 = butteraugli(&ref8, &dist8, ButteraugliOptions::default()).unwrap();
     let score16 = butteraugli(&ref16, &dist16, ButteraugliOptions::default()).unwrap();
@@ -327,7 +303,7 @@ fn gray_pattern(x: u32, y: u32) -> u8 {
 
 /// Expands a grayscale fixture into an sRGB image with R=G=B set to the gray
 /// value, the explicit form of the metric's internal replication.
-fn replicate_gray(gray: &iqa::Image<Gray8>) -> iqa::Image<Srgb8> {
+fn replicate_gray(gray: &iqa::Image<Gray8>) -> iqa::Image<Rgb8> {
     let (w, h) = gray.dimensions();
     let samples = gray.samples();
     srgb8(w, h, |x, y, _| {
@@ -337,9 +313,9 @@ fn replicate_gray(gray: &iqa::Image<Gray8>) -> iqa::Image<Srgb8> {
 
 /// Saturated vertical color bands: a strongly chromatic reference so the
 /// asymmetry it induces in Butteraugli's masking is large enough to assert on.
-fn chroma_bands(width: u32, height: u32) -> Srgb8Img {
+fn chroma_bands(width: u32, height: u32) -> Rgb8Img {
     const PALETTE: [[u8; 3]; 4] = [[255, 10, 10], [10, 255, 10], [10, 10, 255], [240, 240, 10]];
     srgb8(width, height, |x, _, c| PALETTE[((x / 8) % 4) as usize][c])
 }
 
-type Srgb8Img = iqa::Image<Srgb8>;
+type Rgb8Img = iqa::Image<Rgb8>;

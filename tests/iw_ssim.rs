@@ -13,12 +13,8 @@ mod common;
 use common::*;
 use iqa::{Error, IwssimOptions, SsimMode, SsimOptions, iwssim, ssim};
 
-const RGB_AVERAGED: IwssimOptions = IwssimOptions {
-    mode: SsimMode::RgbAveraged,
-};
-const LUMA709: IwssimOptions = IwssimOptions {
-    mode: SsimMode::Luma709,
-};
+const RGB_AVERAGED: IwssimOptions = IwssimOptions::new().with_mode(SsimMode::RgbAveraged);
+const LUMA709: IwssimOptions = IwssimOptions::new().with_mode(SsimMode::Luma709);
 
 fn assert_close(actual: f64, expected: f64, context: &str) {
     assert!(
@@ -32,8 +28,8 @@ fn identical_images_score_one() {
     // One case per pixel format, in both modes, at a size that runs several
     // scales (48 → 24 → 12): identical inputs must still score exactly 1.0,
     // including the information-weighted pooling on the band-pass scales.
-    let rgb8 = Srgb8::base(48, 48);
-    let rgb16 = Srgb16::base(48, 48);
+    let rgb8 = Rgb8::base(48, 48);
+    let rgb16 = Rgb16::base(48, 48);
     let gray8 = Gray8::base(48, 48);
     let gray16 = Gray16::base(48, 48);
     let rgba8 = Rgba8::base(48, 48);
@@ -53,21 +49,14 @@ fn single_scale_equals_plain_ssim() {
     // 16x16 is too small to build a pyramid (the second scale would be 8x8,
     // below the 11x11 window), so IW-SSIM collapses to one full-SSIM scale on the
     // original image and must equal `ssim` bit-for-bit.
-    let reference = Srgb8::base(16, 16);
-    let distorted = Srgb8::distort(&reference, 20.0);
+    let reference = Rgb8::base(16, 16);
+    let distorted = Rgb8::distort(&reference, 20.0);
     for (iw_opts, ssim_opts) in [
         (
             RGB_AVERAGED,
-            SsimOptions {
-                mode: SsimMode::RgbAveraged,
-            },
+            SsimOptions::new().with_mode(SsimMode::RgbAveraged),
         ),
-        (
-            LUMA709,
-            SsimOptions {
-                mode: SsimMode::Luma709,
-            },
-        ),
+        (LUMA709, SsimOptions::new().with_mode(SsimMode::Luma709)),
     ] {
         let iw = iwssim(&reference, &distorted, iw_opts).unwrap();
         let plain = ssim(&reference, &distorted, ssim_opts).unwrap();
@@ -108,10 +97,10 @@ fn uniform_inputs_match_the_closed_form() {
 fn full_five_scales_run_on_a_large_image() {
     // 176x176 is the smallest image where all five scales fit (the coarsest is
     // 11x11). The score must be a valid, distortion-sensitive similarity.
-    let base = Srgb8::base(176, 176);
+    let base = Rgb8::base(176, 176);
     let identical = iwssim(&base, &base, RGB_AVERAGED).unwrap();
     assert_close(identical, 1.0, "identical 176x176");
-    let distorted = iwssim(&base, &Srgb8::distort(&base, 25.0), RGB_AVERAGED).unwrap();
+    let distorted = iwssim(&base, &Rgb8::distort(&base, 25.0), RGB_AVERAGED).unwrap();
     assert!(
         distorted < 1.0 && distorted > -1.0 && distorted.is_finite(),
         "distorted 176x176 scored {distorted}",
@@ -137,10 +126,10 @@ fn weighting_makes_it_asymmetric() {
 
 #[test]
 fn quality_decreases_with_distortion() {
-    let base = Srgb8::base(48, 48);
+    let base = Rgb8::base(48, 48);
     let scores: Vec<f64> = [0.0, 8.0, 24.0, 60.0]
         .iter()
-        .map(|&amp| iwssim(&base, &Srgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
+        .map(|&amp| iwssim(&base, &Rgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
         .collect();
     assert_close(scores[0], 1.0, "zero distortion");
     for pair in scores.windows(2) {
@@ -192,7 +181,7 @@ fn alpha_channel_is_ignored() {
 fn accepts_exactly_11x11() {
     // The window size itself is the smallest accepted image (one scale, so it
     // collapses to plain SSIM); only *below* 11 is rejected.
-    let img = Srgb8::base(11, 11);
+    let img = Rgb8::base(11, 11);
     let score = iwssim(&img, &img, RGB_AVERAGED).expect("11x11 must be accepted");
     assert_close(score, 1.0, "identical 11x11");
 }

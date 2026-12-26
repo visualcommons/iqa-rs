@@ -13,12 +13,8 @@ mod common;
 use common::*;
 use iqa::{Error, MsssimOptions, SsimMode, SsimOptions, msssim, ssim};
 
-const RGB_AVERAGED: MsssimOptions = MsssimOptions {
-    mode: SsimMode::RgbAveraged,
-};
-const LUMA709: MsssimOptions = MsssimOptions {
-    mode: SsimMode::Luma709,
-};
+const RGB_AVERAGED: MsssimOptions = MsssimOptions::new().with_mode(SsimMode::RgbAveraged);
+const LUMA709: MsssimOptions = MsssimOptions::new().with_mode(SsimMode::Luma709);
 
 fn assert_close(actual: f64, expected: f64, context: &str) {
     assert!(
@@ -31,8 +27,8 @@ fn assert_close(actual: f64, expected: f64, context: &str) {
 fn identical_images_score_one() {
     // One case per pixel format, in both modes, at a size that runs several
     // scales (48 → 24 → 12): identical inputs must still score exactly 1.0.
-    let rgb8 = Srgb8::base(48, 48);
-    let rgb16 = Srgb16::base(48, 48);
+    let rgb8 = Rgb8::base(48, 48);
+    let rgb16 = Rgb16::base(48, 48);
     let gray8 = Gray8::base(48, 48);
     let gray16 = Gray16::base(48, 48);
     let rgba8 = Rgba8::base(48, 48);
@@ -52,21 +48,14 @@ fn single_scale_equals_plain_ssim() {
     // 16x16 is too small to downsample (the second scale would be 8x8, below
     // the 11x11 window), so MS-SSIM collapses to one full-SSIM scale and must
     // equal `ssim` bit-for-bit.
-    let reference = Srgb8::base(16, 16);
-    let distorted = Srgb8::distort(&reference, 20.0);
+    let reference = Rgb8::base(16, 16);
+    let distorted = Rgb8::distort(&reference, 20.0);
     for (ms_opts, ssim_opts) in [
         (
             RGB_AVERAGED,
-            SsimOptions {
-                mode: SsimMode::RgbAveraged,
-            },
+            SsimOptions::new().with_mode(SsimMode::RgbAveraged),
         ),
-        (
-            LUMA709,
-            SsimOptions {
-                mode: SsimMode::Luma709,
-            },
-        ),
+        (LUMA709, SsimOptions::new().with_mode(SsimMode::Luma709)),
     ] {
         let ms = msssim(&reference, &distorted, ms_opts).unwrap();
         let plain = ssim(&reference, &distorted, ssim_opts).unwrap();
@@ -100,10 +89,10 @@ fn uniform_inputs_match_the_closed_form() {
 fn full_five_scales_run_on_a_large_image() {
     // 176x176 is the smallest image where all five scales fit (the coarsest is
     // 11x11). The score must be a valid, distortion-sensitive similarity.
-    let base = Srgb8::base(176, 176);
+    let base = Rgb8::base(176, 176);
     let identical = msssim(&base, &base, RGB_AVERAGED).unwrap();
     assert_close(identical, 1.0, "identical 176x176");
-    let distorted = msssim(&base, &Srgb8::distort(&base, 25.0), RGB_AVERAGED).unwrap();
+    let distorted = msssim(&base, &Rgb8::distort(&base, 25.0), RGB_AVERAGED).unwrap();
     assert!(
         distorted < 1.0 && distorted > -1.0 && distorted.is_finite(),
         "distorted 176x176 scored {distorted}",
@@ -113,8 +102,8 @@ fn full_five_scales_run_on_a_large_image() {
 #[test]
 fn argument_order_does_not_matter() {
     // MS-SSIM is a product of bit-exactly symmetric per-scale SSIM terms.
-    let a = Srgb8::base(48, 48);
-    let b = Srgb8::distort(&a, 18.0);
+    let a = Rgb8::base(48, 48);
+    let b = Rgb8::distort(&a, 18.0);
     for opts in [RGB_AVERAGED, LUMA709] {
         let forward = msssim(&a, &b, opts).unwrap();
         let backward = msssim(&b, &a, opts).unwrap();
@@ -128,10 +117,10 @@ fn argument_order_does_not_matter() {
 
 #[test]
 fn quality_decreases_with_distortion() {
-    let base = Srgb8::base(48, 48);
+    let base = Rgb8::base(48, 48);
     let scores: Vec<f64> = [0.0, 8.0, 24.0, 60.0]
         .iter()
-        .map(|&amp| msssim(&base, &Srgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
+        .map(|&amp| msssim(&base, &Rgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
         .collect();
     assert_close(scores[0], 1.0, "zero distortion");
     for pair in scores.windows(2) {

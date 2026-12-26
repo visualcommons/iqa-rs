@@ -30,14 +30,10 @@ use std::path::{Path, PathBuf};
 
 use common::{Fixture, Gray16, gray8, gray16};
 use image::{DynamicImage, GrayImage, ImageBuffer, Luma};
-use iqa::{Gray8, Image, Srgb8, Srgb16, SsimMode, SsimOptions, ssim};
+use iqa::{Gray8, Image, Rgb8, Rgb16, SsimMode, SsimOptions, ssim};
 
-const RGB_AVERAGED: SsimOptions = SsimOptions {
-    mode: SsimMode::RgbAveraged,
-};
-const LUMA709: SsimOptions = SsimOptions {
-    mode: SsimMode::Luma709,
-};
+const RGB_AVERAGED: SsimOptions = SsimOptions::new().with_mode(SsimMode::RgbAveraged);
+const LUMA709: SsimOptions = SsimOptions::new().with_mode(SsimMode::Luma709);
 
 // --- The independent reference --------------------------------------------
 //
@@ -133,7 +129,7 @@ fn dist_sample(x: u32, y: u32, c: usize) -> u8 {
     (ref_sample(x, y, c) as i32 + perturb).clamp(0, 255) as u8
 }
 
-fn build_srgb8(width: u32, height: u32, f: impl Fn(u32, u32, usize) -> u8) -> Image<Srgb8> {
+fn build_srgb8(width: u32, height: u32, f: impl Fn(u32, u32, usize) -> u8) -> Image<Rgb8> {
     let mut data = Vec::with_capacity((width * height) as usize * 3);
     for y in 0..height {
         for x in 0..width {
@@ -145,7 +141,7 @@ fn build_srgb8(width: u32, height: u32, f: impl Fn(u32, u32, usize) -> u8) -> Im
     Image::srgb8(width, height, data).unwrap()
 }
 
-fn build_srgb16(width: u32, height: u32, f: impl Fn(u32, u32, usize) -> u8) -> Image<Srgb16> {
+fn build_srgb16(width: u32, height: u32, f: impl Fn(u32, u32, usize) -> u8) -> Image<Rgb16> {
     let mut data = Vec::with_capacity((width * height) as usize * 3);
     for y in 0..height {
         for x in 0..width {
@@ -170,7 +166,7 @@ fn build_gray8(width: u32, height: u32, f: impl Fn(u32, u32) -> u8) -> Image<Gra
 }
 
 /// One color channel of an sRGB-8 image as an `f64` plane.
-fn channel_plane(img: &Image<Srgb8>, c: usize) -> Vec<f64> {
+fn channel_plane(img: &Image<Rgb8>, c: usize) -> Vec<f64> {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let s = img.samples();
     let mut p = Vec::with_capacity(w * h);
@@ -181,7 +177,7 @@ fn channel_plane(img: &Image<Srgb8>, c: usize) -> Vec<f64> {
 }
 
 /// Rec.709 luma plane of an sRGB-8 image.
-fn luma_plane(img: &Image<Srgb8>) -> Vec<f64> {
+fn luma_plane(img: &Image<Rgb8>) -> Vec<f64> {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let s = img.samples();
     let mut p = Vec::with_capacity(w * h);
@@ -192,7 +188,7 @@ fn luma_plane(img: &Image<Srgb8>) -> Vec<f64> {
     p
 }
 
-fn channel_plane16(img: &Image<Srgb16>, c: usize) -> Vec<f64> {
+fn channel_plane16(img: &Image<Rgb16>, c: usize) -> Vec<f64> {
     let (w, h) = (img.width() as usize, img.height() as usize);
     let s = img.samples();
     let mut p = Vec::with_capacity(w * h);

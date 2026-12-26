@@ -40,12 +40,10 @@
 //!
 //! [`ssim`]: crate::ssim
 
-use crate::error::{Error, Result};
-use crate::format::{PixelFormat, Sample};
-use crate::image::Image;
-use crate::ssim::{
-    K1, K2, SsimMode, WINDOW, color_channels, gaussian_window, luma, ssim_cs_map_means,
-};
+use crate::error::Result;
+use crate::format::PixelFormat;
+use crate::image::ImageView;
+use crate::ssim::{K1, K2, SsimMode, WINDOW, gaussian_window, ssim_cs_map_means};
 
 /// Maximum number of pyramid scales (the canonical MS-SSIM uses five).
 const MAX_SCALES: usize = 5;
@@ -66,26 +64,48 @@ const TERM_FLOOR: f64 = 1e-12;
 /// MS-SSIM reuses [`SsimMode`], so the color handling matches [`ssim`](crate::ssim)
 /// exactly.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct MsssimOptions {
     /// The signal MS-SSIM is computed over.
     pub mode: SsimMode,
 }
 
+impl MsssimOptions {
+    /// The default options.
+    pub const fn new() -> Self {
+        Self {
+            mode: SsimMode::RgbAveraged,
+        }
+    }
+
+    /// Sets the signal MS-SSIM is computed over.
+    pub const fn with_mode(mut self, mode: SsimMode) -> Self {
+        self.mode = mode;
+        self
+    }
+}
+
 /// Computes the MS-SSIM between `reference` and `distorted`.
 ///
-/// Both images share the pixel format `F`, so a difference in color space,
-/// channel layout, or bit depth is rejected by the compiler rather than at
-/// run time. An alpha channel, if present, is ignored. The score ranges over
-/// `(-1, 1]`; higher is better, and pixel-identical images score exactly `1.0`.
-/// Each image must be at least 11x11 (the size of the Gaussian window). The
-/// metric uses up to five pyramid scales, dropping coarser scales (and
-/// renormalizing their weights) for images too small to hold them; all five run
-/// at 176x176 and larger, matching the reference.
+/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
+/// `F`, so a difference in channel layout or sample type is rejected by the
+/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
+/// images score exactly `1.0`. Each image must be at least 11x11 (the size of
+/// the Gaussian window). The metric uses up to five pyramid scales, dropping
+/// coarser scales (and renormalizing their weights) for images too small to
+/// hold them; all five run at 176x176 and larger, matching the reference.
 ///
 /// # Errors
 ///
-/// - [`Error::DimensionMismatch`] if the images differ in size.
-/// - [`Error::ImageTooSmall`] if either dimension is below 11 pixels.
+/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
+///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
+///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
+///   in size, bit depth, or color space.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
+///   sRGB.
+/// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
+///   below 11 pixels.
 ///
 /// # Examples
 ///
@@ -118,43 +138,35 @@ pub struct MsssimOptions {
 /// let _ = msssim(&eight, &sixteen, MsssimOptions::default()); // bit-depth mismatch
 /// # Ok::<(), iqa::Error>(())
 /// ```
-pub fn msssim<F: PixelFormat>(
-    reference: &Image<F>,
-    distorted: &Image<F>,
+pub fn msssim<'a, F: PixelFormat>(
+    reference: impl Into<ImageView<'a, F>>,
+    distorted: impl Into<ImageView<'a, F>>,
     opts: MsssimOptions,
 ) -> Result<f64> {
-    if reference.dimensions() != distorted.dimensions() {
-        return Err(Error::DimensionMismatch {
-            a: reference.dimensions(),
-            b: distorted.dimensions(),
-        });
-    }
+    let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_pair(&distorted, "MS-SSIM")?;
+    reference.check_min_size(WINDOW as u32)?;
 
     let (width, height) = reference.dimensions();
-    if width < WINDOW as u32 || height < WINDOW as u32 {
-        return Err(Error::ImageTooSmall(width, height, WINDOW as u32));
-    }
-
-    let l = <F::Sample as Sample>::MAX;
+    let l = reference.max_value();
     let c1 = (K1 * l).powi(2);
     let c2 = (K2 * l).powi(2);
 
     let score = match opts.mode {
         SsimMode::RgbAveraged => {
-            let channels = color_channels(F::CHANNELS);
-            let total: f64 = channels
-                .iter()
-                .map(|&c| {
-                    let r = channel_buffer(reference, c);
-                    let d = channel_buffer(distorted, c);
+            let channels = reference.color_channels();
+            let total: f64 = (0..channels)
+                .map(|c| {
+                    let r = channel_buffer(&reference, c);
+                    let d = channel_buffer(&distorted, c);
                     msssim_of_signal(&r, &d, width, height, c1, c2)
                 })
                 .sum();
-            total / channels.len() as f64
+            total / channels as f64
         }
         SsimMode::Luma709 => {
-            let r = luma_buffer(reference);
-            let d = luma_buffer(distorted);
+            let r = luma_buffer(&reference);
+            let d = luma_buffer(&distorted);
             msssim_of_signal(&r, &d, width, height, c1, c2)
         }
     };
@@ -163,7 +175,7 @@ pub fn msssim<F: PixelFormat>(
 }
 
 /// Extracts channel `c` of `img` into a row-major `f64` buffer.
-fn channel_buffer<F: PixelFormat>(img: &Image<F>, c: usize) -> Vec<f64> {
+fn channel_buffer<F: PixelFormat>(img: &ImageView<'_, F>, c: usize) -> Vec<f64> {
     let (width, height) = img.dimensions();
     let mut buf = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
@@ -175,12 +187,12 @@ fn channel_buffer<F: PixelFormat>(img: &Image<F>, c: usize) -> Vec<f64> {
 }
 
 /// Extracts the Rec.709 luma of `img` into a row-major `f64` buffer.
-fn luma_buffer<F: PixelFormat>(img: &Image<F>) -> Vec<f64> {
+fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>) -> Vec<f64> {
     let (width, height) = img.dimensions();
     let mut buf = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
         for x in 0..width {
-            buf.push(luma(img, x, y));
+            buf.push(img.luma709_at(x, y));
         }
     }
     buf
@@ -294,10 +306,11 @@ fn downsample(src: &[f64], width: u32, height: u32) -> (Vec<f64>, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::image::Image;
 
     /// A solid sRGB image filled with `value` in every color channel.
-    fn solid_srgb8(width: u32, height: u32, value: u8) -> Image<crate::format::Srgb8> {
+    fn solid_srgb8(width: u32, height: u32, value: u8) -> Image<crate::format::Rgb8> {
         Image::srgb8(width, height, vec![value; (width * height * 3) as usize]).unwrap()
     }
 

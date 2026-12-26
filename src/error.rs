@@ -1,7 +1,11 @@
 //! Error type shared across all metrics.
 
-/// Errors produced when constructing images or computing metrics.
+use crate::color::ColorSpace;
+use crate::image::BitDepth;
+
+/// Errors produced when describing or constructing images, or computing metrics.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The two images passed to a metric have different dimensions.
     #[error("dimension mismatch: {a:?} vs {b:?}")]
@@ -12,19 +16,78 @@ pub enum Error {
         b: (u32, u32),
     },
 
+    /// The two images passed to a metric declare different bit depths.
+    #[error("bit depth mismatch: {a:?} vs {b:?}")]
+    BitDepthMismatch {
+        /// Bit depth of the first (reference) image.
+        a: BitDepth,
+        /// Bit depth of the second (distorted) image.
+        b: BitDepth,
+    },
+
+    /// The two images passed to a metric declare different color spaces.
+    #[error("color mismatch: {a:?} vs {b:?}")]
+    ColorMismatch {
+        /// Color space of the first (reference) image.
+        a: Box<ColorSpace>,
+        /// Color space of the second (distorted) image.
+        b: Box<ColorSpace>,
+    },
+
+    /// The metric is not defined for, or does not yet handle, the color the
+    /// images declare.
+    #[error("{metric} cannot score this color: {reason}")]
+    UnsupportedColor {
+        /// Name of the metric.
+        metric: &'static str,
+        /// What about the color it cannot handle.
+        reason: &'static str,
+    },
+
+    /// A color space was described in a way no color space can be.
+    #[error("invalid color: {reason}")]
+    InvalidColor {
+        /// The rule the description breaks.
+        reason: &'static str,
+    },
+
+    /// The signal is limited-range, which no metric accepts. Expand it to full
+    /// range first.
+    #[error("limited-range signals are not supported; expand to full range first")]
+    LimitedRange,
+
+    /// The declared bit depth does not fit the sample type.
+    #[error("bit depth {0:?} does not fit the sample type")]
+    InvalidBitDepth(BitDepth),
+
+    /// A sample exceeds its declared bit depth, or is not a finite number.
+    #[error("sample {index} is {value}, which is not valid at bit depth {bit_depth:?}")]
+    InvalidSample {
+        /// Position of the first such sample in the buffer.
+        index: usize,
+        /// The rejected value.
+        value: f64,
+        /// The declared bit depth.
+        bit_depth: BitDepth,
+    },
+
+    /// An image has no pixels.
+    #[error("image has no pixels: {0}x{1}")]
+    EmptyImage(u32, u32),
+
     /// An image is smaller than the minimum a metric can process.
     #[error("image too small: {0}x{1}, minimum is {2}x{2}")]
     ImageTooSmall(u32, u32, u32),
 
-    /// An image is larger than the native libjxl code behind SSIMULACRA2 and
-    /// Butteraugli can address.
-    #[error("image too large for the native implementation: {0}x{1}")]
+    /// An image is larger than can be addressed, either in memory or by the
+    /// native libjxl code behind SSIMULACRA2 and Butteraugli.
+    #[error("image too large: {0}x{1}")]
     ImageTooLarge(u32, u32),
 
-    /// A metric option is outside its valid range.
+    /// A metric option or color parameter is outside its valid range.
     #[error("invalid {name}: {value}, must be finite and greater than zero")]
     InvalidOption {
-        /// Name of the rejected option field.
+        /// Name of the rejected option or parameter.
         name: &'static str,
         /// The rejected value.
         value: f64,
@@ -46,6 +109,17 @@ pub enum Error {
     /// The native Butteraugli implementation reported a failure.
     #[error("butteraugli computation failed")]
     ButteraugliFailed,
+}
+
+impl Error {
+    /// Returns [`Error::InvalidOption`] unless `value` is finite and positive.
+    pub(crate) fn check_positive(name: &'static str, value: f64) -> Result<()> {
+        if value.is_finite() && value > 0.0 {
+            Ok(())
+        } else {
+            Err(Self::InvalidOption { name, value })
+        }
+    }
 }
 
 /// Convenience alias for results returned by this crate.

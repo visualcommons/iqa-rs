@@ -14,12 +14,8 @@ mod common;
 use common::*;
 use iqa::{DssimOptions, Error, SsimMode, SsimOptions, dssim, ssim};
 
-const RGB_AVERAGED: DssimOptions = DssimOptions {
-    mode: SsimMode::RgbAveraged,
-};
-const LUMA709: DssimOptions = DssimOptions {
-    mode: SsimMode::Luma709,
-};
+const RGB_AVERAGED: DssimOptions = DssimOptions::new().with_mode(SsimMode::RgbAveraged);
+const LUMA709: DssimOptions = DssimOptions::new().with_mode(SsimMode::Luma709);
 
 fn assert_close(actual: f64, expected: f64, context: &str) {
     assert!(
@@ -33,8 +29,8 @@ fn identical_images_score_exactly_zero() {
     // SSIM is exactly 1.0 for identical input (its deviation-form keeps the
     // variance terms at zero even at 16-bit), so the transform yields a
     // bit-exact 0.0 — not merely something within tolerance.
-    let rgb8 = Srgb8::base(16, 16);
-    let rgb16 = Srgb16::base(16, 16);
+    let rgb8 = Rgb8::base(16, 16);
+    let rgb16 = Rgb16::base(16, 16);
     let gray8 = Gray8::base(16, 16);
     let gray16 = Gray16::base(16, 16);
     let rgba8 = Rgba8::base(16, 16);
@@ -71,7 +67,7 @@ fn is_exactly_one_minus_ssim_over_two() {
                 (LUMA709, SsimMode::Luma709),
             ] {
                 let d = dssim(&base, &distorted, opts).unwrap();
-                let s = ssim(&base, &distorted, SsimOptions { mode: smode }).unwrap();
+                let s = ssim(&base, &distorted, SsimOptions::new().with_mode(smode)).unwrap();
                 assert_eq!(
                     d.to_bits(),
                     ((1.0 - s) / 2.0).to_bits(),
@@ -80,8 +76,8 @@ fn is_exactly_one_minus_ssim_over_two() {
             }
         }
     }
-    check::<Srgb8>("srgb8");
-    check::<Srgb16>("srgb16");
+    check::<Rgb8>("srgb8");
+    check::<Rgb16>("srgb16");
     check::<Gray8>("gray8");
     check::<Gray16>("gray16");
     check::<Rgba8>("rgba8");
@@ -138,9 +134,7 @@ fn anti_correlation_pushes_past_one_half() {
     let s = ssim(
         &reference,
         &negative,
-        SsimOptions {
-            mode: SsimMode::RgbAveraged,
-        },
+        SsimOptions::new().with_mode(SsimMode::RgbAveraged),
     )
     .unwrap();
     let d = dssim(&reference, &negative, RGB_AVERAGED).unwrap();
@@ -158,10 +152,10 @@ fn anti_correlation_pushes_past_one_half() {
 fn quality_decreases_with_distortion() {
     // More distortion must never lower DSSIM, and clearly heavier distortion
     // must score worse (higher) than lighter.
-    let base = Srgb8::base(32, 32);
+    let base = Rgb8::base(32, 32);
     let scores: Vec<f64> = [0.0, 8.0, 24.0, 60.0]
         .iter()
-        .map(|&amp| dssim(&base, &Srgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
+        .map(|&amp| dssim(&base, &Rgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
         .collect();
     assert_eq!(scores[0], 0.0, "zero distortion should be exactly 0.0");
     for pair in scores.windows(2) {
@@ -201,8 +195,8 @@ fn grayscale_is_accepted() {
 
 #[test]
 fn is_symmetric_to_the_last_bit() {
-    let a = Srgb8::base(20, 20);
-    let b = Srgb8::distort(&a, 18.0);
+    let a = Rgb8::base(20, 20);
+    let b = Rgb8::distort(&a, 18.0);
     for opts in [RGB_AVERAGED, LUMA709] {
         let forward = dssim(&a, &b, opts).unwrap();
         let backward = dssim(&b, &a, opts).unwrap();
@@ -219,11 +213,11 @@ fn score_is_consistent_across_bit_depth() {
     // The 16-bit fixtures are the 8-bit ones scaled by 257, and SSIM's
     // constants scale with the dynamic range, so DSSIM is (up to sample
     // rounding) invariant to bit depth.
-    let base8 = Srgb8::base(24, 24);
-    let base16 = Srgb16::base(24, 24);
+    let base8 = Rgb8::base(24, 24);
+    let base16 = Rgb16::base(24, 24);
     for amp in [10.0, 30.0] {
-        let d8 = dssim(&base8, &Srgb8::distort(&base8, amp), RGB_AVERAGED).unwrap();
-        let d16 = dssim(&base16, &Srgb16::distort(&base16, amp), RGB_AVERAGED).unwrap();
+        let d8 = dssim(&base8, &Rgb8::distort(&base8, amp), RGB_AVERAGED).unwrap();
+        let d16 = dssim(&base16, &Rgb16::distort(&base16, amp), RGB_AVERAGED).unwrap();
         assert!(
             (d8 - d16).abs() < 1e-3,
             "amp {amp}: 8-bit DSSIM {d8} vs 16-bit DSSIM {d16}",

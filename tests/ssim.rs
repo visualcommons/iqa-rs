@@ -12,12 +12,8 @@ mod common;
 use common::*;
 use iqa::{Error, SsimMode, SsimOptions, ssim};
 
-const RGB_AVERAGED: SsimOptions = SsimOptions {
-    mode: SsimMode::RgbAveraged,
-};
-const LUMA709: SsimOptions = SsimOptions {
-    mode: SsimMode::Luma709,
-};
+const RGB_AVERAGED: SsimOptions = SsimOptions::new().with_mode(SsimMode::RgbAveraged);
+const LUMA709: SsimOptions = SsimOptions::new().with_mode(SsimMode::Luma709);
 
 fn assert_close(actual: f64, expected: f64, context: &str) {
     assert!(
@@ -29,8 +25,8 @@ fn assert_close(actual: f64, expected: f64, context: &str) {
 #[test]
 fn identical_images_score_one() {
     // One case per pixel format, in both modes: identical inputs score 1.0.
-    let rgb8 = Srgb8::base(16, 16);
-    let rgb16 = Srgb16::base(16, 16);
+    let rgb8 = Rgb8::base(16, 16);
+    let rgb16 = Rgb16::base(16, 16);
     let gray8 = Gray8::base(16, 16);
     let gray16 = Gray16::base(16, 16);
     let rgba8 = Rgba8::base(16, 16);
@@ -65,8 +61,8 @@ fn uniform_inputs_match_the_closed_form() {
 #[test]
 fn argument_order_does_not_matter() {
     // SSIM is symmetric in its two inputs, down to the last bit.
-    let a = Srgb8::base(20, 20);
-    let b = Srgb8::distort(&a, 18.0);
+    let a = Rgb8::base(20, 20);
+    let b = Rgb8::distort(&a, 18.0);
     for opts in [RGB_AVERAGED, LUMA709] {
         let forward = ssim(&a, &b, opts).unwrap();
         let backward = ssim(&b, &a, opts).unwrap();
@@ -80,10 +76,10 @@ fn argument_order_does_not_matter() {
 
 #[test]
 fn quality_decreases_with_distortion() {
-    let base = Srgb8::base(32, 32);
+    let base = Rgb8::base(32, 32);
     let scores: Vec<f64> = [0.0, 8.0, 24.0, 60.0]
         .iter()
-        .map(|&amp| ssim(&base, &Srgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
+        .map(|&amp| ssim(&base, &Rgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
         .collect();
     assert_close(scores[0], 1.0, "zero distortion");
     for pair in scores.windows(2) {
@@ -134,9 +130,9 @@ fn alpha_channel_is_ignored() {
 
 #[test]
 fn scores_never_exceed_one() {
-    let base = Srgb8::base(24, 24);
+    let base = Rgb8::base(24, 24);
     for amplitude in [5.0, 25.0, 70.0] {
-        let score = ssim(&base, &Srgb8::distort(&base, amplitude), RGB_AVERAGED).unwrap();
+        let score = ssim(&base, &Rgb8::distort(&base, amplitude), RGB_AVERAGED).unwrap();
         assert!(
             score <= 1.0 + 1e-9 && score.is_finite(),
             "amplitude {amplitude}: score {score} is out of range",

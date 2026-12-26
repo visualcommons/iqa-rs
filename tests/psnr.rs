@@ -11,12 +11,8 @@ mod common;
 use common::*;
 use iqa::{Error, PsnrMode, PsnrOptions, psnr};
 
-const RGB_AVERAGED: PsnrOptions = PsnrOptions {
-    mode: PsnrMode::RgbAveraged,
-};
-const LUMA709: PsnrOptions = PsnrOptions {
-    mode: PsnrMode::Luma709,
-};
+const RGB_AVERAGED: PsnrOptions = PsnrOptions::new().with_mode(PsnrMode::RgbAveraged);
+const LUMA709: PsnrOptions = PsnrOptions::new().with_mode(PsnrMode::Luma709);
 
 /// PSNR in dB for a uniform per-sample error `d` at the given `max` value.
 fn expected_psnr(max: f64, d: f64) -> f64 {
@@ -33,8 +29,8 @@ fn assert_close(actual: f64, expected: f64, context: &str) {
 #[test]
 fn identical_images_are_infinite() {
     // One case per pixel format: identical inputs must score infinite PSNR.
-    let rgb8 = Srgb8::base(8, 8);
-    let rgb16 = Srgb16::base(8, 8);
+    let rgb8 = Rgb8::base(8, 8);
+    let rgb16 = Rgb16::base(8, 8);
     let gray = gray8(8, 8, |x, y| (x + y) as u8);
     let rgba = rgba8(8, 8, |x, y, c| (x + y + c as u32) as u8);
     for opts in [RGB_AVERAGED, LUMA709] {
@@ -176,8 +172,8 @@ fn alpha_differences_are_ignored() {
 
 #[test]
 fn dimension_mismatch_is_an_error() {
-    let a = Srgb8::base(8, 8);
-    let b = Srgb8::base(8, 4);
+    let a = Rgb8::base(8, 8);
+    let b = Rgb8::base(8, 4);
     assert!(matches!(
         psnr(&a, &b, RGB_AVERAGED),
         Err(Error::DimensionMismatch { .. })
