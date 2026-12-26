@@ -50,7 +50,7 @@ impl DssimOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// The score ranges over `[0, 1)`; **lower is better**, and pixel-identical
 /// images score exactly `0.0`. Each image must be at least 11x11 (the size of
 /// SSIM's Gaussian window).
@@ -58,14 +58,20 @@ impl DssimOptions {
 /// This is the classic `(1 - SSIM) / 2` dissimilarity, not the multi-scale
 /// L\*a\*b\* metric of `kornelski/dssim` (see this module's documentation).
 ///
+/// # Assumed input
+///
+/// The same as [`ssim`](crate::ssim()): any full-range signal, whose samples are
+/// scored as they are encoded, in any primaries. On PQ or HLG the score compares
+/// code values and is not a perceptual HDR score. Alpha is ignored.
+///
 /// # Errors
 ///
 /// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
 ///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
 ///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
-///   sRGB.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) in the `Luma709`
+///   mode if the primaries are not those of BT.709.
 /// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
 ///   below 11 pixels.
 ///
@@ -116,8 +122,9 @@ pub fn dssim<'a, F: PixelFormat>(
     opts: DssimOptions,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
+    reference.check_same_kind(&distorted)?;
     // `ssim` checks the same, but its error would name the wrong metric.
-    reference.check_pair(&distorted, "DSSIM")?;
+    opts.mode.luma_weights(reference.color_space(), "DSSIM")?;
     let s = ssim(reference, distorted, SsimOptions { mode: opts.mode })?;
     Ok((1.0 - s) / 2.0)
 }

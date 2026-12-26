@@ -24,7 +24,9 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Gray8, Gray16, Image, gray8, gray16};
+use common::{
+    Fixture, Gray8, Gray16, Image, color_cases, gray8, gray16, planes_from_gray, score_color_case,
+};
 use image::{DynamicImage, GrayImage, ImageBuffer, Luma};
 use iqa::{PsnrHvsMode, PsnrHvsOptions, psnr_hvs_m};
 
@@ -55,6 +57,18 @@ const GOLDENS: &[(&str, f64)] = &[
     ("sixteen_bit", 26.0326003421),
 ];
 
+/// `(case, Luma mode, RgbAveraged mode)` for [`color_cases`], from
+/// `scripts/gen-psnrhvs-goldens.py`. The authors' code takes a single 8-bit-range
+/// plane, so the second implementation is the reference for color.
+const COLOR_GOLDENS: &[(&str, f64, f64)] = &[
+    ("p3_10_bit", 28.2803649678, 26.3859531753),
+    ("bt2020_12_bit", 28.2832778178, 26.3629725285),
+    ("adobe_16_bit", 28.5224048077, 26.3679902789),
+    ("prophoto_16_bit", 28.0208823559, 26.3679902789),
+    ("srgb_float", 26.1988879683, 24.4297898501),
+    ("p3_float", 26.3209071460, 24.4297898501),
+];
+
 /// One unit in the last digit the generators print. Rounding alone accounts for
 /// half of it.
 const TOLERANCE: f64 = 1e-10;
@@ -73,6 +87,38 @@ fn matches_reference_psnr_hvs_m() {
             delta <= TOLERANCE,
             "{label}: ours={ours:.10} reference={golden:.10} (|Δ|={delta:.1e} > {TOLERANCE:e})",
         );
+    }
+}
+
+#[test]
+fn matches_reference_for_every_depth_and_color() {
+    let plane = |name| {
+        let image = open(name).into_luma16();
+        (image.dimensions(), image.into_raw())
+    };
+    let (size, reference) = plane("sixteen_bit_ref.pgm");
+    let (_, distorted) = plane("sixteen_bit_dist.pgm");
+    let [a, b] = [&reference, &distorted].map(|gray| planes_from_gray(size.0, gray));
+
+    let cases = color_cases();
+    assert_eq!(cases.len(), COLOR_GOLDENS.len());
+    for ((case, color, store), &(golden_case, luma, rgb)) in cases.into_iter().zip(COLOR_GOLDENS) {
+        assert_eq!(case, golden_case);
+        for (mode, golden) in [(PsnrHvsMode::Luma, luma), (PsnrHvsMode::RgbAveraged, rgb)] {
+            let opts = PsnrHvsOptions::new().with_mode(mode);
+            let ours = score_color_case(
+                size,
+                [&a, &b],
+                (color, store),
+                |x, y| psnr_hvs_m(x, y, opts),
+                |x, y| psnr_hvs_m(x, y, opts),
+            );
+            let delta = (ours - golden).abs();
+            assert!(
+                delta <= TOLERANCE,
+                "{case} {mode:?}: ours={ours:.10} reference={golden:.10} (|Δ|={delta:.1e})",
+            );
+        }
     }
 }
 

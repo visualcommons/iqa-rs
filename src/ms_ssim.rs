@@ -15,8 +15,8 @@
 //! ```
 //!
 //! Scores lie in `(-1, 1]`, higher is better, and pixel-identical images score
-//! exactly `1.0`. An alpha channel, if present, is ignored, and each image must
-//! be at least 11x11 — the window has to fit at least once at the finest scale.
+//! exactly `1.0`. Each image must be at least 11x11 — the window has to fit at
+//! least once at the finest scale.
 //!
 //! # Scale count
 //!
@@ -89,12 +89,27 @@ impl MsssimOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
 /// images score exactly `1.0`. Each image must be at least 11x11 (the size of
 /// the Gaussian window). The metric uses up to five pyramid scales, dropping
 /// coarser scales (and renormalizing their weights) for images too small to
 /// hold them; all five run at 176x176 and larger, matching the reference.
+///
+/// # Assumed input
+///
+/// - **Value range:** any full-range signal. The dynamic range `L` is the largest
+///   sample of the declared bit depth, or `1.0` for floating point.
+/// - **Encoding:** any transfer function; the samples are scored as they are.
+///   The evidence that the score follows perceived quality is for SDR images. On
+///   PQ or HLG the score compares code values and is not a perceptual HDR score.
+/// - **Color:** any primaries. The metric is defined for one gray plane, and the
+///   modes say how a color image becomes one: the authors use luma.
+/// - **Viewing conditions:** the scale weights were fitted to judgments of 8-bit
+///   gray images seen at 32 pixels per degree of visual angle (Wang, Simoncelli &
+///   Bovik, *"Multi-scale Structural Similarity for Image Quality Assessment"*,
+///   Asilomar 2003, section 3.2).
+/// - **Alpha** is ignored.
 ///
 /// # Errors
 ///
@@ -102,8 +117,8 @@ impl MsssimOptions {
 ///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
 ///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
-///   sRGB.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) in the `Luma709`
+///   mode if the primaries are not those of BT.709.
 /// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
 ///   below 11 pixels.
 ///
@@ -144,7 +159,8 @@ pub fn msssim<'a, F: PixelFormat>(
     opts: MsssimOptions,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
-    reference.check_pair(&distorted, "MS-SSIM")?;
+    reference.check_same_kind(&distorted)?;
+    let luma = opts.mode.luma_weights(reference.color_space(), "MS-SSIM")?;
     reference.check_min_size(WINDOW as u32)?;
 
     let (width, height) = reference.dimensions();
@@ -152,8 +168,8 @@ pub fn msssim<'a, F: PixelFormat>(
     let c1 = (K1 * l).powi(2);
     let c2 = (K2 * l).powi(2);
 
-    let score = match opts.mode {
-        SsimMode::RgbAveraged => {
+    let score = match luma {
+        None => {
             let channels = reference.color_channels();
             let total: f64 = (0..channels)
                 .map(|c| {
@@ -164,9 +180,9 @@ pub fn msssim<'a, F: PixelFormat>(
                 .sum();
             total / channels as f64
         }
-        SsimMode::Luma709 => {
-            let r = luma_buffer(&reference);
-            let d = luma_buffer(&distorted);
+        Some(weights) => {
+            let r = luma_buffer(&reference, weights);
+            let d = luma_buffer(&distorted, weights);
             msssim_of_signal(&r, &d, width, height, c1, c2)
         }
     };
@@ -186,13 +202,13 @@ fn channel_buffer<F: PixelFormat>(img: &ImageView<'_, F>, c: usize) -> Vec<f64> 
     buf
 }
 
-/// Extracts the Rec.709 luma of `img` into a row-major `f64` buffer.
-fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>) -> Vec<f64> {
+/// Extracts the luma of `img` into a row-major `f64` buffer.
+fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>, weights: [f64; 3]) -> Vec<f64> {
     let (width, height) = img.dimensions();
     let mut buf = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
         for x in 0..width {
-            buf.push(img.luma709_at(x, y));
+            buf.push(img.luma_at(x, y, weights));
         }
     }
     buf

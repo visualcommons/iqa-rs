@@ -2,24 +2,24 @@
 //!
 //! CIEDE2000 is the CIE's perceptual color-difference formula (Sharma, Wu &
 //! Dalal 2005; CIE 142-2001). It is defined on pairs of CIELAB colors. This
-//! metric converts each pixel from sRGB (or grayscale) to CIELAB under the D65
-//! white point, computes the per-pixel ΔE₀₀ with the reference parametric
-//! factors `kL = kC = kH = 1`, and pools the per-pixel differences by their
-//! arithmetic mean. The result is a distance: identical images score `0.0` and
+//! metric converts each pixel to CIELAB under the D65 white point, computes the
+//! per-pixel ΔE₀₀ with the reference parametric factors `kL = kC = kH = 1`, and
+//! pools the per-pixel differences by their arithmetic mean. The result is a distance: identical images score `0.0` and
 //! larger values mean a larger color difference, so **lower is better**.
 //!
 //! Grayscale input is treated as a neutral color (`a* = b* = 0`), so its score
-//! reduces to a lightness difference. An alpha channel, if present, is ignored.
+//! reduces to a lightness difference.
 //!
 //! The formula and every edge case (the achromatic hue branch, the hue-angle
 //! and mean-hue wraps, the signed hue difference, and the blue-region rotation
 //! term) follow `references/CIEDE2000.md`. The implementation is verified two
 //! ways: the Sharma–Wu–Dalal supplemental test set is reproduced to four
-//! decimals by the inline tests, and the full sRGB-image pipeline is
+//! decimals by the inline tests, and the full pipeline from pixels is
 //! cross-validated against the `colour-science` reference in
 //! `tests/ciede2000_reference.rs`.
 
-use crate::error::Result;
+use crate::color::{ColorSpace, Curve, Matrix, Primaries, apply};
+use crate::error::{Error, Result};
 use crate::format::PixelFormat;
 use crate::image::ImageView;
 
@@ -37,28 +37,22 @@ const K_H: f64 = 1.0;
 /// `powi` is not a `const fn`.
 const POW25_7: f64 = 6_103_515_625.0;
 
-// --- sRGB electro-optical transfer function (IEC 61966-2-1) -----------------
-
-const SRGB_EOTF_THRESHOLD: f64 = 0.04045;
-const SRGB_EOTF_SLOPE: f64 = 12.92;
-const SRGB_EOTF_OFFSET: f64 = 0.055;
-const SRGB_EOTF_SCALE: f64 = 1.055;
-const SRGB_EOTF_GAMMA: f64 = 2.4;
+/// The metric's name in errors.
+const METRIC: &str = "CIEDE2000";
 
 // --- linear sRGB → CIE XYZ and CIELAB (D65) ---------------------------------
 
 /// Linear sRGB (D65) → CIE XYZ. Rows yield `X, Y, Z` from `(R, G, B)`; the
-/// high-precision sRGB matrix (its row sums are the D65 white below).
-const SRGB_TO_XYZ: [[f64; 3]; 3] = [
+/// high-precision sRGB matrix (its row sums are the D65 white below). Other
+/// primaries derive theirs, from chromaticities that give a white 0.0002 away.
+const SRGB_TO_XYZ: Matrix = [
     [0.412_456_4, 0.357_576_1, 0.180_437_5],
     [0.212_672_9, 0.715_152_2, 0.072_175_0],
     [0.019_333_9, 0.119_192_0, 0.950_304_1],
 ];
 
-/// CIE D65 reference white `(Xn, Yn, Zn)`, the white CIELAB is computed against.
-const D65_XN: f64 = 0.950_47;
-const D65_YN: f64 = 1.0;
-const D65_ZN: f64 = 1.088_83;
+/// The D65 white `(Xn, Yn, Zn)` that goes with [`SRGB_TO_XYZ`].
+const SRGB_WHITE: [f64; 3] = [0.950_47, 1.0, 1.088_83];
 
 /// `δ = 6/29`, the CIELAB `f(t)` breakpoint parameter.
 const LAB_DELTA: f64 = 6.0 / 29.0;
@@ -180,15 +174,6 @@ fn delta_e_2000(lab1: Lab, lab2: Lab) -> f64 {
     (term_l * term_l + term_c * term_c + term_h * term_h + r_t * term_c * term_h).sqrt()
 }
 
-/// sRGB EOTF: a nonlinear sRGB channel in `[0, 1]` → linear light in `[0, 1]`.
-fn srgb_eotf(c: f64) -> f64 {
-    if c <= SRGB_EOTF_THRESHOLD {
-        c / SRGB_EOTF_SLOPE
-    } else {
-        ((c + SRGB_EOTF_OFFSET) / SRGB_EOTF_SCALE).powf(SRGB_EOTF_GAMMA)
-    }
-}
-
 /// The CIELAB nonlinearity `f(t)`.
 fn lab_f(t: f64) -> f64 {
     if t > LAB_T_THRESHOLD {
@@ -198,28 +183,53 @@ fn lab_f(t: f64) -> f64 {
     }
 }
 
-/// Linear-light, normalized `[0, 1]` RGB → CIELAB under D65.
-fn linear_rgb_to_lab(r: f64, g: f64, b: f64) -> Lab {
-    let x = SRGB_TO_XYZ[0][0] * r + SRGB_TO_XYZ[0][1] * g + SRGB_TO_XYZ[0][2] * b;
-    let y = SRGB_TO_XYZ[1][0] * r + SRGB_TO_XYZ[1][1] * g + SRGB_TO_XYZ[1][2] * b;
-    let z = SRGB_TO_XYZ[2][0] * r + SRGB_TO_XYZ[2][1] * g + SRGB_TO_XYZ[2][2] * b;
-    let fx = lab_f(x / D65_XN);
-    let fy = lab_f(y / D65_YN);
-    let fz = lab_f(z / D65_ZN);
-    Lab {
-        l: 116.0 * fy - 16.0,
-        a: 500.0 * (fx - fy),
-        b: 200.0 * (fy - fz),
-    }
+/// The conversion from samples of one color space to CIELAB under D65.
+struct ToLab {
+    curve: Curve,
+    matrix: Matrix,
+    white: [f64; 3],
 }
 
-/// CIELAB of the pixel at `(x, y)`: sample → normalize by full scale → sRGB
-/// EOTF → XYZ → Lab. Grayscale replicates its one channel to `R = G = B` (the
-/// neutral axis); an alpha channel is dropped.
-fn lab_at<F: PixelFormat>(img: &ImageView<'_, F>, x: u32, y: u32) -> Lab {
-    let max = img.max_value();
-    let [r, g, b] = img.rgb_at(x, y).map(|v| srgb_eotf(v / max));
-    linear_rgb_to_lab(r, g, b)
+impl ToLab {
+    fn new(color: ColorSpace) -> Result<Self> {
+        let curve = color
+            .transfer()
+            .sdr_curve()
+            .ok_or(Error::UnsupportedColor {
+                metric: METRIC,
+                reason: "CIELAB is relative to a diffuse white, which PQ and HLG do not state",
+            })?;
+        let (matrix, white) = if color.primaries() == Primaries::BT709 {
+            (SRGB_TO_XYZ, SRGB_WHITE)
+        } else {
+            color.primaries().to_xyz_d65()
+        };
+        Ok(Self {
+            curve,
+            matrix,
+            white,
+        })
+    }
+
+    /// CIELAB of an RGB sample triple whose full scale is `1.0`.
+    fn lab(&self, rgb: [f64; 3]) -> Lab {
+        let [x, y, z] = apply(&self.matrix, rgb.map(|v| self.curve.decode(v)));
+        let fx = lab_f(x / self.white[0]);
+        let fy = lab_f(y); // The white has Y = 1.
+        let fz = lab_f(z / self.white[2]);
+        Lab {
+            l: 116.0 * fy - 16.0,
+            a: 500.0 * (fx - fy),
+            b: 200.0 * (fy - fz),
+        }
+    }
+
+    /// CIELAB of the pixel at `(x, y)`. Grayscale replicates its one channel to
+    /// `R = G = B` (the neutral axis); an alpha channel is dropped.
+    fn lab_at<F: PixelFormat>(&self, img: &ImageView<'_, F>, x: u32, y: u32) -> Lab {
+        let max = img.max_value();
+        self.lab(img.rgb_at(x, y).map(|v| v / max))
+    }
 }
 
 /// Options controlling a CIEDE2000 computation.
@@ -241,15 +251,32 @@ impl Ciede2000Options {
 /// Computes the mean CIEDE2000 (ΔE₀₀) color difference between `reference` and
 /// `distorted`.
 ///
-/// Each pixel is converted from sRGB (grayscale is treated as neutral) to
-/// CIELAB under D65, the per-pixel ΔE₀₀ is computed with `kL = kC = kH = 1`, and
-/// the per-pixel values are averaged. The score is a distance: identical images
-/// yield `0.0`, and larger values mean a larger color difference. An alpha
-/// channel, if present, is ignored. The metric has no minimum size.
+/// Each pixel is converted from the declared color space (grayscale is treated as
+/// neutral) to CIELAB under D65, the per-pixel ΔE₀₀ is computed with
+/// `kL = kC = kH = 1`, and the per-pixel values are averaged. The score is a
+/// distance: identical images yield `0.0`, and larger values mean a larger color
+/// difference. The metric has no minimum size.
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
 /// compiler rather than at run time.
+///
+/// # Assumed input
+///
+/// - **Value range:** full scale is the diffuse white, `L* = 100`. Floating-point
+///   samples may exceed it, and negative ones are decoded as mirrored positive
+///   ones (CSS Color 4), which is outside the data the formula was fitted to.
+/// - **Encoding:** SDR. Samples are decoded with the declared transfer function;
+///   for `Bt709` that is the inverse of its camera curve, and content graded on a
+///   BT.1886 display is `Gamma(2.4)`. PQ and HLG are refused, because they do not
+///   say how bright white is, and CIELAB is relative to it.
+/// - **Color:** any primaries. A white other than D65 is adapted to it with the
+///   linear Bradford transform of ICC.1:2022, annex E.
+/// - **Viewing conditions:** the reference conditions of CIE 142-2001, for which
+///   `kL = kC = kH = 1`: D65 light of 1000 lx, a uniform gray background of
+///   `L* = 50`, and touching uniform samples of more than 4 degrees that differ by
+///   at most 5 CIELAB units. Pixels of an image are far smaller.
+/// - **Alpha** is ignored.
 ///
 /// # Errors
 ///
@@ -257,8 +284,8 @@ impl Ciede2000Options {
 ///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
 ///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
-///   sRGB.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) for PQ and HLG, or
+///   if floating-point samples are so large that the result is not finite.
 ///
 /// # Examples
 ///
@@ -277,23 +304,34 @@ pub fn ciede2000<'a, F: PixelFormat>(
     _opts: Ciede2000Options,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
-    reference.check_pair(&distorted, "CIEDE2000")?;
+    reference.check_same_kind(&distorted)?;
+    let to_lab = ToLab::new(reference.color_space())?;
 
     let mut sum = 0.0;
     let mut count = 0usize;
     for y in 0..reference.height() {
         for x in 0..reference.width() {
-            sum += delta_e_2000(lab_at(&reference, x, y), lab_at(&distorted, x, y));
+            sum += delta_e_2000(
+                to_lab.lab_at(&reference, x, y),
+                to_lab.lab_at(&distorted, x, y),
+            );
             count += 1;
         }
     }
-    Ok(sum / count as f64)
+    let mean = sum / count as f64;
+    if !mean.is_finite() {
+        return Err(Error::UnsupportedColor {
+            metric: METRIC,
+            reason: "the samples decode to more light than can be computed with",
+        });
+    }
+    Ok(mean)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
+    use crate::color::TransferFunction;
     use crate::image::Image;
 
     /// The complete 34-pair Sharma–Wu–Dalal supplemental set (Table I), the
@@ -392,12 +430,9 @@ mod tests {
             ((0.0, 255.0, 0.0), (87.7347, -86.1827, 83.1793)),
             ((0.0, 0.0, 255.0), (32.2970, 79.1875, -107.8602)),
         ];
+        let to_lab = ToLab::new(ColorSpace::SRGB).unwrap();
         for ((r, g, b), (el, ea, eb)) in cases {
-            let got = linear_rgb_to_lab(
-                srgb_eotf(r / 255.0),
-                srgb_eotf(g / 255.0),
-                srgb_eotf(b / 255.0),
-            );
+            let got = to_lab.lab([r, g, b].map(|v| v / 255.0));
             assert!(
                 (got.l - el).abs() < 0.1 && (got.a - ea).abs() < 0.1 && (got.b - eb).abs() < 0.1,
                 "sRGB({r}, {g}, {b}) → Lab({:.4}, {:.4}, {:.4}), expected ({el}, {ea}, {eb})",
@@ -441,6 +476,40 @@ mod tests {
         let light = Image::gray8(4, 4, vec![160; 16]).unwrap();
         let score = ciede2000(&dark, &light, Ciede2000Options::default()).unwrap();
         assert!(score.is_finite() && score > 0.0, "got {score}");
+    }
+
+    #[test]
+    fn white_of_any_primaries_is_neutral() {
+        let d50 = Primaries::new(
+            (0.7347, 0.2653),
+            (0.1596, 0.8404),
+            (0.0366, 0.0001),
+            (0.3457, 0.3585),
+        )
+        .unwrap();
+        for primaries in [Primaries::DISPLAY_P3, Primaries::BT2020, d50] {
+            let color = ColorSpace::new(primaries, TransferFunction::Gamma(1.8)).unwrap();
+            let white = ToLab::new(color).unwrap().lab([1.0; 3]);
+            assert!(
+                (white.l - 100.0).abs() < 1e-9 && white.a.abs() < 1e-9 && white.b.abs() < 1e-9,
+                "{primaries:?}: {white:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn light_that_overflows_is_an_error() {
+        let color = ColorSpace::new(Primaries::BT709, TransferFunction::Gamma(9.0)).unwrap();
+        let image = |v| Image::<crate::format::GrayF32>::new(1, 1, vec![v], color).unwrap();
+        let score = |a, b| ciede2000(&image(a), &image(b), Ciede2000Options::default());
+        assert!(score(0.5, 2.0).unwrap() > 0.0);
+        assert!(matches!(
+            score(0.5, f32::MAX),
+            Err(Error::UnsupportedColor {
+                metric: "CIEDE2000",
+                ..
+            })
+        ));
     }
 
     #[test]

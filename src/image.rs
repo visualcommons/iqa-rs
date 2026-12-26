@@ -367,9 +367,9 @@ impl<'a, F: PixelFormat> From<&'a Image<F>> for ImageView<'a, F> {
 // Each metric uses a different subset of these.
 #[allow(dead_code)]
 impl<F: PixelFormat> ImageView<'_, F> {
-    /// Checks that the two images can be compared and that both are sRGB, the
-    /// only color metrics handle so far.
-    pub(crate) fn check_pair(&self, other: &Self, metric: &'static str) -> Result<()> {
+    /// Checks that the two images can be compared: that their dimensions, bit
+    /// depths, and color spaces are the same.
+    pub(crate) fn check_same_kind(&self, other: &Self) -> Result<()> {
         if self.dimensions() != other.dimensions() {
             return Err(Error::DimensionMismatch {
                 a: self.dimensions(),
@@ -388,6 +388,13 @@ impl<F: PixelFormat> ImageView<'_, F> {
                 b: Box::new(other.color_space()),
             });
         }
+        Ok(())
+    }
+
+    /// [`Self::check_same_kind`], and that both images are sRGB, the only color
+    /// the C++ metrics handle so far.
+    pub(crate) fn check_pair(&self, other: &Self, metric: &'static str) -> Result<()> {
+        self.check_same_kind(other)?;
         self.color_space().require_srgb(metric)
     }
 
@@ -453,14 +460,14 @@ impl<F: PixelFormat> ImageView<'_, F> {
         }
     }
 
-    /// Rec.709 luma of the pixel at `(x, y)`, which for gray is the gray sample
-    /// itself.
-    pub(crate) fn luma709_at(&self, x: u32, y: u32) -> f64 {
+    /// Luma of the pixel at `(x, y)` with the given weights of R, G, and B. For
+    /// gray it is the gray sample itself.
+    pub(crate) fn luma_at(&self, x: u32, y: u32, weights: [f64; 3]) -> f64 {
         if self.color_channels() == 1 {
             return self.sample_at(x, y, 0);
         }
         let [r, g, b] = self.rgb_at(x, y);
-        0.2126 * r + 0.7152 * g + 0.0722 * b
+        weights[0] * r + weights[1] * g + weights[2] * b
     }
 
     /// Converts the image to tightly packed RGB `f32` samples in which `1.0` is
@@ -692,6 +699,23 @@ mod tests {
                 Err(Error::InvalidSample { index: 1, .. })
             ));
         }
+    }
+
+    #[test]
+    fn pairs_for_the_native_metrics_must_match_and_be_srgb() {
+        let gray =
+            |side, color| Image::<Gray8>::new(side, 1, vec![0; side as usize], color).unwrap();
+        let (srgb, p3) = (ColorSpace::SRGB, ColorSpace::DISPLAY_P3);
+        let check = |a: Image<Gray8>, b: Image<Gray8>| a.view().check_pair(&b.view(), "m");
+        assert!(check(gray(1, srgb), gray(1, srgb)).is_ok());
+        assert!(matches!(
+            check(gray(1, srgb), gray(2, srgb)),
+            Err(Error::DimensionMismatch { .. })
+        ));
+        assert!(matches!(
+            check(gray(1, p3), gray(1, p3)),
+            Err(Error::UnsupportedColor { metric: "m", .. })
+        ));
     }
 
     #[test]

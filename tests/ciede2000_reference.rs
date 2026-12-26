@@ -12,7 +12,7 @@
 //! computes. Binary PPM (P6) is uncompressed sRGB, read identically by the
 //! `image` crate and NumPy, so neither side can disagree about the pixels.
 //!
-//! The committed [`GOLDENS`] and [`GOLDENS_SAME_MATRIX`] were produced by
+//! The committed [`GOLDENS`], [`GOLDENS_SAME_MATRIX`], and [`COLOR_GOLDENS`] were produced by
 //! `scripts/gen-ciede2000-goldens.py`. The fixtures are written by the
 //! `#[ignore]`d [`write_ciede2000_fixtures`] below; if you regenerate them you
 //! must regenerate the goldens too.
@@ -22,7 +22,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Image, Rgb8, Rgb16, srgb8, srgb16};
+use common::{Fixture, Image, Rgb8, Rgb16, color_cases, score_color_case, srgb8, srgb16};
 use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
 use iqa::{Ciede2000Options, ciede2000};
 
@@ -64,6 +64,17 @@ const GOLDENS_SAME_MATRIX: &[(&str, f64)] = &[
     ("sixteen_bit", 3.0344244416),
 ];
 
+/// Mean ΔE₀₀ from `colour-science` for [`color_cases`], which it converts with the
+/// matrices it derives from the chromaticities and its own Bradford adaptation.
+const COLOR_GOLDENS: &[(&str, f64)] = &[
+    ("p3_10_bit", 3.1386800350),
+    ("bt2020_12_bit", 3.3015750538),
+    ("adobe_16_bit", 3.0741086946),
+    ("prophoto_16_bit", 2.9654159731),
+    ("srgb_float", 3.6613799142),
+    ("p3_float", 3.7549317743),
+];
+
 /// Room for the matrix and white-point rounding between `colour-science` and us.
 /// The largest difference over these fixtures is 0.00046 (`gradient_lo`).
 const MATRIX_TOLERANCE: f64 = 6e-4;
@@ -94,6 +105,32 @@ fn check(goldens: &[(&str, f64)], tolerance: f64) {
         assert!(
             delta <= tolerance,
             "{label}: ours={ours:.10} colour-science={golden:.10} (|Δ|={delta:.1e} > {tolerance:e})",
+        );
+    }
+}
+
+#[test]
+fn matches_colour_science_for_every_depth_and_color() {
+    let samples = |name| {
+        let image = open(name).into_rgb16();
+        (image.dimensions(), image.into_raw())
+    };
+    let (size, a) = samples("sixteen_bit_ref.ppm");
+    let (_, b) = samples("sixteen_bit_dist.ppm");
+    assert_eq!(color_cases().len(), COLOR_GOLDENS.len());
+    for (case, color, store) in color_cases() {
+        let ours = score_color_case(
+            size,
+            [&a, &b],
+            (color, store),
+            |x, y| ciede2000(x, y, Ciede2000Options::default()),
+            |x, y| ciede2000(x, y, Ciede2000Options::default()),
+        );
+        let golden = golden(COLOR_GOLDENS, case);
+        let delta = (ours - golden).abs();
+        assert!(
+            delta <= TOLERANCE,
+            "{case}: ours={ours:.10} colour-science={golden:.10} (|Δ|={delta:.1e})",
         );
     }
 }

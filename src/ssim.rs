@@ -13,9 +13,9 @@
 //! window and the stabilizing constants are `C1 = (K1·L)²`, `C2 = (K2·L)²` with
 //! `K1 = 0.01`, `K2 = 0.03`, and `L` the dynamic range of the bit depth.
 //!
-//! An alpha channel, if present, is ignored, and each image must be at least
-//! 11x11 — the window has to fit at least once.
+//! Each image must be at least 11x11 — the window has to fit at least once.
 
+use crate::color::ColorSpace;
 use crate::error::Result;
 use crate::format::PixelFormat;
 use crate::image::ImageView;
@@ -41,7 +41,30 @@ pub enum SsimMode {
     /// SSIM of Rec.709 luma (`0.2126 R + 0.7152 G + 0.0722 B`).
     ///
     /// For grayscale images the gray channel is treated as luma directly.
+    /// Requires BT.709 primaries.
     Luma709,
+    /// Luma weighted for the declared primaries.
+    ///
+    /// The weights are those of ITU-R BT.709 or BT.2020 for these primaries, and
+    /// otherwise the luminance of each primary: for Display P3,
+    /// `0.2290 R + 0.6917 G + 0.0793 B`. They apply to the samples as encoded. For
+    /// grayscale images the gray channel is treated as luma directly.
+    Luma,
+}
+
+impl SsimMode {
+    /// The luma weights of this mode, or `None` if it does not use luma.
+    pub(crate) fn luma_weights(
+        self,
+        color: ColorSpace,
+        metric: &'static str,
+    ) -> Result<Option<[f64; 3]>> {
+        match self {
+            Self::RgbAveraged => Ok(None),
+            Self::Luma => Ok(Some(color.primaries().luma_weights())),
+            Self::Luma709 => color.luma709_weights(metric).map(Some),
+        }
+    }
 }
 
 /// Options controlling an SSIM computation.
@@ -71,10 +94,29 @@ impl SsimOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
 /// images score exactly `1.0`. Each image must be at least 11x11 (the size of
 /// the Gaussian window).
+///
+/// # Assumed input
+///
+/// - **Value range:** any full-range signal. `L` is the largest sample of the
+///   declared bit depth, or `1.0` for floating point (Wang, Bovik, Sheikh &
+///   Simoncelli, *"Image Quality Assessment: From Error Visibility to Structural
+///   Similarity"*, IEEE TIP 2004, equation 7).
+/// - **Encoding:** any transfer function; the samples are scored as they are.
+///   The evidence that the score follows perceived quality is for SDR images. On
+///   PQ or HLG the score compares code values and is not a perceptual HDR score.
+/// - **Color:** any primaries. The metric is defined for one gray plane, and the
+///   modes say how a color image becomes one: the authors use luma.
+/// - **Viewing conditions:** none are fixed, but the window size implies a scale.
+///   For viewing from 3 to 5 image heights, the authors [advise] averaging and
+///   downsampling the image to about 256 pixels first. This implementation does
+///   not do that, like their `ssim_index.m`.
+/// - **Alpha** is ignored.
+///
+/// [advise]: https://ece.uwaterloo.ca/~z70wang/research/ssim/
 ///
 /// # Errors
 ///
@@ -82,8 +124,8 @@ impl SsimOptions {
 ///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
 ///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
-///   sRGB.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) in the `Luma709`
+///   mode if the primaries are not those of BT.709.
 /// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
 ///   below 11 pixels.
 ///
@@ -124,7 +166,8 @@ pub fn ssim<'a, F: PixelFormat>(
     opts: SsimOptions,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
-    reference.check_pair(&distorted, "SSIM")?;
+    reference.check_same_kind(&distorted)?;
+    let luma = opts.mode.luma_weights(reference.color_space(), "SSIM")?;
     reference.check_min_size(WINDOW as u32)?;
 
     let (width, height) = reference.dimensions();
@@ -133,8 +176,8 @@ pub fn ssim<'a, F: PixelFormat>(
     let c1 = (K1 * l).powi(2);
     let c2 = (K2 * l).powi(2);
 
-    let score = match opts.mode {
-        SsimMode::RgbAveraged => {
+    let score = match luma {
+        None => {
             let channels = reference.color_channels();
             let total: f64 = (0..channels)
                 .map(|c| {
@@ -151,14 +194,14 @@ pub fn ssim<'a, F: PixelFormat>(
                 .sum();
             total / channels as f64
         }
-        SsimMode::Luma709 => ssim_map_mean(
+        Some(weights) => ssim_map_mean(
             width,
             height,
             &window,
             c1,
             c2,
-            |x, y| reference.luma709_at(x, y),
-            |x, y| distorted.luma709_at(x, y),
+            |x, y| reference.luma_at(x, y, weights),
+            |x, y| distorted.luma_at(x, y, weights),
         ),
     };
 

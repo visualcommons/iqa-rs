@@ -27,6 +27,10 @@
 #                        seven-decimal matrix and D65 = (0.95047, 1, 1.08883), so
 #                        nothing but the arithmetic can differ.
 #
+# A third table, COLOR_GOLDENS, scores the 16-bit fixture as other color spaces and
+# bit depths. colour-science derives each matrix from the chromaticities, adapts
+# the white to D65 with its Bradford transform, and decodes the samples.
+#
 # Reads the committed binary (P6) PPM fixtures; the Rust test reads the identical
 # files. Paste the tables into tests/ciede2000_reference.rs.
 #
@@ -167,6 +171,72 @@ def mean_ciede2000(ref, dist, to_lab):
     return float(colour.difference.delta_E_CIE2000(to_lab(ref), to_lab(dist)).mean())
 
 
+D65 = np.array([0.3127, 0.3290])
+D50 = np.array([0.3457, 0.3585])
+P3 = [[0.680, 0.320], [0.265, 0.690], [0.150, 0.060]]
+BT709 = [[0.640, 0.330], [0.300, 0.600], [0.150, 0.060]]
+
+
+def power(exponent):
+    return lambda v: colour.models.gamma_function(v, exponent)
+
+
+# (case, primaries, white, transfer function, bits), where 0 bits means float. The
+# same cases as `color_cases` in tests/common/mod.rs.
+COLOR_CASES = [
+    ("p3_10_bit", P3, D65, colour.models.eotf_sRGB, 10),
+    (
+        "bt2020_12_bit",
+        [[0.708, 0.292], [0.170, 0.797], [0.131, 0.046]],
+        D65,
+        colour.models.oetf_inverse_BT709,
+        12,
+    ),
+    ("adobe_16_bit", [[0.64, 0.33], [0.21, 0.71], [0.15, 0.06]], D65, power(563 / 256), 16),
+    (
+        "prophoto_16_bit",
+        [[0.7347, 0.2653], [0.1596, 0.8404], [0.0366, 0.0001]],
+        D50,
+        power(1.8),
+        16,
+    ),
+    ("srgb_float", BT709, D65, colour.models.eotf_sRGB, 0),
+    ("p3_float", P3, D65, colour.models.eotf_sRGB, 0),
+]
+
+
+def color_lab(path, case):
+    """CIELAB under D65 of the 16-bit fixture `path`, stored as `case` says."""
+    name, primaries, white, decode, bits = case
+    samples = np.rint(read_ppm(path) * 65535.0).astype(np.uint16)
+    if bits:
+        signal = (samples >> (16 - bits)) / (2.0**bits - 1.0)
+    else:
+        # Single precision, as in the Rust test. Some samples leave 0..1.
+        unit = samples.astype(np.float32) / np.float32(65535.0)
+        signal = (unit * np.float32(1.25) - np.float32(0.125)).astype(np.float64)
+    # Negative samples mirror positive ones.
+    linear = np.copysign(decode(np.abs(signal)), signal)
+    if name == "srgb_float":
+        # sRGB keeps the matrix and white the crate prints for it.
+        return colour.XYZ_to_Lab(linear @ CRATE_RGB_TO_XYZ.T, CRATE_WHITE_XY)
+    to_xyz = colour.normalised_primary_matrix(np.array(primaries), white)
+    adapt = colour.adaptation.matrix_chromatic_adaptation_VonKries(
+        colour.xy_to_XYZ(white), colour.xy_to_XYZ(D65), transform="Bradford"
+    )
+    return colour.XYZ_to_Lab(linear @ (adapt @ to_xyz).T, D65)
+
+
+def print_color_goldens():
+    print("const COLOR_GOLDENS: &[(&str, f64)] = &[")
+    ref = os.path.join(FIXTURE_DIR, "sixteen_bit_ref.ppm")
+    dist = os.path.join(FIXTURE_DIR, "sixteen_bit_dist.ppm")
+    for case in COLOR_CASES:
+        delta = colour.difference.delta_E_CIE2000(color_lab(ref, case), color_lab(dist, case))
+        print(f'    ("{case[0]}", {float(delta.mean()):.10f}),')
+    print("];")
+
+
 def main():
     print("// colour-science CIEDE2000 reference, scripts/gen-ciede2000-goldens.py.")
     for name, to_lab in [
@@ -179,6 +249,7 @@ def main():
             b = read_ppm(os.path.join(FIXTURE_DIR, dist))
             print(f'    ("{label}", {mean_ciede2000(a, b, to_lab):.10f}),')
         print("];")
+    print_color_goldens()
 
 
 if __name__ == "__main__":
