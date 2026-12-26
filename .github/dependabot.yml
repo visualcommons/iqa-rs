@@ -1,0 +1,16 @@
+version: 2
+updates:
+  # The workflows pin every action by commit SHA with its version in a trailing
+  # comment; Dependabot moves both together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # Give a compromised release time to be noticed before it is proposed.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]

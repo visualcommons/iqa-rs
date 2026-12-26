@@ -1,0 +1,29 @@
+# cargo-deny configuration - https://embarkstudios.github.io/cargo-deny/
+# Run with `cargo deny check`. Covers Rust dependencies only; the vendored C and
+# C++ is tracked in THIRD-PARTY-NOTICES.md.
+
+[graph]
+# Check optional dependencies too, not only what the default features pull in.
+all-features = true
+
+[advisories]
+# Vulnerabilities are always errors. Unmaintained and unsound crates are errors
+# only for direct dependencies by default; "all" covers transitive ones too.
+unmaintained = "all"
+unsound = "all"
+# A yank is not a vulnerability, and it can land on an unrelated pull request.
+yanked = "warn"
+
+[licenses]
+# Every licence the dependency tree needs. A new one is a deliberate addition.
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+unused-allowed-license = "deny"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# Only crates.io: no git dependencies and no alternative registries.
+unknown-registry = "deny"
+unknown-git = "deny"
