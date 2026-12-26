@@ -79,6 +79,25 @@ jobs:
       - name: Test
         run: cargo test --no-default-features --features ${{ matrix.feature }}${{ matrix.backend }}
 
+  # Each file format of iqa-cli enabled alone. Add every new format feature here.
+  cli-features:
+    name: Test (iqa-cli, ${{ matrix.feature }} alone)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [png, jpeg, pnm]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Lint
+        run: cargo clippy -p iqa-cli --all-targets --no-default-features --features ${{ matrix.feature }} -- -D warnings
+      - name: Test
+        run: cargo test -p iqa-cli --no-default-features --features ${{ matrix.feature }}
+
   msrv:
     name: Test (minimum Rust)
     runs-on: ubuntu-latest
@@ -200,7 +219,7 @@ jobs:
   summary:
     name: CI passed
     if: always()
-    needs: [check, features, msrv, platform, sve, wasm, deny, coverage]
+    needs: [check, features, cli-features, msrv, platform, sve, wasm, deny, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every job succeeded

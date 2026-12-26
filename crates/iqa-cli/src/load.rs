@@ -891,6 +891,20 @@ mod tests {
         assert!((score(off, sixteen()) - expected).abs() < 1e-5);
     }
 
+    #[test]
+    #[cfg(not(all(feature = "png", feature = "jpeg", feature = "pnm")))]
+    fn a_format_that_is_not_built_is_named() {
+        for (built, start, feature) in [
+            (cfg!(feature = "png"), &b"\x89PNG"[..], "`png`"),
+            (cfg!(feature = "jpeg"), b"\xFF\xD8\xFF", "`jpeg`"),
+            (cfg!(feature = "pnm"), b"P5", "`pnm`"),
+        ] {
+            let error = decode(start).unwrap_err().to_string();
+            let named = error.contains("without") && error.contains(feature);
+            assert_eq!(named, !built, "{error}");
+        }
+    }
+
     /// Files of a few bytes that claim 400 MB of samples.
     #[test]
     #[cfg(all(target_os = "linux", feature = "png", feature = "pnm"))]
