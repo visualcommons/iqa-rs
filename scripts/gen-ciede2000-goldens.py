@@ -34,16 +34,19 @@
 #
 # uv installs the dependencies pinned in the header above. colour-science, the
 # reference itself, is not among them: the script downloads its wheel and checks
-# the SHA-256, because uv ignores a hash given in a script header.
+# the SHA-256 on every run, because uv ignores a hash given in a script header.
 #
 # Regenerate the fixtures first if they changed:
 #   cargo test --features ciede2000 --test ciede2000_reference \
 #       write_ciede2000_fixtures -- --ignored
 
+import atexit
 import hashlib
 import io
 import os
+import shutil
 import sys
+import tempfile
 import urllib.request
 import zipfile
 
@@ -60,21 +63,30 @@ COLOUR_SHA256 = "fe2383d86e507fc11a4b5206ff31a7399031e0dce527e22ec06eeb491d45d9a
 
 
 def import_colour():
-    """Imports colour-science from its wheel, once the SHA-256 is verified."""
+    """Imports colour-science from its wheel, whose SHA-256 is checked on every run.
+
+    Only the wheel is kept between runs. It is unpacked afresh each time, so an
+    edited or half-written copy of the package is never imported.
+    """
     ref_dir = os.environ.get(
         "IQA_REF_ORACLE_DIR", os.path.join(REPO_ROOT, "target", "ref-oracle")
     )
-    site = os.path.join(ref_dir, f"colour-science-{COLOUR_SHA256[:12]}")
-    if not os.path.isdir(site):
-        with urllib.request.urlopen(COLOUR_URL) as response:
-            wheel = response.read()
-        got = hashlib.sha256(wheel).hexdigest()
-        if got != COLOUR_SHA256:
-            sys.exit(f"error: {COLOUR_URL} has SHA-256 {got}, expected {COLOUR_SHA256}")
-        # A pure-Python wheel is a zip of its packages. Rename into place last, so
-        # an interrupted run leaves nothing that looks complete.
-        zipfile.ZipFile(io.BytesIO(wheel)).extractall(site + ".part")
-        os.rename(site + ".part", site)
+    path = os.path.join(ref_dir, os.path.basename(COLOUR_URL))
+    if not os.path.exists(path):
+        os.makedirs(ref_dir, exist_ok=True)
+        urllib.request.urlretrieve(COLOUR_URL, path)
+    with open(path, "rb") as f:
+        wheel = f.read()
+    got = hashlib.sha256(wheel).hexdigest()
+    if got != COLOUR_SHA256:
+        sys.exit(
+            f"error: {path} has SHA-256 {got}, expected {COLOUR_SHA256}\n"
+            f"       (from {COLOUR_URL}); delete the file to download it again"
+        )
+    # A pure-Python wheel is a zip of its packages.
+    site = tempfile.mkdtemp(prefix="colour-science-", dir=ref_dir)
+    atexit.register(shutil.rmtree, site, ignore_errors=True)
+    zipfile.ZipFile(io.BytesIO(wheel)).extractall(site)
     sys.path.insert(0, site)
     import colour
 

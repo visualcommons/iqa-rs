@@ -29,8 +29,8 @@
 #       write_ssimulacra2_fixtures -- --ignored
 # ) or to re-verify the goldens against upstream.
 #
-# Build cache: $SSIMULACRA2_REF_DIR (default target/ssimulacra2-ref, gitignored).
-# Delete it to force a clean rebuild.
+# Build cache: $SSIMULACRA2_REF_DIR (default target/ssimulacra2-ref, gitignored),
+# one directory per submodule commit. Delete it to force a clean rebuild.
 #
 # System dependencies (the vendored src links them; only the PNM decoder is
 # exercised, but the tool links the full extras codec set):
@@ -47,8 +47,6 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 SRC="$REPO_ROOT/third_party/ssimulacra2/src"
 FIXTURES="$REPO_ROOT/tests/fixtures/ssimulacra2"
 REF_DIR="${SSIMULACRA2_REF_DIR:-$REPO_ROOT/target/ssimulacra2-ref}"
-BUILD="$REF_DIR/build"
-BIN="$BUILD/ssimulacra2"
 
 # (case label, reference fixture, distorted fixture) — keep in lockstep with the
 # CASES table in tests/ssimulacra2_reference.rs. SSIMULACRA2 is asymmetric, so
@@ -132,6 +130,10 @@ is_stable() {
 }
 
 verify_source
+# One build directory per source commit, so moving the submodule never reuses a
+# tool built from the previous reference.
+BUILD="$REF_DIR/build-$(git -C "$SRC" rev-parse HEAD)"
+BIN="$BUILD/ssimulacra2"
 build_tool
 
 # Confirm the binary is 2.1, not a stray 2.0 — the usage banner prints the version.
