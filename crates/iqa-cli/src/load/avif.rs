@@ -7,7 +7,7 @@ use gamut_core::Cicp;
 use gamut_isobmff::{ColourInformation, Property, PropertyKind};
 use iqa::{BitDepth, Channels};
 
-use super::{Declared, Decoded, FullScale, Samples, gain_map_note, rescale};
+use super::{Declared, Decoded, FullScale, Samples, check_memory, gain_map_note, rescale};
 use crate::icc::{from_cicp, from_icc};
 
 /// The types of auxiliary images that are alpha (ISO/IEC 23000-22 and 23008-12).
@@ -36,6 +36,15 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         // The decoder would take the samples as full range.
         bail!("AVIF files with limited-range RGB samples are not supported");
     }
+
+    // The decoder allocates each frame at the size its header claims, and would abort where
+    // there is no memory for it. The largest buffer is that of the RGBA pixels.
+    let headers = image
+        .items()
+        .filter_map(|item| container.av1_sequence_header(item.id()).ok());
+    let pixels = headers.map(|h| u64::from(h.max_frame_width) * u64::from(h.max_frame_height));
+    let most = pixels.max().unwrap_or(0);
+    check_memory::<[u16; 4]>(usize::try_from(most).ok())?;
 
     let alphas = image
         .items()
@@ -202,4 +211,180 @@ fn pick<T: Copy>(rgba: Vec<T>, channels: Channels) -> Vec<T> {
         out.extend(wanted.iter().map(|&channel| pixel[channel]));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gamut_isobmff::{ImageGrid, IsoBmffImage, Item, ItemReference};
+    use iqa::ColorSpace;
+
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+        std::fs::read(format!("{dir}{name}")).unwrap()
+    }
+
+    /// The fixture with some of its boxes changed.
+    fn edited(name: &str, edit: impl Fn(&mut IsoBmffImage)) -> Vec<u8> {
+        let file = fixture(name);
+        let container = AvifContainer::parse(&file).unwrap();
+        let mut inner = container.image().as_isobmff().clone();
+        edit(&mut inner);
+        inner.to_bytes().unwrap()
+    }
+
+    /// Sets the code points of all items that have some.
+    fn recolor(image: &mut IsoBmffImage, edit: impl Fn(&mut Cicp)) {
+        let properties = image.items.iter_mut().flat_map(|i| &mut i.properties);
+        for property in properties {
+            if let PropertyKind::Colour(ColourInformation::Nclx(cicp)) =
+                Arc::make_mut(&mut property.kind)
+            {
+                edit(cicp);
+            }
+        }
+    }
+
+    /// Makes the main image one of this type that is derived from the one it was, `times` over.
+    fn derive(image: &mut IsoBmffImage, kind: [u8; 4], payload: Vec<u8>, times: usize) {
+        let id = 1 + image.items.iter().map(|i| i.id).max().unwrap();
+        let sources = vec![image.primary_item_id; times];
+        let item = Item::new(id, kind).with_payload(payload);
+        let reference = ItemReference::new(*b"dimg", sources);
+        image.items.push(item.with_references(vec![reference]));
+        image.primary_item_id = id;
+    }
+
+    fn error(bytes: &[u8]) -> String {
+        format!("{:#}", decode(bytes).err().unwrap())
+    }
+
+    #[test]
+    fn unsupported_images_are_refused() {
+        for (file, expected) in [
+            (fixture("animated.avif"), "animated AVIF"),
+            (fixture("grain.avif"), "film grain"),
+            (
+                edited("10_bit_ref.avif", |i| recolor(i, |c| c.full_range = false)),
+                "limited-range RGB",
+            ),
+            // YCgCo.
+            (
+                edited("lossy.avif", |i| recolor(i, |c| c.matrix_coefficients = 8)),
+                "unsupported",
+            ),
+            (
+                edited("p3_ref.avif", |i| derive(i, *b"iovl", vec![], 1)),
+                "a kind that is not supported",
+            ),
+            (
+                edited("p3_ref.avif", |i| derive(i, *b"iden", vec![], 0)),
+                "not there",
+            ),
+        ] {
+            let error = error(&file);
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+    }
+
+    #[test]
+    fn every_cut_is_an_error() {
+        for name in ["p3_ref.avif", "alpha_ref.avif", "lossy.avif"] {
+            let file = fixture(name);
+            for length in 0..file.len() {
+                assert!(decode(&file[..length]).is_err(), "{name}: {length}");
+            }
+        }
+    }
+
+    #[test]
+    fn gray_keeps_ten_bits() {
+        let image = decode(&fixture("gray.avif")).unwrap();
+        let expected = (0..256).map(|i| i * 4).collect();
+        assert_eq!(image.channels, Channels::Gray);
+        assert_eq!(image.samples, Samples::U16(expected, BitDepth::Ten));
+        assert_eq!(image.left_out, None);
+    }
+
+    #[test]
+    fn color_comes_from_the_profile_then_the_code_points() {
+        let color = |file: &[u8]| decode(file).unwrap().color;
+        let coded = |primaries, transfer| {
+            color(&edited("10_bit_ref.avif", |image| {
+                recolor(image, |cicp| {
+                    cicp.color_primaries = primaries;
+                    cicp.transfer_characteristics = transfer;
+                });
+            }))
+        };
+        assert_eq!(coded(9, 16), Declared::Color(ColorSpace::BT2100_PQ));
+        assert_eq!(coded(9, 18), Declared::Color(ColorSpace::BT2100_HLG));
+        assert_eq!(coded(12, 13), Declared::Color(ColorSpace::DISPLAY_P3));
+        assert_eq!(coded(2, 2), Declared::Nothing);
+        for (primaries, transfer) in [(2, 13), (1, 2), (1, 300)] {
+            let color = coded(primaries, transfer);
+            assert!(matches!(color, Declared::Unusable(_)), "{color:?}");
+        }
+
+        let p3 = Declared::Color(ColorSpace::DISPLAY_P3);
+        assert_eq!(color(&fixture("p3_ref.avif")), p3);
+        // Only the profile, so that the AV1 data has to say how the samples are stored.
+        let only = edited("p3_ref.avif", |image| {
+            for item in &mut image.items {
+                item.properties.retain(|property| {
+                    let kind = &*property.kind;
+                    !matches!(kind, PropertyKind::Colour(ColourInformation::Nclx(_)))
+                });
+            }
+        });
+        let (only, both) = (
+            decode(&only).unwrap(),
+            decode(&fixture("p3_ref.avif")).unwrap(),
+        );
+        assert_eq!(only.color, p3);
+        assert_eq!(only.samples, both.samples);
+    }
+
+    #[test]
+    fn derived_images_are_put_together() {
+        let whole = decode(&fixture("10_bit_ref.avif")).unwrap();
+        let same = decode(&edited("10_bit_ref.avif", |i| {
+            derive(i, *b"iden", vec![], 1);
+        }))
+        .unwrap();
+        assert_eq!((same.samples, same.color), (whole.samples, whole.color));
+
+        // Two of the 16x16 image side by side.
+        let grid = ImageGrid {
+            rows: 1,
+            columns: 2,
+            output_width: 32,
+            output_height: 16,
+        };
+        let grid = decode(&edited("gray.avif", |i| {
+            derive(i, *b"grid", grid.to_bytes().unwrap(), 2);
+        }))
+        .unwrap();
+        assert_eq!((grid.width, grid.height), (32, 16));
+        let row = |y: u16| (0..32).map(move |x| (y * 16 + x % 16) * 4);
+        let expected = (0..16).flat_map(row).collect();
+        assert_eq!(grid.samples, Samples::U16(expected, BitDepth::Ten));
+    }
+
+    #[test]
+    fn what_is_left_out_is_noted() {
+        let note = |file: &[u8]| decode(file).unwrap().left_out;
+        let map = edited("p3_ref.avif", |image| {
+            let primary = image.primary_item_id;
+            derive(image, *b"tmap", vec![0], 1);
+            image.primary_item_id = primary;
+        });
+        assert!(note(&map).unwrap().contains("gain map"));
+        let clipped = note(&fixture("premultiplied.avif")).unwrap();
+        assert!(clipped.contains("greater than alpha"), "{clipped}");
+        assert_eq!(note(&fixture("alpha_ref.avif")), None);
+    }
 }

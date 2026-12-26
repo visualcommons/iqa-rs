@@ -12,7 +12,7 @@ use gamut_core::{
 use gamut_jxl::JxlDecoder;
 use iqa::{BitDepth, Channels, ColorSpace, Primaries, TransferFunction};
 
-use super::{Declared, Decoded, FullScale, Samples, check_memory, gain_map_note};
+use super::{Declared, Decoded, FullScale, Samples, check_memory, gain_map_note, rescale};
 use crate::icc::{exponent, from_icc, nearest_primaries};
 
 /// How a file starts that has boxes around the image data.
@@ -48,10 +48,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         (false, true) => Channels::Rgba,
     };
     let color = color(profile, gray);
-    if !info.uses_original_profile
-        && !profile.can_output_to()
-        && color != Declared::Color(ColorSpace::SRGB)
-    {
+    if !info.uses_original_profile && !profile.can_output_to() {
         // The decoder would convert them to sRGB and clip what is outside of it.
         bail!(
             "lossy JPEG XL files with this kind of color profile are not supported; decode the \
@@ -78,7 +75,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         .with_max_width(u32::MAX)
         .with_max_height(u32::MAX)
         .with_max_pixels(u64::MAX);
-    let depth = match bits {
+    let mut depth = match bits {
         // The full scale of these divides 255.
         1 | 2 | 4 | 8 => BitDepth::Eight,
         10 => BitDepth::Ten,
@@ -86,22 +83,45 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         // For those between, that of 16 bits is the closest.
         _ => BitDepth::Sixteen,
     };
-    let decoder = JxlDecoder::new()
-        .with_limits(limits)
-        .with_codestream_bit_depth(matches!(bits, 10 | 12));
     let (width, height) = info.size;
     // The decoder allocates its output, and would abort where there is no memory for it.
     let len = width.checked_mul(height);
     let len = len.and_then(|pixels| pixels.checked_mul(channels.count()));
-    let samples = if depth == BitDepth::Eight {
-        check_memory::<u8>(len)?;
-        Samples::U8(samples::<Gray8, GrayAlpha8, Rgb8, Rgba8>(
-            &decoder, bytes, channels,
-        )?)
-    } else {
+    let decoder = JxlDecoder::new().with_limits(limits);
+    let sixteen = |decoder: &JxlDecoder| {
         check_memory::<u16>(len)?;
-        let samples = samples::<Gray16, GrayAlpha16, Rgb16, Rgba16>(&decoder, bytes, channels)?;
-        Samples::U16(samples, depth)
+        samples::<Gray16, GrayAlpha16, Rgb16, Rgba16>(decoder, bytes, channels)
+    };
+    let mut deeper = None;
+    if depth != BitDepth::Sixteen && has(ExtraChannel::Alpha) {
+        // Alpha has a depth of its own, which the decoder does not tell. Where that of the
+        // color does not hold its samples, 16 bits hold both.
+        let samples = sixteen(&decoder)?;
+        let full = depth.max_value() as u32;
+        let mut alpha = samples
+            .iter()
+            .skip(channels.count() - 1)
+            .step_by(channels.count());
+        if alpha.any(|&alpha| {
+            let stored = rescale(alpha.into(), 65_535, full);
+            rescale(stored.into(), full, 65_535) != alpha
+        }) {
+            depth = BitDepth::Sixteen;
+            deeper = Some(samples);
+        }
+    }
+    let samples = match (deeper, depth) {
+        (Some(samples), _) => Samples::U16(samples, depth),
+        (None, BitDepth::Eight) => {
+            check_memory::<u8>(len)?;
+            Samples::U8(samples::<Gray8, GrayAlpha8, Rgb8, Rgba8>(
+                &decoder, bytes, channels,
+            )?)
+        }
+        (None, _) => {
+            let decoder = decoder.with_codestream_bit_depth(matches!(bits, 10 | 12));
+            Samples::U16(sixteen(&decoder)?, depth)
+        }
     };
     Ok(Decoded {
         width: width.try_into()?,
@@ -215,4 +235,207 @@ fn boxes(bytes: &[u8]) -> Vec<[u8; 4]> {
         rest = rest.get(length.max(8)..).unwrap_or_default();
     }
     types
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+        std::fs::read(format!("{dir}{name}")).unwrap()
+    }
+
+    fn error(bytes: &[u8]) -> String {
+        format!("{:#}", decode(bytes).err().unwrap())
+    }
+
+    /// The header of a JPEG XL image, and nothing after it: a square of side `size`, with these
+    /// fields for its bit depth and for its extra channels. Each has a value and a width in bits.
+    fn header(size: u32, depth: &[(u32, u32)], extra: &[(u32, u32)]) -> Vec<u8> {
+        let count = u32::from(!extra.is_empty());
+        let start = [
+            (0x0AFF, 16),
+            // The height as 18 bits, and a width equal to it.
+            (0, 1),
+            (2, 2),
+            (size - 1, 18),
+            (1, 3),
+            // Not all defaults, no orientation or animation.
+            (0, 1),
+            (0, 1),
+        ];
+        // Samples that fit in 16 bits, and the number of extra channels.
+        let middle = [(1, 1), (count, 2)];
+        // Not XYB, color as sRGB, no extensions, and default transforms.
+        let end = [(0, 1), (1, 1), (0, 2), (1, 1)];
+        let fields = [&start[..], depth, &middle, extra, &end].concat();
+        let (mut bytes, mut at) = (Vec::new(), 0);
+        for (value, width) in fields {
+            for bit in 0..width {
+                if at % 8 == 0 {
+                    bytes.push(0);
+                }
+                *bytes.last_mut().unwrap() |= ((value >> bit & 1) as u8) << (at % 8);
+                at += 1;
+            }
+        }
+        bytes
+    }
+
+    /// Integers of 8 bits.
+    const EIGHT: [(u32, u32); 2] = [(0, 1), (0, 2)];
+
+    /// A file that has no samples and claims a square of this size.
+    #[cfg(target_os = "linux")]
+    pub fn claiming(side: u32) -> Vec<u8> {
+        header(side, &EIGHT, &[])
+    }
+
+    #[test]
+    fn unsupported_images_are_refused() {
+        // Not the default, but of a type (2 + 2 is black, and 0 is alpha), with 8 bits, of full
+        // size, and without a name. Alpha ends with whether color is multiplied by it.
+        let black = [(0, 1), (2, 2), (2, 4), (0, 1), (0, 2), (0, 2), (0, 2)];
+        let premultiplied = [(0, 1), (0, 2), (0, 1), (0, 2), (0, 2), (0, 2), (1, 1)];
+        for (file, expected) in [
+            (fixture("animated.jxl"), "animated JPEG XL"),
+            (fixture("float.jxl"), "floating-point"),
+            // 1 + 23 bits.
+            (header(8, &[(0, 1), (3, 2), (23, 6)], &[]), "with 24 bits"),
+            (header(8, &EIGHT, &black), "CMYK"),
+            (header(8, &EIGHT, &premultiplied), "premultiplied"),
+            (header(8, &EIGHT, &[]), "truncated"),
+            (
+                header(8, &EIGHT, &[])[..5].to_vec(),
+                "ends within its header",
+            ),
+        ] {
+            let error = error(&file);
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+    }
+
+    #[test]
+    fn every_cut_is_an_error() {
+        for name in ["p3_ref.jxl", "lossy.jxl", "jpeg.jxl"] {
+            let file = fixture(name);
+            for length in 0..file.len() {
+                assert!(decode(&file[..length]).is_err(), "{name}: {length}");
+            }
+        }
+    }
+
+    #[test]
+    fn gray_and_alpha_keep_ten_bits() {
+        let image = decode(&fixture("gray_alpha.jxl")).unwrap();
+        let expected = (0..256).flat_map(|i| [i * 4, 1023 - i * 4]).collect();
+        assert_eq!(image.channels, Channels::GrayAlpha);
+        assert_eq!(image.samples, Samples::U16(expected, BitDepth::Ten));
+        assert_eq!(image.color, Declared::Color(ColorSpace::SRGB));
+        assert_eq!(image.left_out, None);
+    }
+
+    #[test]
+    fn sixteen_bits_hold_alpha_that_has_another_depth() {
+        let mut file = fixture("gray_alpha.jxl");
+        // Makes that of the color 12 and not 10 bits: number 2 and not 1 of the usual depths,
+        // after 16 bits of the signature, 9 of the size, and 3 others.
+        assert_eq!(file[3] >> 4 & 0b11, 1);
+        file[3] ^= 0b11 << 4;
+        let image = decode(&file).unwrap();
+        let expected = (0..256).flat_map(|i| {
+            [
+                rescale(i * 4, 4095, 65_535),
+                rescale(1023 - i * 4, 1023, 65_535),
+            ]
+        });
+        assert_eq!(
+            image.samples,
+            Samples::U16(expected.collect(), BitDepth::Sixteen)
+        );
+    }
+
+    #[test]
+    fn icc_profiles_are_read_unless_the_decoder_would_convert() {
+        let mut file = fixture("icc.jxl");
+        let adobe = Declared::Color(crate::icc::parse_color("adobe-rgb").unwrap());
+        assert_eq!(decode(&file).unwrap().color, adobe);
+        // The bit that says that the samples are XYB: after 16 of the signature, 26 of the
+        // size, and 8 that are as in `header`.
+        let start = file.windows(2).position(|w| w == [0xFF, 0x0A]).unwrap();
+        file[start + 50 / 8] ^= 1 << (50 % 8);
+        assert!(error(&file).contains("this kind of color profile"));
+    }
+
+    #[test]
+    fn encodings_become_the_color_they_name() {
+        use ::jxl::api::{JxlPrimaries, JxlWhitePoint, RenderingIntent};
+        let rgb = |primaries, transfer_function| {
+            let encoding = JxlColorEncoding::RgbColorSpace {
+                white_point: JxlWhitePoint::D65,
+                primaries,
+                transfer_function,
+                rendering_intent: RenderingIntent::Relative,
+            };
+            color(&JxlColorProfile::Simple(encoding), false)
+        };
+        use JxlTransferFunction as T;
+        for (stored, expected) in [
+            (T::BT709, TransferFunction::Bt709),
+            (T::Linear, TransferFunction::Linear),
+            (T::SRGB, TransferFunction::Srgb),
+            (T::PQ, TransferFunction::Pq),
+            (T::HLG, TransferFunction::Hlg),
+            (T::Gamma(0.45455), TransferFunction::Gamma(2.2)),
+            (T::Gamma(0.454_545_5), TransferFunction::Gamma(2.2)),
+            (T::Gamma(0.555_555_6), TransferFunction::Gamma(1.8)),
+        ] {
+            let expected = ColorSpace::new(Primaries::BT2020, expected).unwrap();
+            assert_eq!(rgb(JxlPrimaries::BT2100, stored), Declared::Color(expected));
+        }
+        let Declared::Unusable(reason) = rgb(JxlPrimaries::SRGB, T::DCI) else {
+            panic!("DCI is not supported");
+        };
+        assert!(reason.contains("DCI"), "{reason}");
+        // Numbers in place of a name, which are rounded.
+        let chromaticities = JxlPrimaries::Chromaticities {
+            rx: 0.64001,
+            ry: 0.33,
+            gx: 0.3,
+            gy: 0.6,
+            bx: 0.15,
+            by: 0.06,
+        };
+        let color = rgb(chromaticities, T::SRGB);
+        assert_eq!(color, Declared::Color(ColorSpace::SRGB));
+    }
+
+    #[test]
+    fn boxes_are_found_by_type() {
+        let file = |boxes: &[&[u8]]| [&CONTAINER, &boxes.concat()[..]].concat();
+        let types = |boxes: &[&[u8]]| self::boxes(&file(boxes))[1..].to_vec();
+        assert_eq!(
+            types(&[b"\0\0\0\x09jxlc\0", b"\0\0\0\x08jhgm"]),
+            [*b"jxlc", *b"jhgm"]
+        );
+        // Compressed, with a long length, and up to the end.
+        assert_eq!(types(&[b"\0\0\0\x0Dbrobjhgm\0"]), [*b"jhgm"]);
+        let long = b"\0\0\0\x01free\0\0\0\0\0\0\0\x10";
+        assert_eq!(types(&[long, b"\0\0\0\0jhgmabc"]), [*b"free", *b"jhgm"]);
+        // Lengths that are too short or too long.
+        assert_eq!(
+            types(&[b"\0\0\0\x02free", b"\xFF\xFF\xFF\xFFfree"]),
+            [*b"free"; 2]
+        );
+        assert_eq!(self::boxes(b"\xFF\x0A"), [[0; 4]; 0]);
+    }
+
+    #[test]
+    fn a_gain_map_is_noted() {
+        // `jpeg.jxl` has boxes. The last of its image data does not reach to the end of the file.
+        let file = [&fixture("jpeg.jxl")[..], b"\0\0\0\x0Cjhgm\0\0\0\0"].concat();
+        let note = decode(&file).unwrap().left_out.unwrap();
+        assert!(note.contains("gain map"), "{note}");
+    }
 }

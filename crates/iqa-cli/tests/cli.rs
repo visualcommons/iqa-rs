@@ -130,6 +130,16 @@ const GOLDENS: &[(&str, Option<f64>, f64)] = &[
     // have the same samples and profile.
     ("tiff_p3", Some(29.12353057), 2.348185),
     ("tiff_p3_alpha", Some(-18.80284910), 46.962137),
+    // Nor do they read AVIF or JPEG XL as built. These are the scores of the PNG and PPM files
+    // that have the same samples and color.
+    ("avif_p3", Some(29.12353057), 2.348185),
+    ("avif_alpha", Some(-13.78623817), 46.398856),
+    ("avif_ten_bit", Some(33.54281001), 2.254665),
+    ("avif_twelve_bit", Some(33.53460663), 2.255767),
+    ("jxl_p3", Some(29.11994603), 2.348288),
+    ("jxl_p3_alpha", Some(-18.80655052), 46.963676),
+    ("jxl_ten_bit", Some(33.54281001), 2.254665),
+    ("jxl_pq", None, 9.704525),
     // Built with OpenEXR, and with `--intensity_target` 80 and 600. The tools round samples to
     // half floats. For `exr_hdr` they got the color divided by alpha: although they read EXR
     // color as multiplied by alpha, they multiply it again when they blend.
@@ -201,6 +211,30 @@ fn cases() -> Vec<Case> {
             args: &["--peak-luminance", "600"],
             ..case("exr_hdr", "exr", &|side| own(&format!("hdr_{side}.exr")))
         },
+    ]);
+    #[cfg(feature = "avif")]
+    cases.extend([
+        case("avif_p3", "avif", &|side| own(&format!("p3_{side}.avif"))),
+        case("avif_alpha", "avif", &|side| {
+            own(&format!("alpha_{side}.avif"))
+        }),
+        case("avif_ten_bit", "avif", &|side| {
+            own(&format!("10_bit_{side}.avif"))
+        }),
+        case("avif_twelve_bit", "avif", &|side| {
+            own(&format!("12_bit_{side}.avif"))
+        }),
+    ]);
+    #[cfg(feature = "jxl")]
+    cases.extend([
+        case("jxl_p3", "jxl", &|side| own(&format!("p3_{side}.jxl"))),
+        case("jxl_p3_alpha", "jxl", &|side| {
+            own(&format!("p3_alpha_{side}.jxl"))
+        }),
+        case("jxl_ten_bit", "jxl", &|side| {
+            own(&format!("10_bit_{side}.jxl"))
+        }),
+        case("jxl_pq", "jxl", &|side| own(&format!("pq_{side}.jxl"))),
     ]);
     cases
 }
@@ -579,7 +613,7 @@ fn files_of_other_formats_are_refused() {
         assert!(
             output
                 .stderr
-                .contains("not a PNG, JPEG, PNM, TIFF, or EXR file")
+                .contains("not a PNG, JPEG, PNM, TIFF, EXR, AVIF, or JPEG XL file")
         );
     }
 }
@@ -587,10 +621,11 @@ fn files_of_other_formats_are_refused() {
 /// `make.py` had other programs write the samples of PNG files to these. The colors are
 /// equal too, or there would be no score.
 #[test]
-#[cfg(any(feature = "tiff", feature = "exr"))]
-fn tiff_and_exr_files_have_the_samples_of_the_png_files() {
+#[cfg(any(feature = "tiff", feature = "exr", feature = "avif", feature = "jxl"))]
+fn files_of_opt_in_formats_have_the_samples_of_the_png_files() {
     let files = Files::new("samples");
     let profile = iccp(&own("icc/DisplayP3-v4.icc"));
+    let srgb = cicp([1, 13, 0, 1]);
     for side in ["ref", "dist"] {
         for (built, file, png) in [
             (
@@ -608,6 +643,31 @@ fn tiff_and_exr_files_have_the_samples_of_the_png_files() {
                 format!("linear_{side}.exr"),
                 shared(&format!("linear_{side}.png")),
             ),
+            (
+                cfg!(feature = "avif"),
+                format!("p3_{side}.avif"),
+                recolor(&shared(&format!("p3_{side}.png")), &profile),
+            ),
+            (
+                cfg!(feature = "avif"),
+                format!("alpha_{side}.avif"),
+                recolor(&shared(&format!("alpha_{side}.png")), &srgb),
+            ),
+            (
+                cfg!(feature = "jxl"),
+                format!("p3_{side}.jxl"),
+                recolor(&shared(&format!("p3_{side}.png")), &profile),
+            ),
+            (
+                cfg!(feature = "jxl"),
+                format!("p3_alpha_{side}.jxl"),
+                recolor(&shared(&format!("p3_alpha_{side}.png")), &profile),
+            ),
+            (
+                cfg!(feature = "jxl"),
+                format!("pq_{side}.jxl"),
+                recolor(&shared(&format!("bt2020_{side}.png")), &cicp([9, 16, 0, 1])),
+            ),
         ] {
             if !built {
                 continue;
@@ -617,6 +677,54 @@ fn tiff_and_exr_files_have_the_samples_of_the_png_files() {
             assert_eq!(output.json["psnr"], "Infinity", "{file}");
             assert_eq!(output.stderr, "", "{file}");
         }
+    }
+}
+
+/// `make.py` had libavif and libjxl decode these files, whose compression has loss.
+#[test]
+#[cfg(any(feature = "avif", feature = "jxl"))]
+fn lossy_files_have_the_samples_of_the_reference_decoders() {
+    let files = Files::new("lossy");
+    for (built, file, color, least) in [
+        // libavif and libjxl may round otherwise: by 1 of 1023, and of 255.
+        (cfg!(feature = "avif"), "lossy.avif", "bt2100-pq", 60.1),
+        (cfg!(feature = "jxl"), "lossy.jxl", "srgb", 48.1),
+        (cfg!(feature = "jxl"), "jpeg.jxl", "srgb", 48.1),
+    ] {
+        if !built {
+            continue;
+        }
+        let decoded = own(&format!("{file}.ppm"));
+        let output = files.run(&decoded, &own(file), &["-m", "psnr", "--color", color]);
+        assert!(output.success, "{file}: {}", output.stderr);
+        let psnr = &output.json["psnr"];
+        assert!(
+            psnr == "Infinity" || psnr.as_f64() > Some(least),
+            "{file}: {psnr}"
+        );
+    }
+}
+
+/// The files have the samples of `p3_ref.png`, and say to turn them clockwise.
+#[test]
+#[cfg(any(feature = "avif", feature = "jxl"))]
+fn images_are_turned_as_the_file_says() {
+    let files = Files::new("turned");
+    let turned = own("rotated.ppm");
+    for (built, file) in [
+        (cfg!(feature = "avif"), "rotated.avif"),
+        (cfg!(feature = "jxl"), "rotated.jxl"),
+    ] {
+        if !built {
+            continue;
+        }
+        let output = files.run(&turned, &own(file), &["-m", "psnr", "--color", "srgb"]);
+        assert!(output.success, "{file}: {}", output.stderr);
+        let psnr = &output.json["psnr"];
+        assert!(
+            psnr == "Infinity" || psnr.as_f64() > Some(35.0),
+            "{file}: {psnr}"
+        );
     }
 }
 

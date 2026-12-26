@@ -186,6 +186,7 @@ fn buffer<T: Clone + Default>(len: Option<usize>) -> Result<Vec<T>> {
     feature = "jpeg",
     feature = "pnm",
     feature = "exr",
+    feature = "avif",
     feature = "jxl"
 ))]
 fn check_memory<T>(len: Option<usize>) -> Result<usize> {
@@ -200,7 +201,7 @@ fn check_memory<T>(len: Option<usize>) -> Result<usize> {
 }
 
 /// `value · to / from`, rounded. `value` is at most `from`.
-#[cfg(any(feature = "pnm", feature = "avif"))]
+#[cfg(any(feature = "pnm", feature = "avif", feature = "jxl"))]
 fn rescale(value: u32, from: u32, to: u32) -> u16 {
     ((value * to + from / 2) / from) as u16
 }
@@ -1031,6 +1032,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn avif_files_are_known_by_any_of_their_brands() {
+        assert!(is_avif(b"\0\0\0\x10ftypavif\0\0\0\0"));
+        assert!(is_avif(b"\0\0\0\x18ftypmif1\0\0\0\0miafavif"));
+        for other in [
+            &b"\0\0\0\x14ftypheic\0\0\0\0mif1"[..],
+            // The brand is in the box that follows.
+            b"\0\0\0\x10ftypheic\0\0\0\0avif",
+            b"\0\0\0\x04ftypavif",
+            b"\0\0\0\x10ftyp",
+            b"\0\0\0\x10moovavif",
+            b"",
+        ] {
+            assert!(!is_avif(other), "{other:?}");
+        }
+    }
+
     /// Files of a few bytes that claim 400 MB of samples.
     #[test]
     #[cfg(target_os = "linux")]
@@ -1053,6 +1071,8 @@ mod tests {
             tiff::tests::claiming(20_000),
             #[cfg(feature = "exr")]
             exr::tests::claiming(20_000),
+            #[cfg(feature = "jxl")]
+            jxl::tests::claiming(20_000),
         ];
         for file in files {
             // The error is that of the end of the file, and not of missing memory.

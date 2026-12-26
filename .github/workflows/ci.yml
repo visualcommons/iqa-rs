@@ -28,12 +28,17 @@ jobs:
         run: rustup toolchain install
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
-      # Its license restricts commercial use, so it must stay opt-in in both crates.
-      - name: Verify that default builds leave out PSNR-HVS-M
+      # The license of PSNR-HVS-M restricts commercial use, so it must stay opt-in in both
+      # crates. The decoders are opt-in so that nobody builds one they did not ask for.
+      - name: Verify that default builds leave out PSNR-HVS-M and the opt-in decoders
         run: |
           tree=$(cargo tree --workspace --format '{p} {f}')
           if grep psnr-hvs-m <<< "$tree"; then
             echo "::error::the default features enable psnr-hvs-m"
+            exit 1
+          fi
+          if grep -E '^[^a-z]*(gamut-|jxl |exr )' <<< "$tree"; then
+            echo "::error::the default features of iqa-cli build an opt-in decoder"
             exit 1
           fi
       - name: Format check
@@ -70,10 +75,10 @@ jobs:
         run: cargo clippy -p iqa-cli --all-targets --features psnr-hvs-m -- -D warnings
       - name: Test iqa-cli (with PSNR-HVS-M)
         run: cargo test -p iqa-cli --features psnr-hvs-m
-      - name: Lint iqa-cli (with TIFF and EXR)
-        run: cargo clippy -p iqa-cli --all-targets --features tiff,exr -- -D warnings
-      - name: Test iqa-cli (with TIFF and EXR)
-        run: cargo test -p iqa-cli --features tiff,exr
+      - name: Lint iqa-cli (with all formats)
+        run: cargo clippy -p iqa-cli --all-targets --features tiff,exr,avif,jxl -- -D warnings
+      - name: Test iqa-cli (with all formats)
+        run: cargo test -p iqa-cli --features tiff,exr,avif,jxl
 
   # Each metric enabled alone. Add every new metric feature here.
   features:
@@ -106,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [png, jpeg, pnm, tiff, exr]
+        feature: [png, jpeg, pnm, tiff, exr, avif, jxl]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -136,7 +141,7 @@ jobs:
           rustup toolchain install "$msrv" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
       - name: Test
-        run: cargo test --workspace --features psnr-hvs-m,iqa-cli/tiff,iqa-cli/exr
+        run: cargo test --workspace --features psnr-hvs-m,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
 
   platform:
     name: Test (${{ matrix.name }})
@@ -158,7 +163,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - name: Test
-        run: cargo test --workspace --features psnr-hvs-m,iqa-cli/tiff,iqa-cli/exr
+        run: cargo test --workspace --features psnr-hvs-m,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
 
   # The C++ metrics pick their instruction set at run time, and GitHub has no
   # runner with SVE vectors wider than 128 bits, so QEMU supplies the CPU.
