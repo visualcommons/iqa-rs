@@ -47,12 +47,61 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
+  # Decide whether this commit gets the archives of iqa-cli. Each package has a release
+  # of its own, and the archives go to that of iqa-cli.
+  plan:
+    name: Plan binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # release-plz releases a version whose tag does not exist. A tag on this commit
+      # means that this is a re-run, which may still have to attach the archives.
+      - name: Compare the version with the tags
+        id: plan
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+[-+.0-9A-Za-z]*$ ]]; then
+            echo "::error::no single workspace version found in Cargo.toml"
+            exit 1
+          fi
+          tag=iqa-cli-v$version
+          # An annotated tag has a second line, for the commit that it points to.
+          refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          commit=$(tail -n 1 <<< "$refs" | cut -f 1)
+          if [ -z "$commit" ] || [ "$commit" = "$GITHUB_SHA" ]; then build=true; else build=false; fi
+          echo "$tag is at ${commit:-no commit}; build the archives: $build"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  # Built before anything is published, so that a target that does not build stops the
+  # release instead of leaving one without its archives.
+  binaries:
+    name: Binaries
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-binaries.yml
+
   # Publish to crates.io any version present in the repo but not yet
   # released, then create its git tag and GitHub release.
   release-plz-release:
     name: Release-plz release
-    # Skipped, so nothing is published, unless every CI job succeeded.
-    needs: ci
+    # Skipped, so nothing is published, unless every CI job succeeded and the archives
+    # were built. Pushes that release nothing skip the archives, which must not skip
+    # this job.
+    needs: [ci, plan, binaries]
+    if: >-
+      !cancelled() && needs.ci.result == 'success' && needs.plan.result == 'success' &&
+      (needs.binaries.result == 'success' || needs.plan.outputs.build == 'false')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -79,3 +128,60 @@ jobs:
           command: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Attach the archives to the GitHub release that the job above created. It looks at
+  # the release and not at the outputs of that job, which say nothing about a release
+  # that an earlier attempt made.
+  attach-binaries:
+    name: Attach binaries
+    needs: [plan, binaries, release-plz-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # upload to the release
+      id-token: write # sign the attestation
+      attestations: write # store the attestation
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - name: Look at the release
+        id: release
+        run: |
+          if ! assets=$(gh release view "$TAG" --json assets --jq '.assets[].name'); then
+            echo "::error::cannot read the release $TAG. If it does not exist although iqa-cli is on crates.io, create it and its tag at $GITHUB_SHA by hand, then re-run this job."
+            exit 1
+          fi
+          commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          attach=false
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::notice::$TAG was released from $commit, whose own run attaches the archives"
+          elif grep -x SHA256SUMS <<< "$assets"; then
+            # Uploaded last, so the archives are there too. Users may have their checksums.
+            echo "::notice::$TAG already has its archives"
+          else
+            attach=true
+          fi
+          echo "attach=$attach" >> "$GITHUB_OUTPUT"
+      - name: Download the archives
+        if: steps.release.outputs.attach == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: assets
+      - name: Verify the checksums
+        if: steps.release.outputs.attach == 'true'
+        working-directory: assets
+        run: sha256sum --check --strict SHA256SUMS
+      - name: Attest where the archives were built
+        if: steps.release.outputs.attach == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: assets/SHA256SUMS
+      - name: Upload to the release
+        if: steps.release.outputs.attach == 'true'
+        working-directory: assets
+        # `--clobber` replaces what an attempt that failed half-way has left.
+        run: |
+          gh release upload "$TAG" --clobber iqa-cli-v*
+          gh release upload "$TAG" --clobber SHA256SUMS
