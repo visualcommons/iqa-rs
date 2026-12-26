@@ -215,7 +215,7 @@ impl ToLab {
     fn lab(&self, rgb: [f64; 3]) -> Lab {
         let [x, y, z] = apply(&self.matrix, rgb.map(|v| self.curve.decode(v)));
         let fx = lab_f(x / self.white[0]);
-        let fy = lab_f(y / self.white[1]);
+        let fy = lab_f(y); // The white has Y = 1.
         let fz = lab_f(z / self.white[2]);
         Lab {
             l: 116.0 * fy - 16.0,

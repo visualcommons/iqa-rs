@@ -598,6 +598,12 @@ mod tests {
     }
 
     #[test]
+    fn apply_multiplies_rows_by_the_vector() {
+        let m = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]];
+        assert_eq!(apply(&m, [2.0, 3.0, 5.0]), [23.0, 53.0, 83.0]);
+    }
+
+    #[test]
     fn xyz_matrices_match_published_ones() {
         // The Adobe RGB (1998) Color Image Encoding specification.
         let published = [

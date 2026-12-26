@@ -702,6 +702,23 @@ mod tests {
     }
 
     #[test]
+    fn pairs_for_the_native_metrics_must_match_and_be_srgb() {
+        let gray =
+            |side, color| Image::<Gray8>::new(side, 1, vec![0; side as usize], color).unwrap();
+        let (srgb, p3) = (ColorSpace::SRGB, ColorSpace::DISPLAY_P3);
+        let check = |a: Image<Gray8>, b: Image<Gray8>| a.view().check_pair(&b.view(), "m");
+        assert!(check(gray(1, srgb), gray(1, srgb)).is_ok());
+        assert!(matches!(
+            check(gray(1, srgb), gray(2, srgb)),
+            Err(Error::DimensionMismatch { .. })
+        ));
+        assert!(matches!(
+            check(gray(1, p3), gray(1, p3)),
+            Err(Error::UnsupportedColor { metric: "m", .. })
+        ));
+    }
+
+    #[test]
     fn native_range_bounds_the_color_samples() {
         for good in [0.0, 1.0, 65_504.0] {
             let img = Image::gray_f32(2, 1, vec![0.5, good]).unwrap();
