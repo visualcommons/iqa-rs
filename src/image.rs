@@ -476,12 +476,25 @@ impl<F: PixelFormat> ImageView<'_, F> {
         })
     }
 
+    /// Scales a sample so that `1.0` is full scale, as the loader of the C++ metrics'
+    /// reference tools does (`ConvertFromExternal` in libjxl's `enc_external_image.cc`).
+    ///
+    /// It multiplies by the reciprocal of the full scale, rounded to `f32`. Many
+    /// samples come out one unit in the last place off the rounded quotient, which
+    /// SSIMULACRA2 amplifies to a visible difference in the score. Full scale is exactly `1.0`
+    /// at every depth, and `f32` samples stay as they are.
+    fn normalize(&self) -> impl Fn(f64) -> f32 + use<F> {
+        let scale = (1.0 / self.max_value()) as f32;
+        // Every sample type converts to `f64` and back to `f32` exactly.
+        move |sample| scale * sample as f32
+    }
+
     /// The last channel as `f32` samples in which `1.0` is full scale.
     fn to_alpha_f32_normalized(self) -> Vec<f32> {
         let channels = F::CHANNELS.count();
-        let max = self.max_value();
+        let normalize = self.normalize();
         let alpha = self.data.iter().skip(channels - 1).step_by(channels);
-        alpha.map(|&a| (a.into() / max) as f32).collect()
+        alpha.map(|&a| normalize(a.into())).collect()
     }
 
     /// Converts the image to tightly packed RGB `f32` samples in which `1.0` is
@@ -491,12 +504,12 @@ impl<F: PixelFormat> ImageView<'_, F> {
     /// alpha channel, if present, is dropped. The returned buffer has length
     /// `width * height * 3`.
     pub(crate) fn to_rgb_f32_normalized(self) -> Vec<f32> {
-        let max = self.max_value();
+        let normalize = self.normalize();
         let (width, height) = self.dimensions();
         let mut out = Vec::with_capacity(width as usize * height as usize * 3);
         for y in 0..height {
             for x in 0..width {
-                out.extend(self.rgb_at(x, y).map(|v| (v / max) as f32));
+                out.extend(self.rgb_at(x, y).map(&normalize));
             }
         }
         out
@@ -631,6 +644,50 @@ mod tests {
         let img = Image::rgba16(1, 1, vec![1023, 0, 1023, 7]).unwrap();
         let img = img.with_bit_depth(BitDepth::Ten).unwrap();
         assert_eq!(img.view().to_rgb_f32_normalized(), vec![1.0, 0.0, 1.0]);
+    }
+
+    /// Every sample value at every integer depth, as color and as alpha, against
+    /// what libjxl's `ConvertFromExternal` makes of the same samples: an FNV-1a hash
+    /// over the bits of its floats, recorded by running the vendored
+    /// `enc_external_image.cc`. The one sample shown per depth is the first that the
+    /// rounded quotient gets wrong.
+    #[test]
+    fn integer_samples_scale_as_in_libjxl() {
+        for (depth, hash, sample, bits) in [
+            (BitDepth::Eight, 0x7690_5b5b_1a7c_5ca4_u64, 3, 0x3c40_c0c2),
+            (BitDepth::Ten, 0xba2f_63be_109c_78e1, 17, 0x3c88_2208),
+            (BitDepth::Twelve, 0xedb5_d663_17f9_57c4, 3, 0x3a40_0c02),
+            (BitDepth::Sixteen, 0xf026_0549_3d00_be65, 257, 0x3b80_8080),
+        ] {
+            let max = depth.max_value() as u16;
+            let samples: Vec<u16> = (0..=max).flat_map(|v| [v, v]).collect();
+            let img = Image::gray_alpha16(u32::from(max) + 1, 1, samples).unwrap();
+            let img = img.with_bit_depth(depth).unwrap();
+            let alpha = img.view().to_alpha_f32_normalized();
+            assert_eq!(alpha[sample].to_bits(), bits, "{depth:?}");
+            assert_eq!(alpha[usize::from(max)], 1.0, "{depth:?}");
+            let fnv =
+                |hash: u64, v: &f32| (hash ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3);
+            let ours = alpha.iter().fold(0xcbf2_9ce4_8422_2325, fnv);
+            assert_eq!(ours, hash, "{depth:?}");
+
+            let rgb = img.view().to_rgb_f32_normalized();
+            assert!(rgb.chunks_exact(3).zip(&alpha).all(|(p, a)| p == [*a; 3]));
+        }
+
+        // The storage type does not matter, only the depth.
+        let img = Image::rgba8(1, 1, vec![3, 0, 255, 3]).unwrap();
+        let three = f32::from_bits(0x3c40_c0c2);
+        assert_eq!(img.view().to_rgb_f32_normalized(), [three, 0.0, 1.0]);
+        assert_eq!(img.view().to_alpha_f32_normalized(), [three]);
+    }
+
+    #[test]
+    fn float_samples_reach_the_native_metrics_unchanged() {
+        let samples = [0.1, 1.0 / 3.0, 65_504.0, 0.7];
+        let img = ImageView::rgba_f32(1, 1, &samples).unwrap();
+        assert_eq!(img.to_rgb_f32_normalized(), samples[..3]);
+        assert_eq!(img.to_alpha_f32_normalized(), samples[3..]);
     }
 
     #[test]
