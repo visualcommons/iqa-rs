@@ -18,13 +18,11 @@ use super::{Decoded, FullScale, Samples, buffer, check_memory};
 use crate::icc::nearest_primaries;
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
-    // The leniency is about attributes, such as a missing name of a part.
+    // The leniency is about attributes, such as a missing name of a part. Files with deep data
+    // in any part are refused here.
     let reader = block::read(Cursor::new(bytes), false)?;
     let meta = reader.meta_data().clone();
     let header = &meta.headers[0];
-    if header.deep {
-        bail!("deep EXR files are not supported");
-    }
     let (channels, slots) = channels(&header.channels)?;
 
     // The image is the display window. The samples cover the data window, which may be
@@ -253,9 +251,14 @@ fn color(chromaticities: Option<Chromaticities>) -> Result<ColorSpace> {
 #[cfg(test)]
 pub(super) mod tests {
     use exr::image::write::WritableImage;
-    use exr::image::{AnyChannel, AnyChannels, Encoding, FlatImage, FlatSamples, Image, Layer};
-    use exr::meta::attribute::{ChannelDescription, IntegerBounds};
+    use exr::image::{
+        AnyChannel, AnyChannels, Blocks, Encoding, FlatImage, FlatSamples, Image, Layer, Levels,
+        RipMaps,
+    };
+    use exr::math::RoundingMode;
+    use exr::meta::attribute::{ChannelDescription, IntegerBounds, LineOrder};
     use exr::meta::header::{ImageAttributes, LayerAttributes};
+    use exr::meta::{mip_map_levels, rip_map_levels};
 
     use super::super::Declared;
     use super::*;
@@ -322,8 +325,8 @@ pub(super) mod tests {
         let mut image = image(1, vec![vec![full("Y", &[0.0])]]);
         image.layer_data[0].encoding = Encoding {
             compression: Compression::Uncompressed,
-            blocks: exr::image::Blocks::Tiles(Vec2(16, 16)),
-            line_order: exr::meta::attribute::LineOrder::Increasing,
+            blocks: Blocks::Tiles(Vec2(16, 16)),
+            line_order: LineOrder::Increasing,
         };
         let mut file = write(&image);
         for (name, value) in [
@@ -471,6 +474,78 @@ pub(super) mod tests {
             assert_eq!((decoded.width, decoded.height), (3, 2));
             assert_eq!(decoded.samples, Samples::F32(expected.into()), "{corner:?}");
         }
+    }
+
+    /// Tiles at the right and at the bottom are smaller than the others.
+    #[test]
+    fn of_a_tiled_file_only_the_full_resolution_is_read() {
+        let size = Vec2(5, 3);
+        let numbers: Vec<f32> = (1..=15).map(|v| v as f32).collect();
+        // The smaller levels hold samples that must not show up.
+        let level = |level: Vec2<usize>, size: Vec2<usize>| {
+            FlatSamples::F32(match level {
+                Vec2(0, 0) => numbers.clone(),
+                _ => vec![-1.0; size.area()],
+            })
+        };
+        let mut files = vec![Levels::Singular(level(Vec2(0, 0), size))];
+        for rounding_mode in [RoundingMode::Down, RoundingMode::Up] {
+            let mips = mip_map_levels(rounding_mode, size);
+            files.push(Levels::Mip {
+                rounding_mode,
+                level_data: mips.map(|(i, size)| level(Vec2(i, i), size)).collect(),
+            });
+            let rips: Vec<_> = rip_map_levels(rounding_mode, size).collect();
+            let last = rips.last().unwrap().0;
+            files.push(Levels::Rip {
+                rounding_mode,
+                level_data: RipMaps {
+                    level_count: Vec2(last.x() + 1, last.y() + 1),
+                    map_data: rips.iter().map(|&(i, size)| level(i, size)).collect(),
+                },
+            });
+        }
+        for levels in files {
+            let kind = format!("{levels:?}");
+            let layer = Layer::new(
+                size,
+                LayerAttributes::default(),
+                Encoding {
+                    compression: Compression::ZIP16,
+                    blocks: Blocks::Tiles(Vec2(2, 2)),
+                    line_order: LineOrder::Increasing,
+                },
+                AnyChannels::sort([AnyChannel::new("Y", levels)].into_iter().collect()),
+            );
+            let mut file = Cursor::new(Vec::new());
+            let image = Image::from_layer(layer);
+            image.write().to_buffered(&mut file).unwrap();
+            let decoded = decode(file.get_ref()).unwrap();
+            assert_eq!((decoded.width, decoded.height), (5, 3), "{kind}");
+            assert_eq!(decoded.samples, Samples::F32(numbers.clone()), "{kind}");
+        }
+    }
+
+    /// The encoder cannot write one, so this turns the header of another file into its header.
+    #[test]
+    fn deep_files_are_refused() {
+        let mut file = row(vec![full("Y", &[1.0])]);
+        // The flag for deep data, in the second byte of the version.
+        file[5] |= 1 << 3;
+        let name = b"type\0string\0";
+        let flat = [&name[..], &13_i32.to_le_bytes(), b"scanlineimage"].concat();
+        let at = file.windows(flat.len()).position(|w| w == flat).unwrap();
+        let deep = [
+            &name[..],
+            &12_i32.to_le_bytes(),
+            b"deepscanline",
+            b"version\0int\0",
+            &4_i32.to_le_bytes(),
+            &1_i32.to_le_bytes(),
+        ];
+        file.splice(at..at + flat.len(), deep.concat());
+        let error = error(&file);
+        assert!(error.contains("deep data not supported"), "{error}");
     }
 
     #[test]
