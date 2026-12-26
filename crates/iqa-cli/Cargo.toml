@@ -2,7 +2,7 @@
 name = "iqa-cli"
 version.workspace = true
 edition = "2024"
-rust-version = "1.85"
+rust-version.workspace = true
 description = "Command-line front-end to the iqa crate: compute image-quality metrics between two images and emit them as JSON."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/visualcommons/iqa-rs"
