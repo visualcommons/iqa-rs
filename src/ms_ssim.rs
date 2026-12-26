@@ -20,13 +20,23 @@
 //!
 //! # Scale count
 //!
-//! The canonical metric uses five scales, which needs the coarsest scale to
-//! still be at least 11x11 and therefore an image of at least 176x176. To stay
-//! well-defined for ordinary images, this implementation uses *up to* five
-//! scales, stopping before any scale would fall below the window, and
-//! renormalizes the weights of the scales it does use so they sum to one (a
-//! one-scale evaluation is then exactly [`ssim`]). At 176x176 and larger all
-//! five scales run, matching the reference.
+//! The canonical metric uses five scales, and the authors' `msssim.m` accepts
+//! only images whose smaller side is at least `11 * 2^4 = 176` pixels. At
+//! 176x176 and larger this implementation runs the same five scales with the
+//! weights exactly as published (they sum to 1.0001, and the reference does not
+//! rescale them), matching the reference.
+//!
+//! The reference has no score for smaller images. To stay well-defined for
+//! them, this implementation applies the same rule to fewer scales: `n` scales
+//! need a smaller side of at least `11 * 2^(n-1)` pixels. Only then are the
+//! weights of the scales in use renormalized to sum to one, so a one-scale
+//! evaluation is exactly [`ssim`].
+//!
+//! # Odd sizes
+//!
+//! Downsampling rounds an odd size up: the trailing row or column is averaged
+//! with its own mirror image, as in the reference. A 1080-pixel side therefore
+//! shrinks to 540, 270, 135, and 68.
 //!
 //! [`ssim`]: crate::ssim
 
@@ -224,7 +234,12 @@ fn msssim_of_signal(
 }
 
 /// Number of pyramid scales to use for a `width`×`height` signal: up to
-/// [`MAX_SCALES`], stopping before any scale would fall below the window.
+/// [`MAX_SCALES`], as long as the smaller side divided by `2^(scales - 1)` is at
+/// least the window.
+///
+/// This is the reference's own size check, so it divides rounding down although
+/// [`downsample`] rounds up: a 175-pixel side would still be 11 pixels at the
+/// fifth scale, but the reference refuses to score it.
 fn num_scales(mut width: u32, mut height: u32) -> usize {
     let mut scales = 1;
     while scales < MAX_SCALES {
@@ -239,28 +254,37 @@ fn num_scales(mut width: u32, mut height: u32) -> usize {
     scales
 }
 
-/// The first `scales` of [`WEIGHTS`], renormalized to sum to one.
+/// The weights for a pyramid of `scales` scales.
+///
+/// All five are returned as published, although they sum to 1.0001, because the
+/// reference uses them unscaled. Fewer are renormalized to sum to one.
 fn scale_weights(scales: usize) -> Vec<f64> {
     let used = &WEIGHTS[..scales];
+    if scales == MAX_SCALES {
+        return used.to_vec();
+    }
     let sum: f64 = used.iter().sum();
     used.iter().map(|w| w / sum).collect()
 }
 
 /// Low-pass-and-decimate one signal by a factor of two: each output sample is
-/// the average of a 2x2 block of inputs. Odd trailing rows/columns are dropped,
-/// matching the reference's `width >>= 1` decimation.
+/// the average of a 2x2 block of inputs. Odd sizes round up, and the block that
+/// overhangs the edge repeats the last row or column, matching the reference's
+/// `imfilter(..., ones(2)/4, 'symmetric', 'same')` followed by `1:2:end`.
 fn downsample(src: &[f64], width: u32, height: u32) -> (Vec<f64>, u32, u32) {
-    let (nw, nh) = (width / 2, height / 2);
+    let (nw, nh) = (width.div_ceil(2), height.div_ceil(2));
     let stride = width as usize;
+    let (last_x, last_y) = (stride - 1, height as usize - 1);
     let out_stride = nw as usize;
     let mut out = vec![0.0; out_stride * nh as usize];
     for j in 0..nh as usize {
         for i in 0..nw as usize {
             let (x0, y0) = (2 * i, 2 * j);
+            let (x1, y1) = ((x0 + 1).min(last_x), (y0 + 1).min(last_y));
             let sum = src[y0 * stride + x0]
-                + src[y0 * stride + x0 + 1]
-                + src[(y0 + 1) * stride + x0]
-                + src[(y0 + 1) * stride + x0 + 1];
+                + src[y0 * stride + x1]
+                + src[y1 * stride + x0]
+                + src[y1 * stride + x1];
             out[j * out_stride + i] = sum / 4.0;
         }
     }
@@ -291,6 +315,41 @@ mod tests {
         assert_eq!(num_scales(175, 175), 4);
         assert_eq!(num_scales(176, 176), 5);
         assert_eq!(num_scales(11, 11), 1);
+        // The smaller side decides, whichever axis it is.
+        assert_eq!(num_scales(175, 400), 4);
+        assert_eq!(num_scales(400, 175), 4);
+    }
+
+    #[test]
+    fn only_a_shortened_pyramid_renormalizes_its_weights() {
+        assert_eq!(scale_weights(MAX_SCALES), WEIGHTS);
+        for scales in 1..MAX_SCALES {
+            let weights = scale_weights(scales);
+            assert_eq!(weights.len(), scales);
+            let sum: f64 = weights.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-12, "{scales} scales sum to {sum}");
+        }
+    }
+
+    #[test]
+    fn downsample_averages_even_blocks() {
+        let src = [
+            1.0, 3.0, 10.0, 20.0, //
+            5.0, 7.0, 30.0, 40.0,
+        ];
+        assert_eq!(downsample(&src, 4, 2), (vec![4.0, 25.0], 2, 1));
+    }
+
+    #[test]
+    fn downsample_rounds_odd_sizes_up_and_mirrors_the_edge() {
+        let src = [
+            1.0, 3.0, 10.0, //
+            5.0, 7.0, 20.0, //
+            2.0, 6.0, 50.0,
+        ];
+        // The right column averages x = 2 with itself, the bottom row y = 2
+        // with itself, and the corner is the source corner alone.
+        assert_eq!(downsample(&src, 3, 3), (vec![4.0, 15.0, 4.0, 50.0], 2, 2));
     }
 
     #[test]

@@ -47,6 +47,9 @@ CASES = [
     ("gradient_hi", "gradient_ref.pgm", "gradient_hi.pgm"),
     ("solid_dist", "solid_ref.pgm", "solid_dist.pgm"),
     ("texture_dist", "texture_ref.pgm", "texture_dist.pgm"),
+    ("odd_square", "odd_square_ref.pgm", "odd_square_dist.pgm"),
+    ("odd_rect", "odd_rect_ref.pgm", "odd_rect_dist.pgm"),
+    ("odd_deep", "odd_deep_ref.pgm", "odd_deep_dist.pgm"),
 ]
 
 
@@ -101,10 +104,13 @@ def scale_means(a, b, win, c1, c2):
 
 
 def downsample(img):
-    """Average each aligned 2x2 block, dropping any odd trailing row/column."""
+    """Average each aligned 2x2 block, rounding odd sizes up.
+
+    An odd trailing row/column is averaged with its own mirror image, as
+    msssim.m's `imfilter(..., 'symmetric', 'same')` and `1:2:end` do.
+    """
     h, w = img.shape
-    h2, w2 = (h // 2) * 2, (w // 2) * 2
-    img = img[:h2, :w2]
+    img = np.pad(img, ((0, h % 2), (0, w % 2)), mode="symmetric")
     return (
         img[0::2, 0::2] + img[1::2, 0::2] + img[0::2, 1::2] + img[1::2, 1::2]
     ) / 4.0

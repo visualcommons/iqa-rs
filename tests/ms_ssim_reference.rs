@@ -29,13 +29,23 @@ use iqa::{MsssimOptions, SsimMode, msssim};
 const FIXTURE_DIR: &str = "tests/fixtures/ms_ssim";
 
 /// `(case, reference.pgm, distorted.pgm)`, kept in lockstep with the generator.
-/// All fixtures are 192x192 — the smallest size at which all five MS-SSIM scales
-/// run (the coarsest is 11x11), so the goldens exercise the full pyramid.
+///
+/// Every fixture is at least 176 pixels on each side, the smallest size the
+/// reference scores, so the goldens exercise all five scales. The 192x192 cases
+/// halve evenly at every scale; the `odd_*` cases do not:
+///
+/// - `odd_square`: 177, 89, 45, 23, 12: odd on both axes at the finest scales.
+/// - `odd_rect`: 183x191, with a different width and height.
+/// - `odd_deep`: 216x184, even until 27 and 23, so only the coarsest halving
+///   rounds, as it does for a 1080-pixel side at 135.
 const CASES: &[(&str, &str, &str)] = &[
     ("gradient_lo", "gradient_ref.pgm", "gradient_lo.pgm"),
     ("gradient_hi", "gradient_ref.pgm", "gradient_hi.pgm"),
     ("solid_dist", "solid_ref.pgm", "solid_dist.pgm"),
     ("texture_dist", "texture_ref.pgm", "texture_dist.pgm"),
+    ("odd_square", "odd_square_ref.pgm", "odd_square_dist.pgm"),
+    ("odd_rect", "odd_rect_ref.pgm", "odd_rect_dist.pgm"),
+    ("odd_deep", "odd_deep_ref.pgm", "odd_deep_dist.pgm"),
 ];
 
 /// Five-scale MS-SSIM from the reference `msssim.m`, via
@@ -45,7 +55,15 @@ const GOLDENS: &[(&str, f64)] = &[
     ("gradient_hi", 0.859923),
     ("solid_dist", 0.981648),
     ("texture_dist", 0.992655),
+    ("odd_square", 0.974334),
+    ("odd_rect", 0.974302),
+    ("odd_deep", 0.974145),
 ];
+
+/// One unit in the last digit the generators print. Rounding alone accounts for
+/// half of it. Dropping an odd trailing row or normalizing the five weights
+/// moves a score by more than this.
+const TOLERANCE: f64 = 1e-6;
 
 #[test]
 fn matches_reference_msssim() {
@@ -64,16 +82,11 @@ fn matches_reference_msssim() {
         .unwrap_or_else(|e| panic!("{label}: msssim errored: {e}"));
         let golden = golden(label);
 
-        // 1% relative + a small absolute floor, matching the butteraugli
-        // cross-check: enough slack for cross-target float divergence, far
-        // tighter than the tens-of-percent a real algorithm bug would cause.
-        // (On the generating host our output matches the reference exactly.)
-        let tol = 1e-3 + 0.01 * golden;
         let delta = (ours - golden).abs();
         eprintln!("{label}: ours={ours:.6} reference={golden:.6} (Δ={delta:.6})");
         assert!(
-            delta <= tol,
-            "{label}: ours={ours:.6} reference={golden:.6} (|Δ|={delta:.6} > tol={tol:.6})",
+            delta <= TOLERANCE,
+            "{label}: ours={ours:.9} reference={golden:.6} (|Δ|={delta:.9} > {TOLERANCE})",
         );
     }
 }
@@ -114,12 +127,15 @@ fn golden(label: &str) -> f64 {
 
 /// The complete set of committed fixture images, by filename. Both the Rust test
 /// and the reference generator consume these exact files, so they are the single
-/// source of truth. All are 192x192 8-bit grayscale; distortions reuse the
-/// deterministic `Fixture::distort` from `tests/common`.
+/// source of truth. All are 8-bit grayscale; distortions reuse the deterministic
+/// `Fixture::distort` from `tests/common`.
 fn fixtures() -> Vec<(&'static str, Image<Gray8>)> {
     let gradient = Gray8::base(192, 192);
     let solid = Gray8::solid(192, 192, 128.0);
     let texture = gray8(192, 192, texture_sample);
+    let odd_square = gray8(177, 177, texture_sample);
+    let odd_rect = gray8(183, 191, texture_sample);
+    let odd_deep = gray8(216, 184, texture_sample);
     vec![
         ("gradient_ref.pgm", Gray8::base(192, 192)),
         ("gradient_lo.pgm", Gray8::distort(&gradient, 10.0)),
@@ -128,6 +144,12 @@ fn fixtures() -> Vec<(&'static str, Image<Gray8>)> {
         ("solid_dist.pgm", Gray8::distort(&solid, 5.0)),
         ("texture_ref.pgm", gray8(192, 192, texture_sample)),
         ("texture_dist.pgm", Gray8::distort(&texture, 20.0)),
+        ("odd_square_dist.pgm", Gray8::distort(&odd_square, 40.0)),
+        ("odd_square_ref.pgm", odd_square),
+        ("odd_rect_dist.pgm", Gray8::distort(&odd_rect, 40.0)),
+        ("odd_rect_ref.pgm", odd_rect),
+        ("odd_deep_dist.pgm", Gray8::distort(&odd_deep, 40.0)),
+        ("odd_deep_ref.pgm", odd_deep),
     ]
 }
 

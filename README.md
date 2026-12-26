@@ -170,9 +170,11 @@ rebuilds those reference values from source.
 
 MS-SSIM is cross-validated the same way: `tests/ms_ssim_reference.rs` pins
 `iqa::msssim` against Wang, Simoncelli & Bovik's original `msssim.m` run on the
-same grayscale fixtures (`scripts/gen-msssim-goldens.sh`, via Octave) — matching
-exactly — with an independent NumPy reimplementation (`gen-msssim-goldens.py`) as
-a no-Octave cross-check.
+same grayscale fixtures (`scripts/gen-msssim-goldens.sh`, via Octave), including
+sizes that do not halve evenly — matching to the script's printed precision —
+with an independent NumPy reimplementation (`gen-msssim-goldens.py`) as a
+no-Octave cross-check. The reference does not score images with a side below 176
+pixels; for those, `iqa::msssim` uses fewer scales.
 
 IW-SSIM is cross-validated the same way: `tests/iw_ssim_reference.rs` pins
 `iqa::iwssim` against Wang & Li's original `iwssim.m` (atop Simoncelli's

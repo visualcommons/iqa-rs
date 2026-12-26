@@ -56,6 +56,9 @@ cases = {
   'gradient_hi',  'gradient_ref.pgm', 'gradient_hi.pgm';
   'solid_dist',   'solid_ref.pgm',    'solid_dist.pgm';
   'texture_dist', 'texture_ref.pgm',  'texture_dist.pgm';
+  'odd_square',   'odd_square_ref.pgm', 'odd_square_dist.pgm';
+  'odd_rect',     'odd_rect_ref.pgm',   'odd_rect_dist.pgm';
+  'odd_deep',     'odd_deep_ref.pgm',   'odd_deep_dist.pgm';
 };
 printf('// Wang msssim.m MS-SSIM, via scripts/gen-msssim-goldens.sh.\n');
 printf('const GOLDENS: &[(&str, f64)] = &[\n');
