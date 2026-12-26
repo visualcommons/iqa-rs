@@ -83,6 +83,9 @@ const TOLERANCE: f64 = 0.01;
 
 #[test]
 fn matches_cloudinary_ssimulacra2() {
+    // Scores every case before failing, so one run shows the whole spread of a
+    // platform that is out of tolerance.
+    let mut misses = Vec::new();
     for &(label, ref_ppm, dist_ppm) in CASES {
         let ours = score(ref_ppm, dist_ppm)
             .unwrap_or_else(|e| panic!("{label}: ssimulacra2 errored: {e}"));
@@ -91,11 +94,14 @@ fn matches_cloudinary_ssimulacra2() {
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
         eprintln!("{label}: ours={ours:.9} cloudinary={golden:.6} (Δ={delta:.2e})");
-        assert!(
-            delta <= TOLERANCE,
-            "{label}: ours={ours:.9} cloudinary={golden:.8} (|Δ|={delta:.2e} > {TOLERANCE:e})",
-        );
+        if delta > TOLERANCE || delta.is_nan() {
+            misses.push(label);
+        }
     }
+    assert!(
+        misses.is_empty(),
+        "more than {TOLERANCE:e} from the reference: {misses:?}",
+    );
 }
 
 /// Scores a committed fixture pair at the bit depth it was stored in.

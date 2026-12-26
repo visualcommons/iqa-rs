@@ -75,6 +75,9 @@ const TOLERANCE: f64 = 5e-5;
 
 #[test]
 fn matches_libjxl_butteraugli_main() {
+    // Scores every case before failing, so one run shows the whole spread of a
+    // platform that is out of tolerance.
+    let mut misses = Vec::new();
     for &(label, ref_ppm, dist_ppm) in CASES {
         let ours = score(ref_ppm, dist_ppm)
             .unwrap_or_else(|e| panic!("{label}: butteraugli errored: {e}"));
@@ -83,11 +86,14 @@ fn matches_libjxl_butteraugli_main() {
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
         eprintln!("{label}: ours={ours:.9} libjxl-3-norm={golden:.6} (Δ={delta:.2e})");
-        assert!(
-            delta <= TOLERANCE,
-            "{label}: ours={ours:.9} libjxl-3-norm={golden:.8} (|Δ|={delta:.2e} > {TOLERANCE:e})",
-        );
+        if delta > TOLERANCE || delta.is_nan() {
+            misses.push(label);
+        }
     }
+    assert!(
+        misses.is_empty(),
+        "more than {TOLERANCE:e} from the reference: {misses:?}",
+    );
 }
 
 /// Scores a committed fixture pair at the bit depth it was stored in.
