@@ -4,13 +4,17 @@ use std::collections::HashSet;
 use std::io::Cursor;
 
 use anyhow::{Context, Result, bail};
+use exr::block::chunk::{CompressedBlock, CompressedScanLineBlock, CompressedTileBlock};
 use exr::block::{self, UncompressedBlock};
+use exr::compression::Compression;
 use exr::math::Vec2;
+use exr::meta::BlockDescription;
 use exr::meta::attribute::{ChannelList, Chromaticities, SampleType};
+use exr::meta::header::Header;
 use exr::prelude::f16;
 use iqa::{Channels, ColorSpace, Primaries, TransferFunction};
 
-use super::{Decoded, FullScale, Samples, buffer};
+use super::{Decoded, FullScale, Samples, buffer, check_memory};
 use crate::icc::nearest_primaries;
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
@@ -36,6 +40,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
     let count = channels.count();
     let len = window.size.width().checked_mul(window.size.height());
     let mut samples = buffer::<f32>(len.and_then(|len| len.checked_mul(count)))?;
+    let limit = block_limit(header)?;
+
     let data = header.own_attributes.layer_position;
     let left = i64::from(data.x()) - i64::from(window.position.x());
     let top = i64::from(data.y()) - i64::from(window.position.y());
@@ -45,7 +51,14 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
     let chunks = reader.filter_chunks(false, |_, _, block| wanted(block.layer, block.level))?;
     let (mut seen, mut pixels) = (HashSet::new(), 0);
     for chunk in chunks {
-        let block = UncompressedBlock::decompress_chunk(chunk?, &meta, false)?;
+        let chunk = chunk?;
+        if matches!(
+            header.compression,
+            Compression::DWAA(_) | Compression::DWAB(_)
+        ) {
+            check_dwa(header, &chunk.compressed_block, limit)?;
+        }
+        let block = UncompressedBlock::decompress_chunk(chunk, &meta, false)?;
         let index = block.index;
         if !wanted(index.layer, index.level) || !seen.insert(index.pixel_position) {
             bail!("the offset table of the EXR file is damaged");
@@ -106,6 +119,57 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
     })
 }
 
+/// How many bytes one block takes at most, with room for what the decoder adds.
+///
+/// It aborts where the memory for a block is not available, so this is an error then. Only
+/// the header bounds a block, and the data window may be larger than the display window.
+fn block_limit(header: &Header) -> Result<usize> {
+    let size = header.layer_size;
+    let block = match header.blocks {
+        BlockDescription::Tiles(tiles) => tiles.tile_size,
+        BlockDescription::ScanLines => {
+            Vec2(size.width(), header.compression.scan_lines_per_block())
+        }
+    };
+    // DWAA and DWAB store whole squares of 8x8 samples, with up to two bytes for each byte.
+    let side = |block: usize, all: usize| block.min(all).checked_add(8);
+    let bytes = side(block.width(), size.width())
+        .zip(side(block.height(), size.height()))
+        .and_then(|(width, height)| width.checked_mul(height))
+        .and_then(|area| area.checked_mul(header.channels.bytes_per_pixel))
+        .and_then(|bytes| bytes.checked_mul(2));
+    check_memory::<u8>(bytes)
+}
+
+/// Refuses a DWAA or DWAB block that claims to hold more than `limit`. The decoder takes
+/// memory for what the block claims before it reads the content, and aborts if there is none.
+fn check_dwa(header: &Header, block: &CompressedBlock, limit: usize) -> Result<()> {
+    let (CompressedBlock::ScanLine(CompressedScanLineBlock {
+        compressed_pixels_le: bytes,
+        ..
+    })
+    | CompressedBlock::Tile(CompressedTileBlock {
+        compressed_pixels_le: bytes,
+        ..
+    })) = block
+    else {
+        return Ok(());
+    };
+    // The decoder takes a block of exactly the size of its samples as not compressed.
+    let place = header.get_block_data_indices(block)?;
+    let size = header.get_absolute_block_pixel_coordinates(place)?.size;
+    if bytes.len() == size.area() * header.channels.bytes_per_pixel {
+        return Ok(());
+    }
+    // Any other starts with 11 numbers. These are the sizes and counts of what it unpacks to.
+    let (numbers, _) = bytes.as_chunks::<8>();
+    let claims = [1, 6, 7, 8, 9].map(|i| numbers.get(i).map_or(0, |&n| u64::from_le_bytes(n)));
+    if claims.iter().any(|&claim| claim > limit as u64) {
+        bail!("a block of the EXR file claims to hold more than it can");
+    }
+    Ok(())
+}
+
 /// The channels of the image, and for each channel of the file its place in a pixel, if
 /// it has one.
 fn channels(file: &ChannelList) -> Result<(Channels, Vec<Option<usize>>)> {
@@ -148,14 +212,22 @@ fn channels(file: &ChannelList) -> Result<(Channels, Vec<Option<usize>>)> {
 
 /// EXR files store color multiplied by alpha, and `iqa` takes it without.
 fn divide_by_alpha(samples: &mut [f32], count: usize) -> Result<()> {
+    /// Lossy compression (DWAA and DWAB) leaves about a fifth of this where there was none.
+    const NOISE: f32 = 1e-4;
+
     for pixel in samples.chunks_exact_mut(count) {
         let (alpha, colors) = pixel.split_last_mut().expect("a pixel has channels");
         if *alpha == 0.0 {
-            if colors.iter().any(|&color| color != 0.0) {
+            if !colors.iter().all(|color| color.abs() <= NOISE) {
                 bail!(
                     "the EXR file has pixels that give light although they are fully \
                      transparent, which cannot be expressed as color and alpha"
                 );
+            }
+            // Not where it is zero already: that would use the memory of areas without
+            // samples.
+            if colors.iter().any(|&color| color != 0.0) {
+                colors.fill(0.0);
             }
         } else if *alpha != 1.0 {
             colors.iter_mut().for_each(|color| *color /= *alpha);
@@ -179,7 +251,7 @@ fn color(chromaticities: Option<Chromaticities>) -> Result<ColorSpace> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use exr::image::write::WritableImage;
     use exr::image::{AnyChannel, AnyChannels, Encoding, FlatImage, FlatSamples, Image, Layer};
     use exr::meta::attribute::{ChannelDescription, IntegerBounds};
@@ -223,6 +295,75 @@ mod tests {
 
     fn row(channels: Vec<Channel>) -> Vec<u8> {
         write(&image(channels[0].sample_data.len(), vec![channels]))
+    }
+
+    /// A file without any samples that claims a square of this size.
+    #[cfg(target_os = "linux")]
+    pub fn claiming(side: usize) -> Vec<u8> {
+        let image = image(1, vec![vec![full("Y", &[0.0])]]);
+        let mut file = write(&image);
+        // The windows hold the first and the last coordinate of both axes.
+        let last = (side as i32 - 1).to_le_bytes();
+        let window = [&[0; 8], &last[..], &last].concat();
+        for name in [&b"dataWindow\0box2i\0"[..], b"displayWindow\0box2i\0"] {
+            let at = file.windows(name.len()).position(|w| w == name).unwrap() + name.len() + 4;
+            file[at..at + 16].copy_from_slice(&window);
+        }
+        // One offset for each row, and nothing where they point.
+        let header = file.len() - 8 - 12;
+        file.truncate(header);
+        file.extend((0..side).flat_map(|_| ((header + 8 * side) as u64).to_le_bytes()));
+        file
+    }
+
+    /// The decoder would abort. 2^60 samples are more than a process can address.
+    #[test]
+    fn a_block_that_does_not_fit_in_memory_is_an_error() {
+        let mut image = image(1, vec![vec![full("Y", &[0.0])]]);
+        image.layer_data[0].encoding = Encoding {
+            compression: Compression::Uncompressed,
+            blocks: exr::image::Blocks::Tiles(Vec2(16, 16)),
+            line_order: exr::meta::attribute::LineOrder::Increasing,
+        };
+        let mut file = write(&image);
+        for (name, value) in [
+            (
+                &b"dataWindow\0box2i\0"[..],
+                [0, 0, (1 << 29) - 1, (1 << 29) - 1],
+            ),
+            (b"tiles\0tiledesc\0", [1 << 29, 1 << 29, 0, 0]),
+        ] {
+            let at = file.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+            let length = file[at] as usize;
+            let value = value.map(i32::to_le_bytes);
+            file[at + 4..at + 4 + length].copy_from_slice(&value.as_flattened()[..length]);
+        }
+        let error = error(&file);
+        assert!(error.contains("not enough memory"), "{error}");
+    }
+
+    /// The decoder would abort here too, and take a small block that is not compressed for one
+    /// with these numbers if its size were not looked at.
+    #[test]
+    fn a_dwa_block_that_claims_too_much_is_an_error() {
+        let light: Vec<f32> = (0..64 * 32).map(|i| (i % 64) as f32 / 64.0).collect();
+        let mut image = image(64, vec![vec![half("Y", &light)]]);
+        image.layer_data[0].encoding.compression = Compression::DWAA(None);
+        let file = write(&image);
+        assert!(decode(&file).is_ok());
+        // The only offset is followed by the only block: its row, its length, its numbers.
+        let version = [2, 0, 0, 0, 0, 0, 0, 0];
+        let at = file.windows(8).rposition(|w| w == version).unwrap();
+        for number in [1, 6, 7, 8, 9] {
+            let mut file = file.clone();
+            file[at + 8 * number..][..8].copy_from_slice(&(1_u64 << 56).to_le_bytes());
+            assert!(error(&file).contains("claims to hold more"), "{number}");
+        }
+
+        let light = [f32::from_bits(0x7f7f_7f7f); 64];
+        let mut small = self::image(8, vec![vec![full("Y", &light)]]);
+        small.layer_data[0].encoding.compression = Compression::DWAA(None);
+        assert!(decode(&write(&small)).is_ok());
     }
 
     fn error(file: &[u8]) -> String {
@@ -303,8 +444,10 @@ mod tests {
             decode(&row(vec![full("A", &[alpha]), full("Y", &[light])])).map(|d| d.samples)
         };
         assert_eq!(decoded(0.25, 0.5).unwrap(), Samples::F32(vec![2.0, 0.25]));
-        assert_eq!(decoded(0.0, 0.0).unwrap(), Samples::F32(vec![0.0, 0.0]));
-        for light in [0.5, f32::NAN] {
+        for noise in [0.0, 2e-5, -2e-5] {
+            assert_eq!(decoded(0.0, noise).unwrap(), Samples::F32(vec![0.0, 0.0]));
+        }
+        for light in [0.5, -0.5, 2e-4, f32::NAN] {
             let error = decoded(0.0, light).unwrap_err().to_string();
             assert!(error.contains("fully transparent"), "{error}");
         }

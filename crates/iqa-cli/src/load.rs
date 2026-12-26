@@ -53,10 +53,7 @@ pub enum Samples {
 
 /// What a sample at full scale stands for.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(
-    not(feature = "exr"),
-    allow(dead_code, reason = "only EXR files have open values")
-)]
+#[allow(dead_code, reason = "EXR files have only open values, and others none")]
 pub enum FullScale {
     /// The brightest that a display shows.
     Peak,
@@ -139,15 +136,21 @@ fn not_built(format: &str, feature: &str) -> Result<Decoded> {
 /// it is written to, so a file that ends early costs no more than what it holds.
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pnm", feature = "exr"))]
 fn buffer<T: Clone + Default>(len: Option<usize>) -> Result<Vec<T>> {
-    let len = len.context("the image is too large for this platform")?;
     // `vec!` asks for zeroed memory but aborts where there is none, so this asks first.
+    Ok(vec![T::default(); check_memory::<T>(len)?])
+}
+
+/// Returns `len`, or an error where the memory for that many samples is not available.
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pnm", feature = "exr"))]
+fn check_memory<T>(len: Option<usize>) -> Result<usize> {
+    let len = len.context("the image is too large for this platform")?;
     let mut probe = Vec::<T>::new();
     probe
         .try_reserve_exact(len)
         .with_context(|| format!("not enough memory for {len} samples"))?;
     // Keeps the compiler from leaving out an allocation that nothing uses.
     drop(std::hint::black_box(probe));
-    Ok(vec![T::default(); len])
+    Ok(len)
 }
 
 #[cfg(feature = "png")]
@@ -987,16 +990,28 @@ mod tests {
 
     /// Files of a few bytes that claim 400 MB of samples.
     #[test]
-    #[cfg(all(target_os = "linux", feature = "png", feature = "pnm"))]
+    #[cfg(target_os = "linux")]
     fn a_claimed_size_takes_no_memory() {
-        let mut png = Vec::new();
-        let mut encoder = ::png::Encoder::new(&mut png, 20_000, 20_000);
-        encoder.set_depth(::png::BitDepth::Eight);
-        drop(encoder.write_header().unwrap());
-        // Replaces the chunks after the header with the start of one with samples.
-        png.truncate(33);
-        png.extend(b"\0\x01\0\0IDAT\x78\x01");
-        for file in [&b"P5 20000 20000 255\n\0"[..], &png] {
+        let files: &[Vec<u8>] = &[
+            #[cfg(feature = "pnm")]
+            b"P5 20000 20000 255\n\0".to_vec(),
+            #[cfg(feature = "png")]
+            {
+                let mut png = Vec::new();
+                let mut encoder = ::png::Encoder::new(&mut png, 20_000, 20_000);
+                encoder.set_depth(::png::BitDepth::Eight);
+                drop(encoder.write_header().unwrap());
+                // Replaces the chunks after the header with the start of one with samples.
+                png.truncate(33);
+                png.extend(b"\0\x01\0\0IDAT\x78\x01");
+                png
+            },
+            #[cfg(feature = "tiff")]
+            tiff::tests::claiming(20_000),
+            #[cfg(feature = "exr")]
+            exr::tests::claiming(20_000),
+        ];
+        for file in files {
             // The error is that of the end of the file, and not of missing memory.
             let error = format!("{:#}", decode(file).unwrap_err());
             assert!(!error.contains("memory"), "{error}");
@@ -1015,6 +1030,7 @@ mod tests {
         let error = result.err().unwrap().to_string();
         assert_eq!(error, "the images differ in size: 4x1 and 2x2");
     }
+
     /// Only EXR files leave open what full scale is.
     #[test]
     fn an_open_full_scale_needs_a_luminance_for_butteraugli() {
