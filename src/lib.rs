@@ -65,8 +65,11 @@
 //!   Li 2011), a native Laplacian-pyramid extension of MS-SSIM that pools
 //!   `ssim`'s contrast-structure maps by a Gaussian-Scale-Mixture information
 //!   weight (and so enables `ssim`).
-//! - `psnr-hvs-m` *(default)* — PSNR-HVS-M (Ponomarenko et al. 2007), a native
+//! - `psnr-hvs-m` *(opt-in)* — PSNR-HVS-M (Ponomarenko et al. 2007), a native
 //!   DCT-domain PSNR with a contrast-sensitivity function and contrast masking.
+//!   It is a port of code that may not be used, rewritten, or adapted as the basis
+//!   of a commercial product without its authors' permission, so neither `default`
+//!   nor `full` enables it. See `THIRD-PARTY-NOTICES.md`.
 //! - `ciede2000` *(default)* — CIEDE2000 (ΔE₀₀), a native implementation of the
 //!   CIE's perceptual color difference in CIELAB (D65), mean-pooled.
 //! - `ssimulacra2` *(default)* — SSIMULACRA2, bound via FFI to the vendored

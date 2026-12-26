@@ -10,21 +10,23 @@ format:
 format-check:
     cargo fmt --check
 
+# The recipes below name `psnr-hvs-m` because the default features leave it out.
+
 # Run the linter
 lint:
-    cargo clippy -- -D warnings
+    cargo clippy --features psnr-hvs-m -- -D warnings
 
 # Run the linter and apply fixes
 lint-fix:
-    cargo clippy --fix --allow-dirty --allow-staged
+    cargo clippy --fix --features psnr-hvs-m --allow-dirty --allow-staged
 
 # Run the test suite
 test:
-    cargo test
+    cargo test --features psnr-hvs-m
 
 # Generate a code coverage report
 coverage:
-    cargo llvm-cov
+    cargo llvm-cov --features psnr-hvs-m
 
 # Measure compiled size per feature combo and verify the FFI compiles away
 size:

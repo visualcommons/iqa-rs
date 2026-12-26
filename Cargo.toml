@@ -15,6 +15,9 @@ name = "iqa"
 version.workspace = true
 edition = "2024"
 description = "A single, ergonomic API over the patchwork of visual quality assessment metrics in the Rust ecosystem."
+# Does not cover third-party code. That includes the opt-in `psnr-hvs-m` feature,
+# whose license restricts commercial use. Tools that read only this field cannot
+# tell, so the README and THIRD-PARTY-NOTICES.md have to say it.
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/visualcommons/iqa-rs"
 keywords = ["iqa", "image-quality", "ssim", "psnr", "metrics"]
@@ -52,15 +55,18 @@ exclude = [
 ]
 
 [features]
-# All metrics are enabled by default for convenience. Depend on iqa with
-# `default-features = false` and opt into exactly the metrics you need to keep
-# the build pure-Rust (see the README).
+# Every metric under a permissive license is enabled by default for convenience.
+# Depend on iqa with `default-features = false` and opt into exactly the metrics
+# you need to keep the build pure-Rust (see the README).
 default = ["full", "vendored-lcms2"]
-full = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "ssimulacra2", "butteraugli"]
+full = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "ssimulacra2", "butteraugli"]
 psnr = []
 ssim = []
 # PSNR-HVS-M (Ponomarenko et al. 2007): DCT-domain PSNR with a contrast-
 # sensitivity function and between-coefficient contrast masking. Pure Rust.
+# Not in `default` or `full`: it is a port of code that may not be the basis of a
+# commercial product without its authors' permission (see THIRD-PARTY-NOTICES.md).
+# No other feature may enable it.
 psnr-hvs-m = []
 # CIEDE2000 (Sharma et al. 2005): mean perceptual color difference (ΔE₀₀) over
 # sRGB→CIELAB (D65). Pure Rust.
@@ -110,11 +116,11 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [[example]]
 name = "compare"
-required-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "ssimulacra2", "butteraugli"]
+required-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "ssimulacra2", "butteraugli"]
 
 [package.metadata.docs.rs]
-# Document every metric (including the C++ ones) on docs.rs, matching the default
-# build. `all-features` would select the system lcms2; name the metric set
+# Document every metric (including the C++ ones and the opt-in `psnr-hvs-m`) on
+# docs.rs. `all-features` would select the system lcms2; name the metric set
 # explicitly and pin the vendored backend so docs.rs needs no system library (the
 # vendored C++ ships in the published crate).
 features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "ssimulacra2", "butteraugli", "vendored-lcms2"]

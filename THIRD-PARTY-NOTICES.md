@@ -1,7 +1,9 @@
 # Third-Party Notices
 
 The `iqa` crate itself is licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT` and
-`LICENSE-APACHE`).
+`LICENSE-APACHE`), with one exception: the `psnr-hvs-m` feature, which is off by default,
+is a port of code that may not be the basis of a commercial product without its authors'
+permission. See [PSNR-HVS-M](#psnr-hvs-m-psnrhvsmm) below.
 
 When built with the `ssimulacra2` and/or `butteraugli` features (both on by default), `iqa`
 compiles and statically links vendored native C/C++ libraries. The published crate therefore
@@ -13,8 +15,8 @@ materials — have them in one place.
 The full, verbatim license text of each component ships alongside its sources under
 `third_party/<component>/` (paths given per entry). Pure-Rust metrics (`psnr`, `ssim`,
 `dssim`, `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`) link none of this native code.
-`iw-ssim` does contain Rust code ported from matlabPyrTools, whose notice and full license
-text are in the last entry below.
+`iw-ssim` does contain Rust code ported from matlabPyrTools, and `psnr-hvs-m` code ported
+from `psnrhvsm.m`; the full notices of both are in the last two entries below.
 
 > Note: the lcms2 submodule also contains GPL-3.0 plugins and IJG-licensed utilities, but
 > these are excluded from the published package (`Cargo.toml` `exclude`) and are never
@@ -125,4 +127,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## PSNR-HVS-M (psnrhvsm.m)
+
+`src/psnr_hvs_m.rs` (the `psnr-hvs-m` feature, **off by default**) is a Rust port of
+`psnrhvsm.m` and contains its two coefficient tables, as does the development script
+`scripts/gen-psnrhvs-goldens.py`. `psnrhvsm.m` itself is not bundled.
+
+**Its license is not permissive.** It allows educational and research use, and requires the
+authors' permission before the code is used, rewritten, or adapted as the basis of a
+commercial product. Builds without the feature contain none of this code. The published
+source package does contain both files.
+
+- Upstream: <https://www.ponomarenko.info/psnrhvsm.htm>
+- License: custom, reproduced here in full
+
+```
+Copyright(c) 2006 Nikolay Ponomarenko
+All Rights Reserved
+
+Homepage: http://ponomarenko.info, E-mail: nikolay{}ponomarenko.info
+
+Permission to use, copy, or modify this software and its documentation
+for educational and research purposes only and without fee is hereby
+granted, provided that this copyright notice and the original authors'
+names appear on all copies and supporting documentation. This program
+shall not be used, rewritten, or adapted as the basis of a commercial
+software or hardware product without first obtaining permission of the
+authors. The authors make no representations about the suitability of
+this software for any purpose. It is provided "as is" without express
+or implied warranty.
 ```

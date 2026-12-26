@@ -1,10 +1,13 @@
-//! Compares two images with every metric `iqa` provides.
+//! Compares two images with every metric `iqa` enables by default.
 //!
 //! Run it with two image files — PNG or JPEG, any size, color or grayscale:
 //!
 //! ```text
 //! cargo run --release --example compare -- reference.png distorted.jpg
 //! ```
+//!
+//! Add `--features psnr-hvs-m` to include PSNR-HVS-M. It is not on by default because
+//! its license restricts commercial use.
 //!
 //! `iqa` deliberately does not decode image formats; that one job is left
 //! to the caller. This example shows the whole pipeline: the `image` crate
@@ -92,6 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         iqa::iwssim(&reference, &distorted, iqa::IwssimOptions::default()),
         "    (1.0 = identical)",
     );
+    #[cfg(feature = "psnr-hvs-m")]
     report(
         "PSNR-HVS-M (RGB-averaged)",
         iqa::psnr_hvs_m(&reference, &distorted, iqa::PsnrHvsOptions::default()),
