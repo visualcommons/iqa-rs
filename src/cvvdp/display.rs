@@ -682,3 +682,16 @@ fn hlg_gamma(peak: f64, ambient_light: f64) -> f64 {
         1.2
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambient_light_changes_the_gamma_of_hlg_only_above_1000_nits() {
+        assert_eq!(hlg_gamma(1000.0, 100.0), 1.2);
+        // The room of the reference environment, 5 lux, adds nothing.
+        assert!((hlg_gamma(10_000.0, 5.0) - 1.62).abs() < 1e-12);
+        assert!(hlg_gamma(1001.0, 100.0) < 1.15);
+    }
+}

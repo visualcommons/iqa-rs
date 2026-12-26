@@ -18,7 +18,9 @@ impl Sensitivity {
     /// Outside the table, the nearest two columns are extended in a straight line, as the
     /// original does.
     pub(super) fn at(frequency: f64) -> Self {
-        let above = FREQUENCY.partition_point(|&f| f < frequency);
+        let above = FREQUENCY
+            .binary_search_by(|f| f.total_cmp(&frequency))
+            .unwrap_or_else(|above| above);
         let left = above.clamp(1, FREQUENCY.len() - 1) - 1;
         let [from, to] = [FREQUENCY[left], FREQUENCY[left + 1]].map(f64::log10);
         let share = (frequency.log10() - from) / (to - from);
@@ -42,5 +44,19 @@ impl Sensitivity {
             let value = log[below] * (1.0 - share) + log[(below + 1).min(last)] * share;
             10_f64.powf(value + CORRECTION / 20.0)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every value of the table counts, by its place. The sum is that of the values in
+    /// `csf_lut_weber_fixed_size.json`, computed in Python.
+    #[test]
+    fn the_table_is_that_of_the_original() {
+        let values = LOG_SENSITIVITY.iter().flatten().flatten();
+        let sum: f64 = (1..).zip(values).map(|(i, v)| f64::from(i) * v).sum();
+        assert!((sum - 6151648.409964282).abs() < 1e-6, "{sum}");
     }
 }

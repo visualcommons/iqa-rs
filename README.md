@@ -614,6 +614,17 @@ matrices, no epsilon in powers, contrast in the darkest areas, and black added t
 light. With these changed to match, it agrees with `iqa` to 0.00001. `iqa` follows the
 original.
 
+It has not been optimized. This is the median time for a pair of 8-bit images on a Ryzen 7
+7800X3D, limited to 4 cores and with other programs running, so take it as a rough guide:
+
+| Program       | Threads | 512x512 | 1920x1080 |
+| ------------- | ------- | ------- | --------- |
+| `iqa`         | 1       | 0.12 s  | 0.99 s    |
+| fcvvdp, AVX2  | 1       | 0.08 s  | 0.59 s    |
+| fcvvdp, AVX2  | 4       | 0.07 s  | 0.38 s    |
+| ColorVideoVDP | 1       | 0.33 s  | 3.59 s    |
+| ColorVideoVDP | 4       | 0.21 s  | 1.57 s    |
+
 DSSIM is `(1 - SSIM) / 2` and nothing else, so its reference is SSIM's:
 `tests/dssim.rs` checks bit for bit that `iqa::dssim` is that transform of
 `iqa::ssim`, at both bit depths.

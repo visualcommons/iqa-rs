@@ -106,15 +106,10 @@ impl Plane {
         let sum: f64 = kernel.iter().sum();
         kernel.iter_mut().for_each(|weight| *weight /= sum);
 
-        let mirror = |i: usize, tap: usize, len: usize| {
-            let at = i + tap;
-            if at < BLUR_REACH {
-                BLUR_REACH - at
-            } else if at - BLUR_REACH >= len {
-                2 * (len - 1) - (at - BLUR_REACH)
-            } else {
-                at - BLUR_REACH
-            }
+        let mirror = |i: usize, tap: usize, len: usize| match (i + tap).checked_sub(BLUR_REACH) {
+            None => BLUR_REACH - (i + tap),
+            Some(at) if at >= len => 2 * (len - 1) - at,
+            Some(at) => at,
         };
         let mut out = Self::new(self.width, self.height);
         for (y, out) in out.rows_mut().enumerate() {

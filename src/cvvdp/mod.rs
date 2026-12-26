@@ -281,17 +281,15 @@ fn band_frequencies(side: u32, pixels_per_degree: f64) -> Vec<f64> {
 fn split(image: &mut Opponent, gain: f64) -> (Opponent, Plane) {
     let next = image.each_ref().map(Plane::reduce);
     let (width, height) = (image[0].width, image[0].height);
-    let mut background = next[0].expand(width, height);
-    for (channel, (plane, next)) in image.iter_mut().zip(&next).enumerate() {
-        // That of the first channel is the background.
-        let expanded = match channel {
-            0 => None,
-            _ => Some(next.expand(width, height)),
-        };
-        let low = expanded.as_ref().unwrap_or(&background);
-        for (value, &low) in plane.data.iter_mut().zip(&low.data) {
+    let subtract = |plane: &mut Plane, low: &Plane| {
+        for (value, low) in plane.data.iter_mut().zip(&low.data) {
             *value -= low;
         }
+    };
+    let mut background = next[0].expand(width, height);
+    subtract(&mut image[0], &background);
+    for channel in [1, 2] {
+        subtract(&mut image[channel], &next[channel].expand(width, height));
     }
     for value in &mut background.data {
         *value = value.max(MIN_BACKGROUND);
