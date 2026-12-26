@@ -246,17 +246,24 @@ pairs of depths are compared in floating point.
   scored, and a note says so.
 - TIFF files with floating-point samples, CMYK, or JPEG compression are refused, and so
   are EXR files with deep data, subsampled channels, or HTJ2K compression.
-- Animated AVIF and JPEG XL files are refused. So are AVIF files that use a part of AV1 or
-  HEIF that the decoder lacks, such as film grain, YCgCo color, or overlays, and JPEG XL
-  files with floating-point samples, more than 16 bits, CMYK, or color multiplied by alpha.
+- Animated AVIF and JPEG XL files are refused, and so are still JPEG XL files that consist of
+  several frames, such as layers. If a frame precedes the image and the color profile takes
+  more than about 2 kB, `iqa-cli` cannot tell what the frame is for, and refuses the file.
+- AVIF files that use a part of AV1 or HEIF that the decoder lacks, such as film grain, YCgCo
+  color, or overlays, are refused, and so are JPEG XL files with floating-point samples, more
+  than 16 bits, CMYK, or color multiplied by alpha.
 - A lossy JPEG XL file whose color is an ICC profile that has no JPEG XL encoding is refused,
   as the decoder would convert it to sRGB.
 - AVIF color that is marked as multiplied by alpha is divided by it. Color greater than
   alpha, which lossy compression causes, is clipped, and a note says so.
 - AVIF and JPEG XL images are turned, mirrored, and cropped as the file says.
 - Lossy AVIF and JPEG XL files decode to samples that can differ slightly from those of
-  libavif and libjxl: mostly by 1, and in 8-bit AVIF files with subsampled color by up to 3,
-  or by about 10 in the last column if the width is odd.
+  libavif and libjxl: mostly by 1, and in 8-bit AVIF files with subsampled color by up to 3.
+  If the width of such an AVIF image is odd, its last column can differ far more, by 65 of 255
+  in noise. AVIF does not say how to enlarge the color: libavif repeats the last sample there
+  if it uses libyuv, and `iqa-cli` interpolates as elsewhere. Lossy JPEG XL files with PQ
+  differ the most in the darkest channel of a saturated color, by 259 of 65,535 in
+  one test file.
 - JPEG decoders may round samples and smooth subsampled color differently. Scores of
   JPEG files can therefore differ from those of tools that use another decoder. Decode
   to PNG first where that matters.
