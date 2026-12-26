@@ -77,12 +77,20 @@
 //!   a C++ toolchain; see the project README.
 //! - `butteraugli` *(default)* — Butteraugli, bound via FFI to libjxl's
 //!   vendored C++. Shares the same native build as `ssimulacra2`.
+//!
+//! One more feature is not a metric:
+//!
+//! - `gamut-core-4` *(opt-in)* — conversions from the types of `gamut-core` 4.x,
+//!   which the decoders of the `gamut` crates return:
+//!   `ImageView::from_gamut_core_4`, and `TryFrom<Cicp>` for [`ColorSpace`].
 
 #![deny(missing_docs)]
 
 mod color;
 mod error;
 mod format;
+#[cfg(feature = "gamut-core-4")]
+mod gamut;
 mod image;
 
 pub use color::{ColorSpace, Primaries, SignalRange, TransferFunction};
@@ -91,6 +99,8 @@ pub use format::{
     Gray8, Gray16, GrayAlpha8, GrayAlpha16, GrayAlphaF32, GrayF32, PixelFormat, Rgb8, Rgb16,
     RgbF32, Rgba8, Rgba16, RgbaF32, Sample,
 };
+#[cfg(feature = "gamut-core-4")]
+pub use gamut::GamutCore4Pixel;
 pub use image::{BitDepth, Channels, Image, ImageView};
 
 #[cfg(feature = "psnr")]

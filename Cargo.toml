@@ -91,6 +91,9 @@ butteraugli = ["dep:cc"]
 # pkg-config instead, and wins when both are enabled.
 vendored-lcms2 = []
 system-lcms2 = ["dep:pkg-config"]
+# Conversions from the types of `gamut-core` 4.x. The major version is in the name
+# because these types are in the public API: a later major gets a feature of its own.
+gamut-core-4 = ["dep:gamut-core-4"]
 
 [workspace.dependencies]
 # Single source of truth for the `iqa` dependency requirement that `iqa-cli`
@@ -102,6 +105,7 @@ iqa = { path = ".", version = "1.2.1" }
 
 [dependencies]
 thiserror = "2.0.18"
+gamut-core-4 = { package = "gamut-core", version = "4.0", optional = true }
 
 [build-dependencies]
 cc = { version = "1", optional = true }
@@ -113,6 +117,8 @@ pkg-config = { version = "0.3", optional = true }
 # files libjxl's `butteraugli_main` scores, so the cross-validation feeds both
 # sides identical pixels).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm"] }
+# The codec whose images tests/gamut.rs converts.
+gamut-tiff = "2.0"
 
 [[example]]
 name = "compare"
@@ -126,10 +132,10 @@ required-features = ["ssim", "ms-ssim", "iw-ssim"]
 
 [package.metadata.docs.rs]
 # Document every metric (including the C++ ones and the opt-in `psnr-hvs-m`) on
-# docs.rs. `all-features` would select the system lcms2; name the metric set
+# docs.rs, and the conversions from `gamut-core`. `all-features` would select the system lcms2; name the metric set
 # explicitly and pin the vendored backend so docs.rs needs no system library (the
 # vendored C++ ships in the published crate).
-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "ssimulacra2", "butteraugli", "vendored-lcms2"]
+features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "ssimulacra2", "butteraugli", "vendored-lcms2", "gamut-core-4"]
 
 # Line tables only for workspace crates and no debug info for Rust dependencies,
 # so Rust debug info does not pile up in `target/` under fast iteration. (The

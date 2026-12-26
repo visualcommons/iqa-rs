@@ -404,6 +404,8 @@ name = "iqa"
 version = "1.2.1"
 dependencies = [
  "cc",
+ "gamut-core",
+ "gamut-tiff",
  "image",
  "pkg-config",
  "thiserror",

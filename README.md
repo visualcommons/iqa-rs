@@ -488,6 +488,7 @@ Each metric is gated behind its own Cargo feature:
 | `butteraugli`    | yes     | Binds vendored libjxl C++; shares the same native build as `ssimulacra2`.                                          |
 | `vendored-lcms2` | yes     | Builds the `lcms2` dependency from vendored source — no system lib needed. Ignored when `system-lcms2` is on.      |
 | `system-lcms2`   | no      | Links a system `lcms2` via `pkg-config` instead. Wins when `vendored-lcms2` is also enabled.                       |
+| `gamut-core-4`   | no      | Converts images and color of `gamut-core` 4.x, see [below](#images-from-gamut-decoders).                           |
 
 **Every metric except `psnr-hvs-m` is enabled by default for convenience** —
 `cargo add iqa` gets you the rest. Some metrics (such as `ssimulacra2`) bind native C/C++
@@ -501,6 +502,30 @@ metrics you need:
 # Pure-Rust subset only — no C/C++ toolchain required.
 iqa = { version = "1.2", default-features = false, features = ["psnr"] }
 ```
+
+### Images from gamut decoders
+
+The decoders of the [`gamut`](https://github.com/visualcommons/gamut) crates return
+images of `gamut-core`. With the `gamut-core-4` feature, `iqa` scores them without
+copying their samples:
+
+```rust
+use gamut_core::{DecodeImage, ImageBuf, Rgb16};
+use iqa::{BitDepth, ColorSpace, ImageView};
+
+let decoded: ImageBuf<Rgb16> = gamut_tiff::TiffDecoder::new().decode_image(&file)?;
+let view = ImageView::from_gamut_core_4(decoded.as_ref(), ColorSpace::SRGB, BitDepth::Sixteen)?;
+```
+
+- Gray and RGB at 8 and 16 bits are accepted, with or without alpha. Bilevel, palette,
+  and CMYK images do not compile.
+- These images carry neither color nor bit depth, so you state both.
+- `ColorSpace::try_from(cicp)` converts the H.273 code points of a `Cicp`. Values that are
+  unspecified, reserved, limited-range, or not RGB are an error. If the decoder converted
+  YCbCr or limited-range samples to full-range RGB, set `matrix_coefficients` to 0 and
+  `full_range` to `true` first.
+- The feature names the major version of `gamut-core`, whose types are in the API. A later
+  major will get a feature of its own.
 
 ### License of PSNR-HVS-M
 
