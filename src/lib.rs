@@ -156,6 +156,11 @@ mod pu21;
 #[cfg(feature = "pu21")]
 pub use pu21::{Pu21PsnrMode, Pu21PsnrOptions, Pu21SsimOptions, pu21_psnr, pu21_ssim};
 
+#[cfg(feature = "cvvdp")]
+mod cvvdp;
+#[cfg(feature = "cvvdp")]
+pub use cvvdp::{CvvdpDisplay, CvvdpOptions, cvvdp};
+
 #[cfg(feature = "ssimulacra2")]
 mod ssimulacra2;
 #[cfg(feature = "ssimulacra2")]

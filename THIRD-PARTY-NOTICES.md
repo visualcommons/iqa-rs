@@ -14,11 +14,11 @@ materials — have them in one place.
 
 The full, verbatim license text of each component ships alongside its sources under
 `third_party/<component>/` (paths given per entry). Pure-Rust metrics (`psnr`, `ssim`,
-`dssim`, `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `delta-e-itp`, `pu21`) link none of
-this native code.
-`iw-ssim` does contain Rust code ported from matlabPyrTools, `pu21` code ported from PU21, and
-`psnr-hvs-m` code ported from `psnrhvsm.m`; their full notices are in the last three entries
-below.
+`dssim`, `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `delta-e-itp`, `pu21`, `cvvdp`) link
+none of this native code.
+`iw-ssim` does contain Rust code ported from matlabPyrTools, `pu21` code ported from PU21,
+`cvvdp` code and data from ColorVideoVDP, and `psnr-hvs-m` code ported from `psnrhvsm.m`;
+their full notices are in the last four entries below.
 
 > Note: the lcms2 submodule also contains GPL-3.0 plugins and IJG-licensed utilities, but
 > these are excluded from the published package (`Cargo.toml` `exclude`) and are never
@@ -171,6 +171,40 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## ColorVideoVDP
+
+`src/cvvdp/` (the `cvvdp` feature, on by default) is a Rust implementation of ColorVideoVDP for
+still images. It follows the authors' Python code, and its calibrated parameters, display
+models, and contrast sensitivity table are theirs. No ColorVideoVDP source file is bundled, so
+the full license text is reproduced here.
+
+- Upstream: <https://github.com/gfxdisp/ColorVideoVDP>
+- License: MIT
+
+```
+MIT License
+
+Copyright (c) 2024 Graphics and Displays group
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ## PSNR-HVS-M (psnrhvsm.m)
