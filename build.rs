@@ -250,6 +250,18 @@ mod native {
             .flag_if_supported("-fno-rtti")
             // libjxl is warning-heavy; it is vendored code, not ours to fix.
             .warnings(false);
+        // Disable Highway's SVE targets, so that aarch64 uses NEON. libjxl v0.8
+        // gives wrong scores or aborts on them: its mirror tables hold four
+        // lanes on SVE whatever the vector length (`convolve-inl.h`), and its
+        // vertical blur steps by `MaxLanes`, not `Lanes` (`gauss_blur.cc`).
+        // `SVE2_128` itself works, but Highway measures the vector length with
+        // the enabled targets only, so alone it would also run on wider vectors.
+        if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+            build.define(
+                "HWY_DISABLED_TARGETS",
+                "(HWY_SVE | HWY_SVE2 | HWY_SVE_256 | HWY_SVE2_128)",
+            );
+        }
         // MSVC runs destructors during unwinding only when asked to.
         if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
             build.flag("/EHsc");
