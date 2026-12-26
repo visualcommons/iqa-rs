@@ -410,12 +410,10 @@ impl<F: PixelFormat> ImageView<'_, F> {
         if self.bit_depth() != BitDepth::Float {
             return Ok(());
         }
-        let channels = F::CHANNELS.count();
+        // Valid alpha is always in range, so it needs no exception.
         for (index, &sample) in self.data.iter().enumerate() {
             let value: f64 = sample.into();
-            if index % channels < self.color_channels()
-                && !(0.0..=MAX_NATIVE_SAMPLE).contains(&value)
-            {
+            if !(0.0..=MAX_NATIVE_SAMPLE).contains(&value) {
                 return Err(Error::SampleOutOfRange {
                     metric,
                     index,
@@ -649,6 +647,9 @@ mod tests {
         ] {
             assert_eq!(depth.max_value(), f64::from(max));
             let img = |value| Image::gray16(2, 1, vec![0, value]).unwrap();
+            let view = img(max);
+            let view = view.view().with_bit_depth(depth).unwrap();
+            assert_eq!(view.bit_depth(), depth);
             assert_eq!(img(max).with_bit_depth(depth).unwrap().bit_depth(), depth);
             if let Some(over) = max.checked_add(1) {
                 assert!(matches!(
