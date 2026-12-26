@@ -16,7 +16,7 @@
 //! precision unless `--decimals` is given.
 //!
 //! The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
-//! `ssimulacra2`, and `butteraugli`, and `psnr-hvs-m` if the feature of that name is
+//! `delta-e-itp`, `ssimulacra2`, and `butteraugli`, and `psnr-hvs-m` if the feature of that name is
 //! enabled. It is not by default, because its license restricts commercial use.
 //!
 //! Files keep their bit depth, alpha, and gray or RGB layout, and are scored in
@@ -45,8 +45,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use bands::Scale;
 use clap::Parser;
 use iqa::{
-    ButteraugliOptions, Ciede2000Options, ColorSpace, DssimOptions, Image, IwssimOptions,
-    MsssimOptions, PixelFormat, PsnrOptions, SsimOptions,
+    ButteraugliOptions, Ciede2000Options, ColorSpace, DeltaEItpOptions, DssimOptions, Image,
+    IwssimOptions, MsssimOptions, PixelFormat, PsnrOptions, SsimOptions,
 };
 use load::{Declared, Decoded, FullScale, Pair};
 use serde_json::{Map, Value, json};
@@ -62,6 +62,7 @@ pub enum Metric {
     #[cfg(feature = "psnr-hvs-m")]
     PsnrHvsM,
     Ciede2000,
+    DeltaEItp,
     Ssimulacra2,
     Butteraugli,
 }
@@ -79,6 +80,7 @@ impl Metric {
             #[cfg(feature = "psnr-hvs-m")]
             Self::PsnrHvsM => iqa::psnr_hvs_m(a, b, iqa::PsnrHvsOptions::default()),
             Self::Ciede2000 => iqa::ciede2000(a, b, Ciede2000Options::default()),
+            Self::DeltaEItp => iqa::delta_e_itp(a, b, DeltaEItpOptions::default()),
             Self::Ssimulacra2 => iqa::ssimulacra2(a, b),
             Self::Butteraugli => iqa::butteraugli(a, b, ButteraugliOptions::default()),
         }
@@ -156,6 +158,13 @@ const METRICS: &[MetricDef] = &[
         scale: &bands::CIEDE2000,
     },
     MetricDef {
+        name: "delta-e-itp",
+        // The color difference of ITU-R BT.2124; 0.0 is identical.
+        higher_is_better: false,
+        metric: Ok(Metric::DeltaEItp),
+        scale: &bands::DELTA_E_ITP,
+    },
+    MetricDef {
         name: "ssimulacra2",
         higher_is_better: true,
         metric: Ok(Metric::Ssimulacra2),
@@ -215,8 +224,9 @@ struct Args {
     color: Option<ColorSpace>,
 
     /// Luminance of a full-scale sample in cd/m².
-    /// Butteraugli needs it for HLG and for EXR files, where it is the luminance of a
-    /// sample of 1, and otherwise assumes 80. Not for PQ, which fixes it.
+    /// delta-e-itp needs it. Butteraugli needs it for HLG and for EXR files, and
+    /// otherwise assumes 80. In EXR files it is the luminance of a sample of 1. Not for
+    /// PQ, which fixes it.
     #[arg(long, value_name = "NITS")]
     peak_luminance: Option<f32>,
 
@@ -511,6 +521,12 @@ mod tests {
         Image::srgb8(64, 64, bytes).unwrap()
     }
 
+    /// `img` with its white at 100 cd/m², which ΔE ITP has to know.
+    fn lit(img: &Image<Rgb8>) -> Image<Rgb8> {
+        let color = ColorSpace::SRGB.with_peak_luminance(100.0).unwrap();
+        Image::new(img.width(), img.height(), img.samples().to_vec(), color).unwrap()
+    }
+
     #[test]
     fn identical_images_score_perfectly() {
         let img = sample();
@@ -521,6 +537,7 @@ mod tests {
         assert!(score(Metric::Butteraugli, &img, &img).abs() < 1e-3);
         assert!(score(Metric::Dssim, &img, &img).abs() < 1e-6); // 0 = identical
         assert!(score(Metric::Ciede2000, &img, &img).abs() < 1e-6); // 0 = identical
+        assert_eq!(score(Metric::DeltaEItp, &lit(&img), &lit(&img)), 0.0);
         assert!(!score(Metric::Psnr, &img, &img).is_finite()); // +inf
         #[cfg(feature = "psnr-hvs-m")]
         assert!(!score(Metric::PsnrHvsM, &img, &img).is_finite()); // +inf
@@ -662,6 +679,7 @@ mod tests {
         assert!(score(Metric::IwSsim, &reference, &distorted) < 1.0);
         assert!(score(Metric::Dssim, &reference, &distorted) > 0.0);
         assert!(score(Metric::Ciede2000, &reference, &distorted) > 0.0);
+        assert!(score(Metric::DeltaEItp, &lit(&reference), &lit(&distorted)) > 0.0);
         assert!(score(Metric::Butteraugli, &reference, &distorted) > 0.0);
         assert!(score(Metric::Psnr, &reference, &distorted).is_finite());
         #[cfg(feature = "psnr-hvs-m")]

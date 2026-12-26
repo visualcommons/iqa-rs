@@ -110,6 +110,10 @@ pub const MS_SSIM: Scale = Scale::None("the authors' paper gives none");
 pub const IW_SSIM: Scale = Scale::None("the authors' paper and page give none");
 pub const CIEDE2000: Scale =
     Scale::None("none was found, but the text of the standard, ISO/CIE 11664-6, was not available");
+/// BT.2124-0, annex 1: "a value of 1 indicates the potential of a just noticeable
+/// colour difference", but of two colors.
+pub const DELTA_E_ITP: Scale =
+    Scale::None("BT.2124 describes the difference of two colors, and this is the mean of many");
 
 impl At {
     /// The scores in words, such as for a table.

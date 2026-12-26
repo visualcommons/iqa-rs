@@ -14,7 +14,8 @@ materials — have them in one place.
 
 The full, verbatim license text of each component ships alongside its sources under
 `third_party/<component>/` (paths given per entry). Pure-Rust metrics (`psnr`, `ssim`,
-`dssim`, `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`) link none of this native code.
+`dssim`, `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `delta-e-itp`) link none of this
+native code.
 `iw-ssim` does contain Rust code ported from matlabPyrTools, and `psnr-hvs-m` code ported
 from `psnrhvsm.m`; the full notices of both are in the last two entries below.
 

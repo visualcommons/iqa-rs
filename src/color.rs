@@ -589,7 +589,8 @@ impl ColorSpace {
         })
     }
 
-    /// The largest sample the C++ metrics are given, where `1.0` is full scale.
+    /// The largest sample the C++ metrics are given, where `1.0` is full scale. ΔE ITP
+    /// follows it for PQ and HLG.
     ///
     /// Their arithmetic is single-precision and filters whole rows and columns, so
     /// one sample with too much light ruins the score of the entire image.

@@ -41,7 +41,7 @@ leaves image decoding to you (here, the [`image`](https://crates.io/crates/image
 crate):
 
 ```rust
-use iqa::{Image, PsnrOptions, SsimOptions};
+use iqa::{ColorSpace, Image, ImageView, PsnrOptions, Rgb8, SsimOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Decode however you like, then hand iqa the raw samples.
@@ -76,6 +76,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // CIEDE2000 — pure Rust; mean ΔE₀₀ color difference, 0.0 = identical, lower is better.
     let ciede2000 = iqa::ciede2000(&reference, &distorted, iqa::Ciede2000Options::default())?;
     println!("CIEDE2000:   {ciede2000:.3}");
+
+    // ΔE ITP — pure Rust; mean color difference for HDR and SDR, 0.0 = identical, lower is
+    // better. It compares light, so say how bright full scale is: here, 100 cd/m².
+    let shown = ColorSpace::SRGB.with_peak_luminance(100.0)?;
+    let delta_e_itp = iqa::delta_e_itp(
+        ImageView::<Rgb8>::new(w, h, reference.samples(), shown)?,
+        ImageView::<Rgb8>::new(w, h, distorted.samples(), shown)?,
+        iqa::DeltaEItpOptions::default(),
+    )?;
+    println!("ΔE ITP:      {delta_e_itp:.3}");
 
     // SSIMULACRA2 — requires the `ssimulacra2` feature; 100 = identical.
     let ssimulacra2 = iqa::ssimulacra2(&reference, &distorted)?;
@@ -127,6 +137,7 @@ A metric scores only what its source defines and returns
 | PSNR, SSIM, DSSIM, MS-SSIM, IW-SSIM | Any color                               | `Luma709` mode on primaries other than BT.709      |
 | PSNR-HVS-M                          | SDR, gamma-encoded; scaled to 0 to 255  | PQ, HLG, linear; `Luma709` as above                |
 | CIEDE2000                           | SDR in any primaries, adapted to D65    | PQ, HLG                                            |
+| ΔE ITP                              | PQ, and SDR and HLG of known luminance  | SDR and HLG without a known peak luminance         |
 | SSIMULACRA2                         | SDR in any primaries libjxl converts    | PQ, HLG                                            |
 | Butteraugli                         | SDR in the same primaries, PQ, HLG      | HLG without a known peak luminance                 |
 
@@ -143,6 +154,10 @@ A metric scores only what its source defines and returns
   images state, which PQ fixes at 10,000 cd/m², or
   `ButteraugliOptions::intensity_target`, and assumes 80 cd/m² for SDR if neither is
   given. If both are, they must be equal.
+- ΔE ITP compares the light a display shows, so the images must state their peak
+  luminance, except PQ, which fixes it. HLG is decoded for a display of that peak with a
+  black level of zero, and `Bt709` with the display curve of BT.1886. PQ and HLG samples
+  must be from 0 to 1, and no pixel may have negative light or more than 10,000 cd/m².
 - SSIMULACRA2 and Butteraugli blend images with alpha on a dark and on a bright
   background, as their reference tools do. The other metrics ignore alpha.
 
@@ -163,7 +178,7 @@ iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 ```
 
 The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
-`ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
+`delta-e-itp`, `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
 computed; `--list-metrics` prints them and each metric's direction.
 
 TIFF, EXR, AVIF, and JPEG XL files need a decoder that is not built by default. Ask for the ones you want;
@@ -248,7 +263,12 @@ The other metrics have "no published interpretation":
 | `ms-ssim`     | the authors' paper gives none                                                    |
 | `iw-ssim`     | the authors' paper and page give none                                            |
 | `ciede2000`   | none was found, but the text of the standard, ISO/CIE 11664-6, was not available |
+| `delta-e-itp` | BT.2124 describes the difference of two colors, and this is the mean of many     |
 | `butteraugli` | libjxl's thresholds are for the maximum norm, and this is the 3-norm             |
+
+[BT.2124](https://www.itu.int/rec/R-REC-BT.2124) scales the ΔE ITP of two colors so "that a
+value of 1 indicates the potential of a just noticeable colour difference". `iqa-cli` prints
+the mean over all pixels, which can be below 1 although part of the image differs visibly.
 
 [libjxl](https://github.com/libjxl/libjxl/blob/v0.8.2/lib/jxl/butteraugli/butteraugli.h#L72-L77)
 names a threshold below which two images look the same, and one above which a difference
@@ -284,10 +304,11 @@ pairs of depths are compared in floating point.
 - `--color` takes `srgb`, `display-p3`, `adobe-rgb`, `prophoto-rgb`, `bt709`, `bt2020`,
   `bt2100-pq`, `bt2100-hlg`, or two ITU-T H.273 code points for primaries and transfer
   function, such as `9/16`.
+- `delta-e-itp` needs `--peak-luminance` for everything but PQ.
 - Butteraugli needs `--peak-luminance` for HLG. For SDR it is the brightness of the
   display, 80 if it is not given.
 - An EXR file does not fix how bright a sample of 1 is. State it with `--peak-luminance`;
-  Butteraugli gives an error without it. If the file has `whiteLuminance`, a note shows
+  Butteraugli and `delta-e-itp` give an error without it. If the file has `whiteLuminance`, a note shows
   the value, but it is not used by itself.
 - The image of an EXR file is its display window. Pixels without samples are black, and
   transparent if there is alpha. Color is divided by alpha, by which EXR files multiply
@@ -330,7 +351,7 @@ are not.
 
 ## Metrics
 
-The table below tracks the planned metric set — the nine-metric full-reference core that covers essentially every published JXL/AVIF codec comparison from the last two years, plus LPIPS as a learned reference metric.
+The table below tracks the planned metric set — the ten-metric full-reference core that covers essentially every published JXL/AVIF codec comparison from the last two years, plus LPIPS as a learned reference metric.
 
 The `Implementation` column points at the implementation `iqa` is built on. We prefer porting or binding the upstream source implementation over reusing a Rust-specific reimplementation: cross-compilation is a requirement, but portability beyond that is not, so staying close to the reference keeps results faithful.
 
@@ -345,6 +366,7 @@ The `Implementation` column points at the implementation `iqa` is built on. We p
 | MS-SSIM     | [Wang et al. `msssim.m`](https://ece.uwaterloo.ca/~z70wang/research/ssim/)          | Stable and tested |
 | IW-SSIM     | [Wang & Li `iwssim.m`](https://ece.uwaterloo.ca/~z70wang/research/iwssim/)          | Stable and tested |
 | CIEDE2000   | Native implementation                                                               | Stable and tested |
+| ΔE ITP      | Native implementation of ITU-R BT.2124-0                                            | Stable and tested |
 | LPIPS       | [richzhang/PerceptualSimilarity](https://github.com/richzhang/PerceptualSimilarity) | Not planned*      |
 
 *: LPIPS is Python implementation only.
@@ -365,7 +387,8 @@ source, so it cannot be reproduced under this crate's permissive
   has been compared with it. No metric is in this state.
 - **Stable and tested** — implemented and compared with its reference: the authors'
   or the vendored code for SSIMULACRA2, Butteraugli, SSIM, MS-SSIM, IW-SSIM and
-  PSNR-HVS-M; the published data set and `colour-science` for CIEDE2000; the
+  PSNR-HVS-M; the published data set and `colour-science` for CIEDE2000; the worked
+  example of the recommendation and `colour-science` for ΔE ITP; the
   defining formula for PSNR and DSSIM, which have no reference program.
 
 How closely each metric is held to its reference, as the tests enforce it:
@@ -384,6 +407,7 @@ How closely each metric is held to its reference, as the tests enforce it:
 | IW-SSIM     | 0.0000000001                       | `iwssim.m`                                      | 8 and 16-bit, odd sizes        |
 | CIEDE2000   | 0.0000000001                       | `colour-science` 0.4.7, given our sRGB matrix   | 8 and 16-bit, odd sizes        |
 | CIEDE2000   | 0.0006                             | `colour-science` 0.4.7, as it ships             | 8 and 16-bit, odd sizes        |
+| ΔE ITP      | 0.000000001                        | `colour-science` 0.4.7                          | 8 to 16-bit, float, HDR, SDR   |
 
 The two C++ metrics allow more. Their last digits depend on the CPU's SIMD
 instructions, and SSIMULACRA2 also carries the rounding difference described below;
@@ -446,6 +470,14 @@ against [`colour-science`](https://www.colour-science.org/)
 four decimals where `iqa` uses seven, so the scores differ by up to 0.0005; given
 the same matrix they agree to the printed precision.
 
+ΔE ITP follows Recommendation
+[ITU-R BT.2124-0](https://www.itu.int/rec/R-REC-BT.2124), and is checked against
+`colour-science` from samples to score. `tests/delta_e_itp_reference.rs` covers PQ, HLG
+for peaks from 100 to 4000 cd/m², and SDR in several primaries and transfer functions
+(`scripts/gen-delta-e-itp-goldens.py`). The worked example in annex 4 of the
+recommendation is a test too. One value it prints, I = 0.3554, does not follow from its
+own steps, which give 0.3557 here and in `colour-science`.
+
 DSSIM is `(1 - SSIM) / 2` and nothing else, so its reference is SSIM's:
 `tests/dssim.rs` checks bit for bit that `iqa::dssim` is that transform of
 `iqa::ssim`, at both bit depths.
@@ -484,6 +516,7 @@ Each metric is gated behind its own Cargo feature:
 | `iw-ssim`        | yes     | Native Rust; information content weighted SSIM over a Laplacian pyramid. Enables `ssim`.                           |
 | `psnr-hvs-m`     | **no**  | Native Rust; DCT-domain PSNR with a CSF and contrast masking. **License restricts commercial use**, see below.     |
 | `ciede2000`      | yes     | Native Rust; CIEDE2000 (ΔE₀₀) mean color difference in CIELAB (D65).                                                |
+| `delta-e-itp`    | yes     | Native Rust; ΔE ITP (ITU-R BT.2124) mean color difference for HDR and SDR.                                         |
 | `ssimulacra2`    | yes     | Binds the vendored C++ reference; see the build requirements below.                                                |
 | `butteraugli`    | yes     | Binds vendored libjxl C++; shares the same native build as `ssimulacra2`.                                          |
 | `vendored-lcms2` | yes     | Builds the `lcms2` dependency from vendored source — no system lib needed. Ignored when `system-lcms2` is on.      |
