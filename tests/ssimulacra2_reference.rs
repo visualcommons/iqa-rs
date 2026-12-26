@@ -3,8 +3,8 @@
 //!
 //! Our FFI shim calls the vendored cloudinary `ComputeSSIMULACRA2`, so the metric
 //! is canonical *by construction* — but the Rust wrapper adds steps a
-//! property/relative test can't catch if they silently corrupt the number: sRGB
-//! color tagging, `/255` normalization, interleaved→planar packing, and the SIMD
+//! property/relative test can't catch if they silently corrupt the number: color
+//! tagging, `/255` normalization, interleaved→planar packing, and the SIMD
 //! row-padding fill. This file pins the absolute values against the `ssimulacra2`
 //! reference tool built from the **exact cloudinary source we vendor**
 //! (`third_party/ssimulacra2/src`), on identical pixels.
@@ -22,8 +22,8 @@
 //! 100 = identical). It loads images via libjxl's built-in PNM decoder, so binary
 //! PPM (P6) — uncompressed RGB, read as nonlinear sRGB on both sides — lets
 //! us feed both the metric and the reference the *same committed `.ppm` files*,
-//! isolating exactly what our wrapper adds. (PPM, not PNG, because the reference
-//! tool's PNG codec needs system libpng; its PNM reader is built in.)
+//! isolating exactly what our wrapper adds. PPM cannot declare a color and the tool
+//! has no option for one, so those cases, and the ones with alpha, are PNG.
 //!
 //! The committed [`GOLDENS`] were produced by `scripts/gen-ssimulacra2-goldens.sh`
 //! (which builds the tool and prints this table). The fixtures are written by the
@@ -35,11 +35,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Image, Rgb8, Rgb16, srgb8, srgb16};
-use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
-use iqa::ssimulacra2;
+use common::{Fixture, Image, Rgb8, Rgb16, Rgba8, Rgba16, srgb8, srgb16, with_alpha_pattern};
+use image::{DynamicImage, ImageBuffer, ImageEncoder, Pixel};
+use iqa::{ColorSpace, PixelFormat, Primaries, TransferFunction, ssimulacra2};
 
-/// Committed PPM fixtures live here, relative to the crate root.
+/// Committed fixtures live here, relative to the crate root.
 const FIXTURE_DIR: &str = "tests/fixtures/ssimulacra2";
 
 /// `(case, reference.ppm, distorted.ppm)`. SSIMULACRA2 is asymmetric, so the
@@ -54,6 +54,85 @@ const CASES: &[(&str, &str, &str)] = &[
     ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
 ];
 
+/// `(case, reference.png, distorted.png, color)`: files that declare a color, in
+/// the only PNG chunks the tool reads besides ICC profiles: `cHRM` and `gAMA`.
+/// Without `gAMA` it assumes the sRGB transfer function.
+const COLOR_CASES: &[(&str, &str, &str, Chunks)] = &[
+    ("p3", "p3_ref.png", "p3_dist.png", P3),
+    ("adobe", "adobe_ref.png", "adobe_dist.png", ADOBE),
+    ("bt2020", "bt2020_ref.png", "bt2020_dist.png", BT2020),
+    (
+        "prophoto",
+        "prophoto_ref.png",
+        "prophoto_dist.png",
+        PROPHOTO,
+    ),
+    ("linear", "linear_ref.png", "linear_dist.png", LINEAR),
+    ("alpha", "alpha_ref.png", "alpha_dist.png", Chunks::NONE),
+    ("p3_alpha", "p3_alpha_ref.png", "p3_alpha_dist.png", P3),
+];
+
+/// The color chunks of a PNG, as the integers they store: 100,000 times the value.
+#[derive(Clone, Copy)]
+struct Chunks {
+    /// White, red, green, and blue, each as x and y.
+    chrm: Option<[u32; 8]>,
+    /// The exponent from light to sample.
+    gama: Option<u32>,
+}
+
+impl Chunks {
+    const NONE: Self = Self {
+        chrm: None,
+        gama: None,
+    };
+}
+
+const P3: Chunks = Chunks {
+    chrm: Some([
+        31_270, 32_900, 68_000, 32_000, 26_500, 69_000, 15_000, 6_000,
+    ]),
+    gama: None,
+};
+const ADOBE: Chunks = Chunks {
+    chrm: Some([
+        31_270, 32_900, 64_000, 33_000, 21_000, 71_000, 15_000, 6_000,
+    ]),
+    gama: Some(45_471),
+};
+const BT2020: Chunks = Chunks {
+    chrm: Some([
+        31_270, 32_900, 70_800, 29_200, 17_000, 79_700, 13_100, 4_600,
+    ]),
+    gama: Some(41_667),
+};
+/// Its white is D50.
+const PROPHOTO: Chunks = Chunks {
+    chrm: Some([34_570, 35_850, 73_470, 26_530, 15_960, 84_040, 3_660, 10]),
+    gama: Some(55_556),
+};
+const LINEAR: Chunks = Chunks {
+    chrm: BT2020.chrm,
+    gama: Some(100_000),
+};
+
+impl Chunks {
+    /// The color they declare, as a caller states it.
+    fn color(self) -> ColorSpace {
+        let real = |v: u32| f64::from(v) / 100_000.0;
+        let primaries = self.chrm.map_or(Primaries::BT709, |c| {
+            let xy = |i: usize| (real(c[i]), real(c[i + 1]));
+            Primaries::new(xy(2), xy(4), xy(6), xy(0)).unwrap()
+        });
+        let transfer = match self.gama {
+            None => TransferFunction::Srgb,
+            Some(100_000) => TransferFunction::Linear,
+            Some(gama) => TransferFunction::Gamma(1.0 / real(gama)),
+        };
+        ColorSpace::new(primaries, transfer).unwrap()
+    }
+}
+
 /// Reference scores from the vendored `ssimulacra2` tool (SSIMULACRA 2.1, no params).
 /// Regenerate with `scripts/gen-ssimulacra2-goldens.sh`.
 const GOLDENS: &[(&str, f64)] = &[
@@ -63,6 +142,13 @@ const GOLDENS: &[(&str, f64)] = &[
     ("oddwidth_dist", 19.06314962),
     ("odd_rect", 33.55083830),
     ("sixteen_bit", 33.54039265),
+    ("p3", 29.11994603),
+    ("adobe", 27.00894923),
+    ("bt2020", 18.42799383),
+    ("prophoto", 20.61567632),
+    ("linear", 36.67488300),
+    ("alpha", -13.78623817),
+    ("p3_alpha", -18.80655052),
 ];
 
 /// About twice the largest difference measured, for compilers and targets not
@@ -70,9 +156,9 @@ const GOLDENS: &[(&str, f64)] = &[
 /// reciprocal of its maximum and we divide, which moves some inputs by one unit in
 /// the last place, and SSIMULACRA2 amplifies that. With the tool's own pixels our
 /// binding gives the goldens to all 8 digits. The rest is the SIMD target Highway
-/// picks at run time. Largest |ours - golden| over the cases:
+/// picks at run time. Largest |ours - golden| over [`CASES`]:
 ///
-/// | Target                               | -O0    | optimized |
+/// | Target                              | -O0    | optimized |
 /// |--------------------------------------|--------|-----------|
 /// | x86-64 AVX-512                       | 0.0059 | 0.0059    |
 /// | x86-64 AVX2                          | 0.0059 | 0.0059    |
@@ -100,44 +186,69 @@ const TOLERANCE: f64 = if cfg!(target_env = "msvc") {
 /// The margin is smaller than above because this compiler is measured.
 const MSVC_TOLERANCE: f64 = 0.02;
 
+/// The same for [`COLOR_CASES`], about twice the largest difference measured. A CPU
+/// without fused multiply-add rounds the color conversion differently, and the
+/// darkest images amplify that most. Largest |ours - golden|, all in `prophoto` but
+/// for the 0.0034 in `alpha`; "as described" is as for [`MSVC_TOLERANCE`]:
+///
+/// | Target                     | -O0    | optimized |
+/// |----------------------------|--------|-----------|
+/// | x86-64 AVX-512             | 0.0034 | 0.0034    |
+/// | x86-64 AVX2                | 0.0034 | -         |
+/// | x86-64 SSE4                | 0.0107 | -         |
+/// | x86-64 SSE2                | 0.0107 | 0.0107    |
+/// | x86-64 AVX2, as described  | 0.0023 | -         |
+/// | x86-64 SSE2, as described  | 0.0121 | -         |
+const COLOR_TOLERANCE: f64 = 0.025;
+
 #[test]
 fn matches_cloudinary_ssimulacra2() {
     // Scores every case before failing, so one run shows the whole spread of a
     // platform that is out of tolerance.
     let mut misses = Vec::new();
-    for &(label, ref_ppm, dist_ppm) in CASES {
-        let ours = score(ref_ppm, dist_ppm)
+    let srgb = CASES
+        .iter()
+        .map(|&(l, r, d)| ((l, r, d, Chunks::NONE), TOLERANCE));
+    let color = COLOR_CASES.iter().map(|&case| (case, COLOR_TOLERANCE));
+    for ((label, reference, distorted, chunks), tolerance) in srgb.chain(color) {
+        let ours = score(reference, distorted, chunks.color())
             .unwrap_or_else(|e| panic!("{label}: ssimulacra2 errored: {e}"));
         let golden = golden(label);
 
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
         eprintln!("{label}: ours={ours:.9} cloudinary={golden:.6} (Δ={delta:.2e})");
-        if delta > TOLERANCE || delta.is_nan() {
-            misses.push(label);
+        if delta > tolerance || delta.is_nan() {
+            misses.push((label, tolerance));
         }
     }
     assert!(
         misses.is_empty(),
-        "more than {TOLERANCE:e} from the reference: {misses:?}",
+        "further from the reference than allowed: {misses:?}",
     );
 }
 
 /// Scores a committed fixture pair at the bit depth it was stored in.
-fn score(ref_ppm: &str, dist_ppm: &str) -> iqa::Result<f64> {
-    match (open(ref_ppm), open(dist_ppm)) {
-        (DynamicImage::ImageRgb8(r), DynamicImage::ImageRgb8(d)) => {
-            let rgb = |i: RgbImage| Image::srgb8(i.width(), i.height(), i.into_raw());
-            ssimulacra2(&rgb(r)?, &rgb(d)?)
-        }
-        (DynamicImage::ImageRgb16(r), DynamicImage::ImageRgb16(d)) => {
-            let rgb = |i: ImageBuffer<Rgb<u16>, Vec<u16>>| {
-                Image::srgb16(i.width(), i.height(), i.into_raw())
-            };
-            ssimulacra2(&rgb(r)?, &rgb(d)?)
-        }
-        _ => panic!("{ref_ppm}, {dist_ppm}: not a pair of 8-bit or 16-bit PPMs"),
+fn score(reference: &str, distorted: &str, color: ColorSpace) -> iqa::Result<f64> {
+    use DynamicImage::{ImageRgb8, ImageRgb16, ImageRgba8, ImageRgba16};
+    match (open(reference), open(distorted)) {
+        (ImageRgb8(r), ImageRgb8(d)) => score_as::<Rgb8, _>(r, d, color),
+        (ImageRgb16(r), ImageRgb16(d)) => score_as::<Rgb16, _>(r, d, color),
+        (ImageRgba8(r), ImageRgba8(d)) => score_as::<Rgba8, _>(r, d, color),
+        (ImageRgba16(r), ImageRgba16(d)) => score_as::<Rgba16, _>(r, d, color),
+        _ => panic!("{reference}, {distorted}: not a pair of 8-bit or 16-bit images"),
     }
+}
+
+fn score_as<F: PixelFormat, P: Pixel<Subpixel = F::Sample>>(
+    reference: ImageBuffer<P, Vec<F::Sample>>,
+    distorted: ImageBuffer<P, Vec<F::Sample>>,
+    color: ColorSpace,
+) -> iqa::Result<f64> {
+    let image = |i: ImageBuffer<P, Vec<F::Sample>>| {
+        Image::<F>::new(i.width(), i.height(), i.into_raw(), color)
+    };
+    ssimulacra2(&image(reference)?, &image(distorted)?)
 }
 
 fn open(name: &str) -> DynamicImage {
@@ -183,6 +294,17 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let oddwidth = Rgb8::base(65, 65);
     let odd_rect = srgb8(61, 43, chroma_sample);
     let sixteen_bit = srgb16(61, 43, chroma_sample16);
+    let odd_rect_dist = Rgb8::distort(&odd_rect, 20.0);
+    let sixteen_bit_dist = Rgb16::distort(&sixteen_bit, 20.0);
+    // The distorted images also move the pattern, which distorts the alpha.
+    let alpha8 = |img: &Image<Rgb8>, shift| {
+        let samples = with_alpha_pattern(img.samples(), 61, shift, |a| a);
+        Image::<Rgba8>::rgba8(61, 43, samples).unwrap()
+    };
+    let alpha16 = |img: &Image<Rgb16>, shift| {
+        let samples = with_alpha_pattern(img.samples(), 61, shift, |a| u16::from(a) * 257);
+        Image::<Rgba16>::rgba16(61, 43, samples).unwrap()
+    };
     vec![
         ("gradient_ref.ppm", ppm8(&Rgb8::base(64, 64))),
         ("gradient_lo.ppm", ppm8(&Rgb8::distort(&gradient, 10.0))),
@@ -197,6 +319,26 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         (
             "sixteen_bit_dist.ppm",
             ppm16(&Rgb16::distort(&sixteen_bit, 20.0)),
+        ),
+        ("p3_ref.png", png8(&odd_rect, P3)),
+        ("p3_dist.png", png8(&odd_rect_dist, P3)),
+        ("adobe_ref.png", png8(&odd_rect, ADOBE)),
+        ("adobe_dist.png", png8(&odd_rect_dist, ADOBE)),
+        ("bt2020_ref.png", png16(&sixteen_bit, BT2020)),
+        ("bt2020_dist.png", png16(&sixteen_bit_dist, BT2020)),
+        ("prophoto_ref.png", png16(&sixteen_bit, PROPHOTO)),
+        ("prophoto_dist.png", png16(&sixteen_bit_dist, PROPHOTO)),
+        ("linear_ref.png", png16(&sixteen_bit, LINEAR)),
+        ("linear_dist.png", png16(&sixteen_bit_dist, LINEAR)),
+        ("alpha_ref.png", png8(&alpha8(&odd_rect, 0), Chunks::NONE)),
+        (
+            "alpha_dist.png",
+            png8(&alpha8(&odd_rect_dist, 3), Chunks::NONE),
+        ),
+        ("p3_alpha_ref.png", png16(&alpha16(&sixteen_bit, 0), P3)),
+        (
+            "p3_alpha_dist.png",
+            png16(&alpha16(&sixteen_bit_dist, 3), P3),
         ),
     ]
 }
@@ -246,7 +388,62 @@ fn ppm16(img: &Image<Rgb16>) -> Vec<u8> {
     bytes
 }
 
-/// Rewrites the committed PPM fixtures from the deterministic generators above.
+fn png8<F: PixelFormat<Sample = u8>>(img: &Image<F>, chunks: Chunks) -> Vec<u8> {
+    let color = match F::CHANNELS.has_alpha() {
+        true => image::ExtendedColorType::Rgba8,
+        false => image::ExtendedColorType::Rgb8,
+    };
+    png(img.dimensions(), img.samples(), color, chunks)
+}
+
+fn png16<F: PixelFormat<Sample = u16>>(img: &Image<F>, chunks: Chunks) -> Vec<u8> {
+    let color = match F::CHANNELS.has_alpha() {
+        true => image::ExtendedColorType::Rgba16,
+        false => image::ExtendedColorType::Rgb16,
+    };
+    // The encoder takes samples in native byte order.
+    let bytes: Vec<u8> = img.samples().iter().flat_map(|s| s.to_ne_bytes()).collect();
+    png(img.dimensions(), &bytes, color, chunks)
+}
+
+/// A PNG that declares its color with `chunks`.
+fn png(
+    (width, height): (u32, u32),
+    samples: &[u8],
+    color: image::ExtendedColorType,
+    chunks: Chunks,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(samples, width, height, color)
+        .unwrap();
+    // The encoder writes neither chunk. They go right after the signature and the
+    // `IHDR` chunk, which take 8 and 25 bytes.
+    let mut extra = Vec::new();
+    if let Some(chrm) = chunks.chrm {
+        let data: Vec<u8> = chrm.iter().flat_map(|v| v.to_be_bytes()).collect();
+        extra.extend(png_chunk(b"cHRM", &data));
+    }
+    if let Some(gama) = chunks.gama {
+        extra.extend(png_chunk(b"gAMA", &gama.to_be_bytes()));
+    }
+    bytes.splice(33..33, extra);
+    bytes
+}
+
+/// A PNG chunk: length, type, data, and the CRC-32 of the last two.
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let body = [kind, data].concat();
+    let crc = !body.iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 * (c & 1))
+        })
+    });
+    let length = u32::try_from(data.len()).unwrap();
+    [&length.to_be_bytes()[..], &body, &crc.to_be_bytes()].concat()
+}
+
+/// Rewrites the committed fixtures from the deterministic generators above.
 ///
 /// Ignored by default: it mutates checked-in files. Run it only to regenerate
 /// fixtures, and regenerate the goldens afterwards via

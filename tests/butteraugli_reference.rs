@@ -4,7 +4,7 @@
 //! Our FFI shim calls libjxl's `ButteraugliDistance` → `ComputeDistanceP`, so
 //! the metric is canonical *by construction* — but the Rust wrapper adds four
 //! steps that a property/relative test can't catch if they silently corrupt the
-//! number: sRGB color tagging, `/255` normalization, interleaved→planar packing,
+//! number: color tagging, `/255` normalization, interleaved→planar packing,
 //! and parameter wiring. This file pins the absolute values against libjxl
 //! **v0.8.2** (the version vendored under `third_party/`), on identical pixels.
 //!
@@ -17,6 +17,10 @@
 //! nonlinear sRGB on both sides, so feeding both the *same committed `.ppm`
 //! files* isolates exactly what our wrapper adds. (PPM, not PNG, because the
 //! reference tool's PNG codec needs system libpng; its PNM reader is built in.)
+//! The cases in other colors pass the same files with `--colorspace`, and HDR ones
+//! with `--intensity_target`; those with alpha are PAM (P7). The tool is built with
+//! lcms2, which the vendored code uses, instead of its default, skcms, which moves
+//! those cases by up to 0.0011.
 //!
 //! The committed [`GOLDENS`] were produced by `scripts/gen-butteraugli-goldens.sh`
 //! (which builds the tool and prints this table). The fixtures are written by the
@@ -28,11 +32,11 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Image, Rgb8, Rgb16, srgb8, srgb16};
-use image::{DynamicImage, ImageBuffer, Rgb, RgbImage};
-use iqa::{ButteraugliOptions, butteraugli};
+use common::{Fixture, Image, Rgb8, Rgb16, Rgba8, srgb8, srgb16, with_alpha_pattern};
+use image::{DynamicImage, ImageBuffer, Pixel};
+use iqa::{ButteraugliOptions, ColorSpace, PixelFormat, Primaries, TransferFunction, butteraugli};
 
-/// Committed PPM fixtures live here, relative to the crate root.
+/// Committed fixtures live here, relative to the crate root.
 const FIXTURE_DIR: &str = "tests/fixtures/butteraugli";
 
 /// `(case, reference.ppm, distorted.ppm)`. Butteraugli is asymmetric, so the
@@ -47,8 +51,44 @@ const CASES: &[(&str, &str, &str)] = &[
     ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
 ];
 
+/// Cases in a declared color, as in `CASES`. `scripts/gen-butteraugli-goldens.sh`
+/// holds the matching `--colorspace` and `--intensity_target` of each.
+fn color_cases() -> Vec<(&'static str, &'static str, &'static str, ColorSpace)> {
+    let new = |primaries, transfer| ColorSpace::new(primaries, transfer).unwrap();
+    let eight = ("odd_rect_ref.ppm", "odd_rect_dist.ppm");
+    let sixteen = ("sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm");
+    let alpha = ("alpha_ref.pam", "alpha_dist.pam");
+    let hlg = ColorSpace::BT2100_HLG.with_peak_luminance(1000.0).unwrap();
+    [
+        ("p3", eight, ColorSpace::DISPLAY_P3),
+        (
+            "gamma",
+            eight,
+            new(Primaries::BT709, TransferFunction::Gamma(2.2)),
+        ),
+        (
+            "bt2020",
+            sixteen,
+            new(Primaries::BT2020, TransferFunction::Bt709),
+        ),
+        (
+            "linear",
+            sixteen,
+            new(Primaries::BT2020, TransferFunction::Linear),
+        ),
+        ("pq", sixteen, ColorSpace::BT2100_PQ),
+        ("hlg", sixteen, hlg),
+        ("alpha", alpha, ColorSpace::SRGB),
+        ("p3_alpha", alpha, ColorSpace::DISPLAY_P3),
+        ("pq_alpha", alpha, ColorSpace::BT2100_PQ),
+    ]
+    .map(|(label, (reference, distorted), color)| (label, reference, distorted, color))
+    .into()
+}
+
 /// Reference 3-norm values from libjxl v0.8.2 `butteraugli_main`, default params
-/// (`intensity_target = 80`, `hf_asymmetry = 1.0`, `pnorm = 3`). Regenerate with
+/// (`intensity_target = 80` unless the case has another, `hf_asymmetry = 1.0`,
+/// `pnorm = 3`). Regenerate with
 /// `scripts/gen-butteraugli-goldens.sh`.
 const GOLDENS: &[(&str, f64)] = &[
     ("gradient_lo", 1.997707),
@@ -57,6 +97,15 @@ const GOLDENS: &[(&str, f64)] = &[
     ("chroma_dist", 2.272068),
     ("odd_rect", 2.254013),
     ("sixteen_bit", 2.254897),
+    ("p3", 2.348288),
+    ("gamma", 2.227296),
+    ("bt2020", 2.297289),
+    ("linear", 3.652895),
+    ("pq", 9.704525),
+    ("hlg", 5.882262),
+    ("alpha", 46.398856),
+    ("p3_alpha", 46.955530),
+    ("pq_alpha", 116.682191),
 ];
 
 /// About twice the largest difference measured, for compilers and targets not
@@ -73,44 +122,64 @@ const GOLDENS: &[(&str, f64)] = &[
 /// | aarch64 NEON, SVE2-128 (emulated)    | 2.7e-6  | 2.8e-6    |
 const TOLERANCE: f64 = 5e-5;
 
+/// The same for [`color_cases`], whose distances are up to 50 times as large.
+/// Largest |ours - golden|: 1.5e-6 with AVX-512 or AVX2, and 3.13e-5 (`pq_alpha`)
+/// with SSE4 or SSE2.
+const COLOR_TOLERANCE: f64 = 1e-4;
+
 #[test]
 fn matches_libjxl_butteraugli_main() {
     // Scores every case before failing, so one run shows the whole spread of a
     // platform that is out of tolerance.
     let mut misses = Vec::new();
-    for &(label, ref_ppm, dist_ppm) in CASES {
-        let ours = score(ref_ppm, dist_ppm)
+    let srgb = CASES
+        .iter()
+        .map(|&(l, r, d)| ((l, r, d, ColorSpace::SRGB), TOLERANCE));
+    let color = color_cases()
+        .into_iter()
+        .map(|case| (case, COLOR_TOLERANCE));
+    for ((label, reference, distorted, color), tolerance) in srgb.chain(color) {
+        let ours = score(reference, distorted, color)
             .unwrap_or_else(|e| panic!("{label}: butteraugli errored: {e}"));
         let golden = golden(label);
 
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
         eprintln!("{label}: ours={ours:.9} libjxl-3-norm={golden:.6} (Δ={delta:.2e})");
-        if delta > TOLERANCE || delta.is_nan() {
-            misses.push(label);
+        if delta > tolerance || delta.is_nan() {
+            misses.push((label, tolerance));
         }
     }
     assert!(
         misses.is_empty(),
-        "more than {TOLERANCE:e} from the reference: {misses:?}",
+        "further from the reference than allowed: {misses:?}",
     );
 }
 
 /// Scores a committed fixture pair at the bit depth it was stored in.
-fn score(ref_ppm: &str, dist_ppm: &str) -> iqa::Result<f64> {
-    match (open(ref_ppm), open(dist_ppm)) {
-        (DynamicImage::ImageRgb8(r), DynamicImage::ImageRgb8(d)) => {
-            let rgb = |i: RgbImage| Image::srgb8(i.width(), i.height(), i.into_raw());
-            butteraugli(&rgb(r)?, &rgb(d)?, ButteraugliOptions::default())
-        }
-        (DynamicImage::ImageRgb16(r), DynamicImage::ImageRgb16(d)) => {
-            let rgb = |i: ImageBuffer<Rgb<u16>, Vec<u16>>| {
-                Image::srgb16(i.width(), i.height(), i.into_raw())
-            };
-            butteraugli(&rgb(r)?, &rgb(d)?, ButteraugliOptions::default())
-        }
-        _ => panic!("{ref_ppm}, {dist_ppm}: not a pair of 8-bit or 16-bit PPMs"),
+fn score(reference: &str, distorted: &str, color: ColorSpace) -> iqa::Result<f64> {
+    use DynamicImage::{ImageRgb8, ImageRgb16, ImageRgba8};
+    match (open(reference), open(distorted)) {
+        (ImageRgb8(r), ImageRgb8(d)) => score_as::<Rgb8, _>(r, d, color),
+        (ImageRgb16(r), ImageRgb16(d)) => score_as::<Rgb16, _>(r, d, color),
+        (ImageRgba8(r), ImageRgba8(d)) => score_as::<Rgba8, _>(r, d, color),
+        _ => panic!("{reference}, {distorted}: not a pair of 8-bit or 16-bit images"),
     }
+}
+
+fn score_as<F: PixelFormat, P: Pixel<Subpixel = F::Sample>>(
+    reference: ImageBuffer<P, Vec<F::Sample>>,
+    distorted: ImageBuffer<P, Vec<F::Sample>>,
+    color: ColorSpace,
+) -> iqa::Result<f64> {
+    let image = |i: ImageBuffer<P, Vec<F::Sample>>| {
+        Image::<F>::new(i.width(), i.height(), i.into_raw(), color)
+    };
+    butteraugli(
+        &image(reference)?,
+        &image(distorted)?,
+        ButteraugliOptions::default(),
+    )
 }
 
 fn open(name: &str) -> DynamicImage {
@@ -145,7 +214,7 @@ fn golden(label: &str) -> f64 {
 
 /// The complete set of committed fixture images, by filename. Both the Rust test
 /// and `butteraugli_main` consume these exact files, so they are the single
-/// source of truth. All are RGB; distortions reuse the deterministic
+/// source of truth. Distortions reuse the deterministic
 /// `Fixture::distort` from `tests/common`.
 fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let gradient = Rgb8::base(64, 64);
@@ -153,6 +222,11 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let chroma = srgb8(64, 64, chroma_sample);
     let odd_rect = srgb8(61, 43, chroma_sample);
     let sixteen_bit = srgb16(61, 43, chroma_sample16);
+    // The distorted image also moves the pattern, which distorts the alpha.
+    let alpha = |img: &Image<Rgb8>, shift| {
+        let samples = with_alpha_pattern(img.samples(), 61, shift, |a| a);
+        Image::<Rgba8>::rgba8(61, 43, samples).unwrap()
+    };
     vec![
         ("gradient_ref.ppm", ppm8(&Rgb8::base(64, 64))),
         ("gradient_lo.ppm", ppm8(&Rgb8::distort(&gradient, 10.0))),
@@ -167,6 +241,11 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         (
             "sixteen_bit_dist.ppm",
             ppm16(&Rgb16::distort(&sixteen_bit, 20.0)),
+        ),
+        ("alpha_ref.pam", pam8(&alpha(&odd_rect, 0))),
+        (
+            "alpha_dist.pam",
+            pam8(&alpha(&Rgb8::distort(&odd_rect, 20.0), 3)),
         ),
     ]
 }
@@ -216,13 +295,24 @@ fn ppm16(img: &Image<Rgb16>) -> Vec<u8> {
     bytes
 }
 
-/// Rewrites the committed PPM fixtures from the deterministic generators above.
+/// A PAM (P7): [`ppm8`] with alpha.
+fn pam8(img: &Image<Rgba8>) -> Vec<u8> {
+    let (width, height) = img.dimensions();
+    let mut bytes = format!(
+        "P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n"
+    )
+    .into_bytes();
+    bytes.extend_from_slice(img.samples());
+    bytes
+}
+
+/// Rewrites the committed fixtures from the deterministic generators above.
 ///
 /// Ignored by default: it mutates checked-in files. Run it only to regenerate
 /// fixtures, and regenerate the goldens afterwards via
 /// `scripts/gen-butteraugli-goldens.sh`.
 #[test]
-#[ignore = "regenerates committed PPM fixtures; rerun scripts/gen-butteraugli-goldens.sh after"]
+#[ignore = "regenerates committed fixtures; rerun scripts/gen-butteraugli-goldens.sh after"]
 fn write_butteraugli_fixtures() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE_DIR);
     std::fs::create_dir_all(&dir).expect("create fixture dir");

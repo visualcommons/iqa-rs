@@ -128,6 +128,25 @@ pub fn rgba16(width: u32, height: u32, f: impl FnMut(u32, u32, usize) -> u16) ->
 // Deterministic content & distortion
 // ---------------------------------------------------------------------------
 
+/// `rgb` with an alpha channel that has transparent, partly transparent, and
+/// opaque areas, moved right by `shift` pixels. `from_u8` widens 8-bit alpha.
+pub fn with_alpha_pattern<T: Copy>(
+    rgb: &[T],
+    width: u32,
+    shift: u32,
+    from_u8: fn(u8) -> T,
+) -> Vec<T> {
+    let pixels = rgb.as_chunks().0.iter().zip(0..);
+    pixels
+        .flat_map(|(&[r, g, b], i): (&[T; 3], u32)| {
+            let (x, y) = (i % width, i / width);
+            let ramp = (x + 64 - shift) % 64 * 8 + y;
+            let alpha = ramp.saturating_sub(96).min(255) as u8;
+            [r, g, b, from_u8(alpha)]
+        })
+        .collect()
+}
+
 /// Deterministic, well-mixed hash of three integers.
 fn hash3(x: u32, y: u32, c: u32) -> u32 {
     let mut h =
@@ -165,7 +184,7 @@ pub trait Fixture: PixelFormat + Sized {
     /// unambiguously a worse image. An alpha channel, if present, is untouched.
     fn distort(base: &Image<Self>, amplitude: f64) -> Image<Self>;
     /// A copy of `base` with *only* the alpha channel changed, or `None` for
-    /// formats without alpha. Metrics must score this identical to `base`.
+    /// formats without alpha.
     fn alpha_variant(base: &Image<Self>) -> Option<Image<Self>>;
 }
 
@@ -271,11 +290,10 @@ pub trait Metric<F: PixelFormat> {
     const SYMMETRIC: bool;
     /// Smallest width/height the metric accepts.
     const MIN_DIM: u32;
+    /// Whether a change of the alpha channel alone leaves the score perfect.
+    const IGNORES_ALPHA: bool = true;
     /// Whether the metric scores images in `color`, rather than refusing them.
-    /// By default only sRGB, as the C++ metrics do.
-    fn supports(color: ColorSpace) -> bool {
-        is_709(color) && color.transfer() == TransferFunction::Srgb
-    }
+    fn supports(color: ColorSpace) -> bool;
     /// Runs the metric on borrowed images.
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64>;
     /// Runs the metric on owned images.
@@ -737,6 +755,10 @@ impl<F: PixelFormat> Metric<F> for Ssim2 {
     // SSIMULACRA2 is deliberately asymmetric in reference vs distorted.
     const SYMMETRIC: bool = false;
     const MIN_DIM: u32 = 8;
+    const IGNORES_ALPHA: bool = false;
+    fn supports(color: ColorSpace) -> bool {
+        is_sdr(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::ssimulacra2(reference, distorted)
     }
@@ -756,6 +778,11 @@ impl<F: PixelFormat> Metric<F> for Butteraugli {
     // Butteraugli's masking is computed from the reference, so it is asymmetric.
     const SYMMETRIC: bool = false;
     const MIN_DIM: u32 = 8;
+    const IGNORES_ALPHA: bool = false;
+    fn supports(color: ColorSpace) -> bool {
+        // How HLG looks depends on the display.
+        color.transfer() != TransferFunction::Hlg || color.peak_luminance().is_some()
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::butteraugli(reference, distorted, iqa::ButteraugliOptions::default())
     }
@@ -810,7 +837,7 @@ where
     check_borrowed_views::<F, M>();
     check_monotonicity::<F, M>();
     check_finite_and_bounded::<F, M>();
-    check_alpha_ignored::<F, M>();
+    check_alpha::<F, M>();
     if M::SYMMETRIC {
         check_symmetry::<F, M>();
     }
@@ -883,7 +910,7 @@ fn check_min_dimension<F: Fixture, M: Metric<F>>() {
 }
 
 /// The samples of `img`, declared to be in another color space.
-fn declared_as<F: PixelFormat>(img: &Image<F>, color: ColorSpace) -> Image<F> {
+pub fn declared_as<F: PixelFormat>(img: &Image<F>, color: ColorSpace) -> Image<F> {
     Image::new(img.width(), img.height(), img.samples().to_vec(), color).unwrap()
 }
 
@@ -920,6 +947,7 @@ fn check_unsupported_color<F: Fixture, M: Metric<F>>() {
         ColorSpace::DISPLAY_P3,
         ColorSpace::BT2100_PQ,
         ColorSpace::BT2100_HLG,
+        ColorSpace::BT2100_HLG.with_peak_luminance(1000.0).unwrap(),
         adobe_rgb(),
         prophoto_rgb(),
         new(Primaries::BT2020, TransferFunction::Bt709),
@@ -930,10 +958,6 @@ fn check_unsupported_color<F: Fixture, M: Metric<F>>() {
         new(Primaries::BT709, TransferFunction::Pq),
         new(Primaries::BT709, TransferFunction::Hlg),
     ] {
-        // Butteraugli has its own rule for a stated luminance.
-        if M::ERROR_NAME == "Butteraugli" && color.peak_luminance() == Some(80.0) {
-            continue;
-        }
         let result = M::compute(&declared_as(&base, color), &declared_as(&distorted, color));
         let as_expected = match &result {
             Ok(score) => {
@@ -1156,42 +1180,103 @@ where
 /// Samples the C++ metrics cannot represent must be refused in either image, and
 /// the largest one they accept must not hide the distortion around it.
 ///
-/// The tests of the C++ metrics call this once each.
-pub fn check_extreme_samples<M: Metric<RgbF32>>() {
+/// The tests of the C++ metrics call this once each, with the colors to try and
+/// the largest sample accepted in each.
+pub fn check_extreme_samples<M: Metric<RgbF32>>(colors: &[(ColorSpace, f32)]) {
     let pair = [
         RgbF32::base(64, 64),
         RgbF32::distort(&RgbF32::base(64, 64), 40.0),
     ];
     let index = (32 * 64 + 32) * 3 + 1;
-    let with = |img: &Image<RgbF32>, value| {
-        let mut samples = img.samples().to_vec();
-        samples[index] = value;
-        Image::srgb_f32(64, 64, samples).unwrap()
-    };
+    for &(color, max) in colors {
+        let with = |img: &Image<RgbF32>, value| {
+            let mut samples = img.samples().to_vec();
+            samples[index] = value;
+            Image::<RgbF32>::new(64, 64, samples, color).unwrap()
+        };
+        let plain = pair.each_ref().map(|img| declared_as(img, color));
 
-    for bad in [1e10, 1e20, f32::MAX, -0.5, -1e10] {
-        let [a, b] = [with(&pair[0], bad), with(&pair[1], bad)];
-        for (x, y) in [(&a, &b), (&a, &pair[1]), (&pair[0], &b)] {
-            let result = M::compute(x, y);
-            assert!(
-                matches!(
-                    result,
-                    Err(Error::SampleOutOfRange { metric, index: i, value, .. })
-                        if metric == M::ERROR_NAME && i == index && value == f64::from(bad)
-                ),
-                "{}: a sample of {bad} should be refused, got {result:?}",
-                M::NAME,
-            );
+        for bad in [max * 1.001, f32::MAX, -0.5, -1e10] {
+            let [a, b] = [with(&pair[0], bad), with(&pair[1], bad)];
+            for (x, y) in [(&a, &b), (&a, &plain[1]), (&plain[0], &b)] {
+                let result = M::compute(x, y);
+                assert!(
+                    matches!(
+                        result,
+                        Err(Error::SampleOutOfRange { metric, index: i, value, .. })
+                            if metric == M::ERROR_NAME && i == index && value == f64::from(bad)
+                    ),
+                    "{}: a sample of {bad} in {color:?} should be refused, got {result:?}",
+                    M::NAME,
+                );
+            }
+        }
+
+        let score = M::compute(&plain[0], &plain[1]).unwrap();
+        let largest = M::compute(&with(&pair[0], max), &with(&pair[1], max)).unwrap();
+        eprintln!("{}: {color:?}: {score} -> {largest}", M::NAME);
+        assert!(
+            (largest - score).abs() <= 0.1 * (score - M::IDENTITY_SCORE).abs(),
+            "{}: one shared sample in {color:?} moved the score from {score} to {largest}",
+            M::NAME,
+        );
+    }
+}
+
+/// Colors for which libjxl would end the process must be refused instead.
+///
+/// Only the tests of the C++ metrics call this.
+pub fn check_unconvertible_colors<M: Metric<Rgb8>>() {
+    let d65 = (0.3127, 0.3290);
+    let custom = |red, green, blue, white| Primaries::new(red, green, blue, white).unwrap();
+    let ap0 = custom(
+        (0.7347, 0.2653),
+        (0.0, 1.0),
+        (0.0001, -0.0770),
+        (0.32168, 0.33767),
+    );
+    let far = custom((5.0, 0.33), (0.3, 0.6), (0.15, 0.06), d65);
+    let colors = [
+        (ap0, TransferFunction::Linear),
+        (far, TransferFunction::Srgb),
+        (Primaries::BT709, TransferFunction::Gamma(0.5)),
+        (Primaries::BT709, TransferFunction::Gamma(10_000.0)),
+    ];
+    for (primaries, transfer) in colors {
+        let color = ColorSpace::new(primaries, transfer).unwrap();
+        let img = declared_as(&Rgb8::base(16, 16), color);
+        let result = M::compute(&img, &img);
+        assert!(
+            matches!(
+                result,
+                Err(Error::UnsupportedColor { metric, reason })
+                    if metric == M::ERROR_NAME && reason.contains("libjxl cannot convert")
+            ),
+            "{color:?}: {result:?}",
+        );
+    }
+}
+
+/// The color conversion and the blending of alpha allocate images of their own.
+/// Whatever is in the padding of their rows must not reach the score.
+///
+/// Only the tests of the C++ metrics call this. Set `MALLOC_PERTURB_` to make
+/// glibc fill fresh memory too.
+pub fn check_row_padding<M: Metric<Rgba8>>() {
+    let mut reference = Rgba8::base(35, 33);
+    let distorted = Rgba8::distort(&reference, 20.0);
+    reference = Rgba8::alpha_variant(&reference).unwrap();
+    for color in [ColorSpace::SRGB, ColorSpace::DISPLAY_P3] {
+        let [a, b] = [&reference, &distorted].map(|img| declared_as(img, color));
+        let first = M::compute(&a, &b).unwrap();
+        for i in 0..16u8 {
+            for size in [4096usize, 8192, 16384, 65536] {
+                drop(std::hint::black_box(vec![0xA5u8.wrapping_add(i); size]));
+            }
+            let again = M::compute(&a, &b).unwrap();
+            assert_eq!(first.to_bits(), again.to_bits(), "{}: {color:?}", M::NAME);
         }
     }
-
-    let plain = M::compute(&pair[0], &pair[1]).unwrap();
-    let largest = M::compute(&with(&pair[0], 65_504.0), &with(&pair[1], 65_504.0)).unwrap();
-    assert!(
-        (largest - plain).abs() <= 0.1 * (plain - M::IDENTITY_SCORE).abs(),
-        "{}: one shared sample moved the score from {plain} to {largest}",
-        M::NAME,
-    );
 }
 
 /// More distortion must never improve the score.
@@ -1250,17 +1335,28 @@ fn check_finite_and_bounded<F: Fixture, M: Metric<F>>() {
     }
 }
 
-/// For RGBA formats, changing only the alpha channel must not change the score.
-fn check_alpha_ignored<F: Fixture, M: Metric<F>>() {
+/// Changing only the alpha channel must worsen the score of a metric that blends
+/// it, and leave that of any other perfect.
+fn check_alpha<F: Fixture, M: Metric<F>>() {
     let base = F::base(24, 24);
     if let Some(variant) = F::alpha_variant(&base) {
-        let score = M::compute(&base, &variant).unwrap();
-        assert!(
-            matches_identity(M::IDENTITY_SCORE, score),
-            "{} [{}]: changing only the alpha channel changed the score to {score}",
-            M::NAME,
-            fmt_name::<F>(),
-        );
+        for (a, b) in [(&base, &variant), (&variant, &base)] {
+            let score = M::compute(a, b).unwrap();
+            let as_expected = if M::IGNORES_ALPHA {
+                matches_identity(M::IDENTITY_SCORE, score)
+            } else {
+                strictly_better(M::HIGHER_IS_BETTER, M::IDENTITY_SCORE, score)
+            };
+            assert!(
+                as_expected,
+                "{} [{}]: changing only the alpha channel gave {score}",
+                M::NAME,
+                fmt_name::<F>(),
+            );
+        }
+        // Transparency that both images share is no difference.
+        let score = M::compute(&variant, &variant).unwrap();
+        assert!(matches_identity(M::IDENTITY_SCORE, score), "{score}");
     }
 }
 

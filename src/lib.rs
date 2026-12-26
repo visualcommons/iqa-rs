@@ -22,12 +22,14 @@
 //! | PSNR, SSIM, DSSIM, MS-SSIM, IW-SSIM | Any color. The `Luma709` modes need BT.709 primaries |
 //! | PSNR-HVS-M | SDR and gamma-encoded, so not PQ, HLG, or linear. Its `Luma709` mode needs BT.709 primaries |
 //! | CIEDE2000 | SDR, so not PQ or HLG |
-//! | SSIMULACRA2, Butteraugli | sRGB |
+//! | SSIMULACRA2 | SDR, so not PQ or HLG |
+//! | Butteraugli | SDR, PQ, and HLG with a known peak luminance |
 //!
 //! PSNR and the SSIM family score samples as they are encoded. On PQ or HLG that
 //! compares code values and is not a perceptual HDR score.
 //!
-//! Every metric ignores alpha.
+//! SSIMULACRA2 and Butteraugli blend images with alpha on a dark and on a bright
+//! background, as their reference tools do. The other metrics ignore alpha.
 //!
 //! Decoding external image formats into an [`Image`] is out of scope: callers
 //! build one directly from a sample buffer.
