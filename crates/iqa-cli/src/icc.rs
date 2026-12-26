@@ -423,7 +423,10 @@ mod profile {
         fn other_matrix_profiles_get_their_own_primaries() {
             let color = from_icc(file!("AppleCompat-v4"), false).unwrap();
             assert_eq!(color.transfer(), TransferFunction::Gamma(1.8));
-            let p = color.primaries();
+            assert_apple_rgb(color.primaries());
+        }
+
+        fn assert_apple_rgb(p: Primaries) {
             let found = [p.red(), p.green(), p.blue(), p.white()];
             let expected = [
                 (0.625, 0.340),
@@ -525,6 +528,27 @@ mod profile {
             table(
                 (0..1024).map(|i| ((f64::from(i) / 1023.0).powf(gamma) * 65_535.0).round() as u16),
             )
+        }
+
+        /// Apple RGB as in version 2 profiles, which state the white of the display
+        /// and not how they adapted it.
+        #[test]
+        fn without_chad_the_adaptation_is_undone_from_the_media_white() {
+            // From <http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html>,
+            // adapted to D50 with the Bradford transform.
+            const APPLE: [[f64; 3]; 3] = [
+                [0.4755678, 0.2551812, 0.0184697],
+                [0.3396722, 0.6725693, 0.1133771],
+                [0.1489800, 0.0722496, 0.6933632],
+            ];
+            let mut tags = matrix(APPLE, same(table([461])));
+            tags.push((b"wtpt", xyz([0.95047, 1.0, 1.08883])));
+            let mut icc = build(b"RGB ", &tags);
+            icc[8] = 2;
+
+            let color = from_icc(&icc, false).unwrap();
+            assert_eq!(color.transfer(), TransferFunction::Gamma(461.0 / 256.0));
+            assert_apple_rgb(color.primaries());
         }
 
         #[test]
