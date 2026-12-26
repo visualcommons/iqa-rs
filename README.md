@@ -899,8 +899,8 @@ fails too: land another change on `master`, and the version is published from th
 If attaching the archives fails, the crates are already published. Re-run the failed jobs:
 that uploads the same archives again. Re-running all jobs works too, and builds them anew.
 A release that already has its `SHA256SUMS` is never changed. Do this in the run that
-merging the release PR started, because later pushes do not touch a release made from an
-earlier commit.
+published the release (after a merge commit, the run of the merge commit), because later
+pushes do not touch a release made from an earlier commit.
 
 If `iqa-cli` is on crates.io but has no tag or GitHub release, release-plz does not create them
 any more, and `Attach binaries` fails after every later push. Create them at the commit
