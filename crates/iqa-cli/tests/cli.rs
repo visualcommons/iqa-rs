@@ -1,0 +1,463 @@
+//! Runs the built `iqa-cli` on files and checks what it prints.
+//!
+//! The scores of the reference tools come from the same files. Most are fixtures of
+//! the `iqa` crate. The rest are made here, by giving those other color chunks or
+//! fewer bits; [`write_files`] saves them for the tools.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+type Bytes = Vec<u8>;
+
+/// A file of this crate's fixtures.
+fn own(name: &str) -> Bytes {
+    read(&Path::new("tests/fixtures").join(name))
+}
+
+/// A SSIMULACRA2 fixture of the `iqa` crate.
+fn shared(name: &str) -> Bytes {
+    read(&Path::new("../../tests/fixtures/ssimulacra2").join(name))
+}
+
+fn read(path: &Path) -> Bytes {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// A PNG chunk: length, type, data, and the CRC-32 of the last two.
+fn chunk(kind: &[u8; 4], data: &[u8]) -> Bytes {
+    let body = [kind, data].concat();
+    let crc = !body.iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |c, _| {
+            (c >> 1) ^ (0xEDB8_8320 * (c & 1))
+        })
+    });
+    let length = u32::try_from(data.len()).unwrap();
+    [&length.to_be_bytes()[..], &body, &crc.to_be_bytes()].concat()
+}
+
+/// An `iCCP` chunk. The profile is stored in a zlib stream without compression.
+fn iccp(profile: &[u8]) -> Bytes {
+    let length = u16::try_from(profile.len()).unwrap();
+    let (a, b) = profile.iter().fold((1u32, 0u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    let data = [
+        &b"profile\0\0\x78\x01\x01"[..],
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        profile,
+        &(b << 16 | a).to_be_bytes(),
+    ];
+    chunk(b"iCCP", &data.concat())
+}
+
+fn cicp(codes: [u8; 4]) -> Bytes {
+    chunk(b"cICP", &codes)
+}
+
+/// The PNG with `color` in place of the color chunks it has.
+fn recolor(png: &[u8], color: &[u8]) -> Bytes {
+    let (header, mut rest) = png.split_at(33);
+    let mut out = [header, color].concat();
+    while !rest.is_empty() {
+        let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        let (chunk, tail) = rest.split_at(length + 12);
+        if ![b"cHRM", b"gAMA"]
+            .iter()
+            .any(|kind| chunk[4..].starts_with(*kind))
+        {
+            out.extend(chunk);
+        }
+        rest = tail;
+    }
+    out
+}
+
+/// The 16-bit PPM fixture `name` with only its highest `bits`.
+fn fewer_bits(name: &str, bits: u32) -> Bytes {
+    let file = shared(name);
+    let header = b"P6\n61 43\n65535\n";
+    let samples = file.strip_prefix(header).unwrap();
+    let mut out = format!("P6\n61 43\n{}\n", (1 << bits) - 1).into_bytes();
+    let (pairs, _) = samples.as_chunks::<2>();
+    out.extend(
+        pairs
+            .iter()
+            .flat_map(|&pair| (u16::from_be_bytes(pair) >> (16 - bits)).to_be_bytes()),
+    );
+    out
+}
+
+/// A pair of files, with the scores the reference tools give it.
+struct Case {
+    label: &'static str,
+    extension: &'static str,
+    reference: Bytes,
+    distorted: Bytes,
+    args: &'static [&'static str],
+    /// `ssimulacra2` 2.1. It does not read `cICP`, so those cases have none.
+    ssimulacra2: Option<f64>,
+    /// `butteraugli_main` of libjxl 0.8.2, built with lcms2: the 3-norm. For PQ
+    /// and HLG it was given the intensity target.
+    butteraugli: Option<f64>,
+}
+
+fn cases() -> Vec<Case> {
+    let case = |label, extension, make: &dyn Fn(&str) -> Bytes| Case {
+        label,
+        extension,
+        reference: make("ref"),
+        distorted: make("dist"),
+        args: &[],
+        ssimulacra2: None,
+        butteraugli: None,
+    };
+    let as_is =
+        |label: &'static str| case(label, "png", &|side| shared(&format!("{label}_{side}.png")));
+    let png = |label, base: &str, color: Bytes| {
+        case(label, "png", &|side| {
+            recolor(&shared(&format!("{base}_{side}.png")), &color)
+        })
+    };
+    let icc = |name: &str| iccp(&own(&format!("icc/{name}.icc")));
+    // In `base`: `p3` has 8-bit RGB, `bt2020` 16-bit RGB, `alpha` 8-bit RGBA, and
+    // `p3_alpha` 16-bit RGBA.
+    vec![
+        as_is("p3"),
+        as_is("adobe"),
+        as_is("bt2020"),
+        as_is("prophoto"),
+        as_is("linear"),
+        as_is("alpha"),
+        as_is("p3_alpha"),
+        png("icc_p3", "p3", icc("DisplayP3-v4")),
+        png("icc_adobe", "bt2020", icc("AdobeCompat-v2")),
+        png("icc_p3_alpha", "p3_alpha", icc("DisplayP3Compat-v4")),
+        png("cicp_p3", "p3", cicp([12, 13, 0, 1])),
+        png("cicp_pq", "bt2020", cicp([9, 16, 0, 1])),
+        png("cicp_pq_alpha", "p3_alpha", cicp([9, 16, 0, 1])),
+        Case {
+            args: &["--peak-luminance", "1000"],
+            ..png("cicp_hlg", "bt2020", cicp([9, 18, 0, 1]))
+        },
+        case("ten_bit", "ppm", &|side| {
+            fewer_bits(&format!("sixteen_bit_{side}.ppm"), 10)
+        }),
+        case("twelve_bit", "ppm", &|side| {
+            fewer_bits(&format!("sixteen_bit_{side}.ppm"), 12)
+        }),
+        case("jpeg", "jpg", &|side| own(&format!("p3_{side}.jpg"))),
+    ]
+}
+
+/// A new directory for the files of one test, removed when dropped.
+struct Files(PathBuf);
+
+impl Files {
+    fn new(test: &str) -> Self {
+        let name = format!("iqa-cli-{test}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn add(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// Runs the CLI on two files with this content.
+    fn run(&self, reference: &[u8], distorted: &[u8], args: &[&str]) -> Output {
+        let reference = self.add("reference", reference);
+        let distorted = self.add("distorted", distorted);
+        run(&reference, &distorted, args)
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Output {
+    success: bool,
+    /// `Null` where nothing was printed.
+    json: Value,
+    stderr: String,
+}
+
+fn run(reference: &Path, distorted: &Path, args: &[&str]) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_iqa-cli"))
+        .arg("-r")
+        .arg(reference)
+        .arg("-d")
+        .arg(distorted)
+        .args(args)
+        .output()
+        .unwrap();
+    Output {
+        success: output.status.success(),
+        json: serde_json::from_slice(&output.stdout).unwrap_or_default(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+#[test]
+fn scores_match_the_reference_tools() {
+    let files = Files::new("reference");
+    let mut misses = Vec::new();
+    for case in cases() {
+        let output = files.run(&case.reference, &case.distorted, case.args);
+        let label = case.label;
+        assert!(output.success, "{label}: {}", output.stderr);
+        for (metric, golden, tolerance) in [
+            ("ssimulacra2", case.ssimulacra2, 0.025),
+            ("butteraugli", case.butteraugli, 1e-4),
+        ] {
+            let Some(golden) = golden else { continue };
+            // Decoders may round JPEG samples differently.
+            let tolerance = if label == "jpeg" { 0.05 } else { tolerance };
+            let ours = output.json[metric].as_f64().unwrap_or(f64::NAN);
+            let delta = (ours - golden).abs();
+            eprintln!("{label} {metric}: ours={ours:.8} tool={golden} (Δ={delta:.1e})");
+            if delta > tolerance || delta.is_nan() {
+                misses.push((label, metric));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "further off than allowed: {misses:?}");
+}
+
+/// `p3_ref.png` with another color.
+fn colored(color: Bytes) -> Bytes {
+    recolor(&shared("p3_ref.png"), &color)
+}
+
+#[test]
+fn files_without_color_are_scored_as_srgb_with_a_note() {
+    let files = Files::new("undeclared");
+    let output = files.run(
+        &colored(vec![]),
+        &colored(chunk(b"sRGB", &[0])),
+        &["-m", "psnr"],
+    );
+    assert!(output.success);
+    assert_eq!(output.json, json!({ "psnr": "Infinity" }));
+    let notes: Vec<_> = output.stderr.lines().collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("reference declares no color; treated as sRGB"));
+}
+
+#[test]
+fn one_refusal_does_not_discard_the_other_scores() {
+    let files = Files::new("refusal");
+    let [reference, distorted] = ["bt2020_ref.png", "bt2020_dist.png"]
+        .map(|name| recolor(&shared(name), &cicp([9, 16, 0, 1])));
+    let refused = ["ciede2000", "psnr-hvs-m", "ssimulacra2"];
+
+    // Without `--metric`, some refusals are to be expected.
+    let all = files.run(&reference, &distorted, &[]);
+    assert!(all.success, "{}", all.stderr);
+    let scores = all.json.as_object().unwrap();
+    assert_eq!(scores.len(), 9);
+    for (metric, score) in scores {
+        if refused.contains(&metric.as_str()) {
+            let reason = score["error"].as_str().unwrap();
+            assert!(reason.contains("cannot score this color"), "{reason}");
+        } else {
+            assert!(score.is_f64(), "{metric}: {score}");
+        }
+    }
+
+    let named = files.run(&reference, &distorted, &["-m", "psnr,ssimulacra2"]);
+    assert!(!named.success);
+    assert_eq!(named.json["psnr"], all.json["psnr"]);
+    assert_eq!(named.json["ssimulacra2"], all.json["ssimulacra2"]);
+    assert_eq!(named.stderr, "error: not scored: ssimulacra2\n");
+}
+
+#[test]
+fn a_run_without_any_score_fails() {
+    let files = Files::new("unscored");
+    let linear = colored(cicp([9, 16, 0, 1]));
+    let output = files.run(&linear, &linear, &["-m", "ssimulacra2"]);
+    assert!(!output.success);
+    assert!(output.json["ssimulacra2"]["error"].is_string());
+}
+
+#[test]
+fn hlg_needs_a_peak_luminance_for_butteraugli_only() {
+    let files = Files::new("hlg");
+    let hlg = colored(cicp([9, 18, 0, 1]));
+    let output = files.run(&hlg, &hlg, &["-m", "psnr,butteraugli"]);
+    assert!(!output.success);
+    assert_eq!(output.json["psnr"], "Infinity");
+    let reason = output.json["butteraugli"]["error"].as_str().unwrap();
+    assert!(reason.contains("peak luminance"), "{reason}");
+
+    let args = ["-m", "butteraugli", "--peak-luminance", "1000"];
+    assert!(files.run(&hlg, &hlg, &args).success);
+}
+
+#[test]
+fn images_of_different_colors_are_not_compared() {
+    let files = Files::new("mismatch");
+    let (p3, srgb) = (shared("p3_ref.png"), colored(chunk(b"sRGB", &[0])));
+    let output = files.run(&p3, &srgb, &["-m", "psnr"]);
+    assert!(!output.success);
+    assert_eq!(output.json, Value::Null);
+    assert!(output.stderr.contains("different colors"));
+
+    let output = files.run(&p3, &srgb, &["-m", "psnr", "--color", "srgb"]);
+    assert!(output.success);
+    assert_eq!(output.json["psnr"], "Infinity");
+    let replaced = "reference declares";
+    assert_eq!(output.stderr.lines().count(), 1, "{}", output.stderr);
+    assert!(output.stderr.contains(replaced), "{}", output.stderr);
+}
+
+/// Three ways to declare Display P3 are the same color.
+#[test]
+fn declarations_of_one_color_agree() {
+    let files = Files::new("agree");
+    let icc = iccp(&own("icc/DisplayP3-v4.icc"));
+    // Of several chunks, `cICP` counts the most and `gAMA` the least.
+    let both = [
+        &cicp([12, 13, 0, 1]),
+        &iccp(&own("icc/AdobeCompat-v2.icc"))[..],
+    ]
+    .concat();
+    let over_gama = [&chunk(b"gAMA", &100_000u32.to_be_bytes()), &icc[..]].concat();
+    for (a, b) in [(&icc, cicp([12, 13, 0, 1])), (&both, over_gama)] {
+        let output = files.run(&colored(a.clone()), &colored(b), &["-m", "psnr"]);
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stderr, "");
+    }
+}
+
+#[test]
+fn unusable_colors_are_errors_unless_one_is_stated() {
+    let files = Files::new("unusable");
+    let mut damaged = iccp(&own("icc/DisplayP3-v4.icc"));
+    // Not a zlib header. The checksum of the chunk has to match for it to be read.
+    damaged = chunk(
+        b"iCCP",
+        &[&damaged[8..18], b"\0\0", &damaged[20..damaged.len() - 4]].concat(),
+    );
+    for (color, reason) in [
+        (iccp(&own("icc/ProPhoto-v4.icc")), "not a transfer function"),
+        (iccp(b"not a profile"), "cannot be read"),
+        (damaged, "iCCP chunk is damaged"),
+        (cicp([9, 16, 0, 0]), "limited-range"),
+        (cicp([2, 2, 0, 1]), "primaries 2 are not supported"),
+        (chunk(b"gAMA", &[0; 4]), "gAMA chunk is damaged"),
+        (chunk(b"cHRM", &[0; 32]), "cHRM chunk is invalid"),
+    ] {
+        let file = colored(color);
+        let output = files.run(&file, &file, &["-m", "psnr"]);
+        assert!(!output.success, "{reason}: {}", output.json);
+        assert!(output.stderr.contains(reason), "{}", output.stderr);
+        assert!(output.stderr.contains("--color"), "{}", output.stderr);
+
+        let output = files.run(&file, &file, &["-m", "psnr", "--color", "srgb"]);
+        assert!(output.success, "{}", output.stderr);
+        assert!(output.stderr.contains(reason), "{}", output.stderr);
+    }
+}
+
+/// A JPEG segment.
+fn segment(marker: u8, data: &[u8]) -> Bytes {
+    let length = u16::try_from(data.len() + 2).unwrap();
+    [&[0xFF, marker], &length.to_be_bytes()[..], data].concat()
+}
+
+/// The JPEG with `extra` after its start-of-image marker.
+fn insert(jpeg: &[u8], extra: &[u8]) -> Bytes {
+    [&jpeg[..2], extra, &jpeg[2..]].concat()
+}
+
+#[test]
+fn gain_maps_are_noted() {
+    let files = Files::new("gain-map");
+    let jpeg = own("p3_ref.jpg");
+    let xmp =
+        b"http://ns.adobe.com/xap/1.0/\0<x xmlns:hdrgm=\"http://ns.adobe.com/hdr-gain-map/1.0/\"/>";
+    let iso = b"urn:iso:std:iso:ts:21496:-1\0\0\0\0\0";
+    // Apple describes the map in the metadata of an image that follows the main one.
+    let apple = [&jpeg[..], b"<a>urn:com:apple:photo:2020:aux:hdrgainmap</a>"].concat();
+    for with_map in [
+        insert(&jpeg, &segment(0xE1, xmp)),
+        insert(&jpeg, &segment(0xE2, iso)),
+        apple,
+        colored([cicp([12, 13, 0, 1]), chunk(b"gmAP", &[0; 4])].concat()),
+    ] {
+        let output = files.run(&with_map, &with_map, &["-m", "psnr"]);
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.stderr.matches("has an HDR gain map").count(), 2);
+    }
+    assert_eq!(files.run(&jpeg, &jpeg, &["-m", "psnr"]).stderr, "");
+}
+
+#[test]
+fn cmyk_and_incomplete_profiles_in_jpeg_files_are_refused() {
+    let files = Files::new("jpeg");
+    let jpeg = own("p3_ref.jpg");
+    // The first of two parts, in a file whose own profile claims to be complete.
+    let icc = jpeg
+        .windows(12)
+        .position(|w| w == b"ICC_PROFILE\0")
+        .unwrap();
+    let mut incomplete = jpeg.clone();
+    incomplete[icc + 13] = 2;
+    let output = files.run(&incomplete, &incomplete, &["-m", "psnr"]);
+    assert!(
+        output.stderr.contains("ICC profile is incomplete"),
+        "{}",
+        output.stderr
+    );
+
+    let cmyk = own("cmyk.jpg");
+    let output = files.run(&cmyk, &cmyk, &["-m", "psnr"]);
+    assert!(!output.success);
+    assert!(output.stderr.contains("CMYK"), "{}", output.stderr);
+}
+
+/// The RGB samples of the two files are the same, and only one has alpha.
+#[test]
+fn an_image_without_alpha_is_opaque() {
+    let files = Files::new("alpha");
+    let (rgb, rgba) = (shared("odd_rect_ref.ppm"), shared("alpha_ref.png"));
+    let output = files.run(&rgb, &rgba, &["-m", "psnr,ssimulacra2"]);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.json["psnr"], "Infinity");
+    assert!(output.json["ssimulacra2"].as_f64().unwrap() < 90.0);
+}
+
+#[test]
+fn files_of_other_formats_are_refused() {
+    let files = Files::new("formats");
+    for bytes in [&b""[..], b"GIF89a", b"P8 1 1 255\n0"] {
+        let output = files.run(bytes, bytes, &[]);
+        assert!(!output.success);
+        assert!(output.stderr.contains("not a PNG, JPEG, or PNM file"));
+    }
+}
+
+/// Saves the files of [`cases`] to the directory in `IQA_CLI_FILES`.
+#[test]
+#[ignore = "writes files for the reference tools"]
+fn write_files() {
+    let dir = PathBuf::from(std::env::var_os("IQA_CLI_FILES").expect("IQA_CLI_FILES is not set"));
+    for case in cases() {
+        for (side, bytes) in [("ref", case.reference), ("dist", case.distorted)] {
+            let name = format!("{}_{side}.{}", case.label, case.extension);
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
+}
