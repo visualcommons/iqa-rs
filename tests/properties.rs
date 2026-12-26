@@ -18,6 +18,7 @@
         feature = "psnr-hvs-m",
         feature = "ciede2000",
         feature = "delta-e-itp",
+        feature = "pu21",
         feature = "ssimulacra2",
         feature = "butteraugli"
     )),
@@ -186,6 +187,42 @@ mod delta_e_itp_pq {
 mod delta_e_itp_hlg {
     use super::*;
     property_matrix!(DeltaEItpHlg);
+}
+
+#[cfg(feature = "pu21")]
+mod pu21_psnr_rgb_averaged_sdr {
+    use super::*;
+    property_matrix!(Pu21PsnrRgbSdr);
+}
+
+#[cfg(feature = "pu21")]
+mod pu21_psnr_rgb_averaged_pq {
+    use super::*;
+    property_matrix!(Pu21PsnrRgbPq);
+}
+
+#[cfg(feature = "pu21")]
+mod pu21_psnr_luminance_hlg {
+    use super::*;
+    property_matrix!(Pu21PsnrLuminanceHlg);
+}
+
+#[cfg(feature = "pu21")]
+mod pu21_ssim_sdr {
+    use super::*;
+    property_matrix!(Pu21SsimSdr);
+}
+
+#[cfg(feature = "pu21")]
+mod pu21_ssim_pq {
+    use super::*;
+    property_matrix!(Pu21SsimPq);
+}
+
+#[cfg(feature = "pu21")]
+mod pu21_ssim_hlg {
+    use super::*;
+    property_matrix!(Pu21SsimHlg);
 }
 
 #[cfg(feature = "ssimulacra2")]

@@ -23,11 +23,13 @@
 //! | PSNR-HVS-M | SDR and gamma-encoded, so not PQ, HLG, or linear. Its `Luma709` mode needs BT.709 primaries |
 //! | CIEDE2000 | SDR, so not PQ or HLG |
 //! | ΔE ITP | PQ, and SDR and HLG with a known peak luminance |
+//! | PU21-PSNR, PU21-SSIM | PQ, and SDR and HLG with a known peak luminance |
 //! | SSIMULACRA2 | SDR, so not PQ or HLG |
 //! | Butteraugli | SDR, PQ, and HLG with a known peak luminance |
 //!
 //! PSNR and the SSIM family score samples as they are encoded. On PQ or HLG that
-//! compares code values and is not a perceptual HDR score.
+//! compares code values and is not a perceptual HDR score. PU21-PSNR and PU21-SSIM
+//! compare light in a perceptually uniform encoding instead.
 //!
 //! SSIMULACRA2 and Butteraugli blend images with alpha on a dark and on a bright
 //! background, as their reference tools do. The other metrics ignore alpha.
@@ -75,6 +77,9 @@
 //!   CIE's perceptual color difference in CIELAB (D65), mean-pooled.
 //! - `delta-e-itp` *(default)* — ΔE ITP (ITU-R BT.2124), a native implementation of
 //!   the ITU's color difference for HDR and SDR television, mean-pooled.
+//! - `pu21` *(default)* — PU21-PSNR and PU21-SSIM (Mantiuk & Azimi 2021), native
+//!   implementations of PSNR and SSIM for HDR and SDR, computed on light in a
+//!   perceptually uniform encoding (and so enables `ssim`).
 //! - `ssimulacra2` *(default)* — SSIMULACRA2, bound via FFI to the vendored
 //!   C++ reference. Enabling it requires the `third_party/` git submodules and
 //!   a C++ toolchain; see the project README.
@@ -145,6 +150,11 @@ pub use ciede2000::{Ciede2000Options, ciede2000};
 mod delta_e_itp;
 #[cfg(feature = "delta-e-itp")]
 pub use delta_e_itp::{DeltaEItpOptions, delta_e_itp};
+
+#[cfg(feature = "pu21")]
+mod pu21;
+#[cfg(feature = "pu21")]
+pub use pu21::{Pu21PsnrMode, Pu21PsnrOptions, Pu21SsimOptions, pu21_psnr, pu21_ssim};
 
 #[cfg(feature = "ssimulacra2")]
 mod ssimulacra2;

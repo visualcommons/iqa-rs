@@ -798,6 +798,91 @@ delta_e_itp!(
     lit(ColorSpace::BT2100_HLG, 1000.0)
 );
 
+/// Defines a PU21 metric for images in one color, because it needs one of known
+/// luminance.
+macro_rules! pu21 {
+    ($token:ident, $name:literal, $error:literal, $identity:expr, $color:expr, $run:expr) => {
+        #[doc = concat!($name, ".")]
+        #[cfg(feature = "pu21")]
+        pub struct $token;
+
+        #[cfg(feature = "pu21")]
+        impl<F: PixelFormat> Metric<F> for $token {
+            const NAME: &'static str = $name;
+            const ERROR_NAME: &'static str = $error;
+            const IDENTITY_SCORE: f64 = $identity;
+            const HIGHER_IS_BETTER: bool = true;
+            const SYMMETRIC: bool = true;
+            // SSIM places its window on every pixel and repeats those at the edges.
+            const MIN_DIM: u32 = 1;
+            fn color() -> ColorSpace {
+                $color
+            }
+            fn supports(color: ColorSpace) -> bool {
+                color.peak_luminance().is_some()
+            }
+            fn compute_views(
+                reference: ImageView<'_, F>,
+                distorted: ImageView<'_, F>,
+            ) -> iqa::Result<f64> {
+                $run(reference, distorted)
+            }
+        }
+    };
+}
+
+pu21!(
+    Pu21PsnrRgbSdr,
+    "pu21-psnr (rgb-averaged, sdr)",
+    "PU21-PSNR",
+    f64::INFINITY,
+    lit(ColorSpace::SRGB, 100.0),
+    |r, d| iqa::pu21_psnr(r, d, iqa::Pu21PsnrOptions::default())
+);
+pu21!(
+    Pu21PsnrRgbPq,
+    "pu21-psnr (rgb-averaged, pq)",
+    "PU21-PSNR",
+    f64::INFINITY,
+    ColorSpace::BT2100_PQ,
+    |r, d| iqa::pu21_psnr(r, d, iqa::Pu21PsnrOptions::default())
+);
+pu21!(
+    Pu21PsnrLuminanceHlg,
+    "pu21-psnr (luminance, hlg)",
+    "PU21-PSNR",
+    f64::INFINITY,
+    lit(ColorSpace::BT2100_HLG, 1000.0),
+    |r, d| {
+        let options = iqa::Pu21PsnrOptions::new().with_mode(iqa::Pu21PsnrMode::Luminance);
+        iqa::pu21_psnr(r, d, options)
+    }
+);
+pu21!(
+    Pu21SsimSdr,
+    "pu21-ssim (sdr)",
+    "PU21-SSIM",
+    1.0,
+    lit(ColorSpace::SRGB, 100.0),
+    |r, d| iqa::pu21_ssim(r, d, iqa::Pu21SsimOptions::default())
+);
+pu21!(
+    Pu21SsimPq,
+    "pu21-ssim (pq)",
+    "PU21-SSIM",
+    1.0,
+    ColorSpace::BT2100_PQ,
+    |r, d| iqa::pu21_ssim(r, d, iqa::Pu21SsimOptions::default())
+);
+pu21!(
+    Pu21SsimHlg,
+    "pu21-ssim (hlg)",
+    "PU21-SSIM",
+    1.0,
+    lit(ColorSpace::BT2100_HLG, 1000.0),
+    |r, d| iqa::pu21_ssim(r, d, iqa::Pu21SsimOptions::default())
+);
+
 /// SSIMULACRA2.
 #[cfg(feature = "ssimulacra2")]
 pub struct Ssim2;

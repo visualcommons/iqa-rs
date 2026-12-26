@@ -14,10 +14,11 @@ materials — have them in one place.
 
 The full, verbatim license text of each component ships alongside its sources under
 `third_party/<component>/` (paths given per entry). Pure-Rust metrics (`psnr`, `ssim`,
-`dssim`, `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `delta-e-itp`) link none of this
-native code.
-`iw-ssim` does contain Rust code ported from matlabPyrTools, and `psnr-hvs-m` code ported
-from `psnrhvsm.m`; the full notices of both are in the last two entries below.
+`dssim`, `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `delta-e-itp`, `pu21`) link none of
+this native code.
+`iw-ssim` does contain Rust code ported from matlabPyrTools, `pu21` code ported from PU21, and
+`psnr-hvs-m` code ported from `psnrhvsm.m`; their full notices are in the last three entries
+below.
 
 > Note: the lcms2 submodule also contains GPL-3.0 plugins and IJG-licensed utilities, but
 > these are excluded from the published package (`Cargo.toml` `exclude`) and are never
@@ -128,6 +129,48 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## PU21
+
+The encoder in `src/pu21.rs` (the `pu21` feature, on by default) is a Rust port of the
+`banding_glare` variant of `pu21_encoder.m`, and the metrics there follow `pu21_metric.m`. No
+PU21 source file is bundled, so the full license text is reproduced here. The FSIM and VSI
+code in the PU21 repository, which has other owners, is not used.
+
+- Upstream: <https://github.com/gfxdisp/pu21>
+- License: BSD-3-Clause
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2021, Graphics and Displays group - University of Cambridge
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## PSNR-HVS-M (psnrhvsm.m)
