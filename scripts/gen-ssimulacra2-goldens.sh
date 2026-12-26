@@ -37,8 +37,9 @@
 #   macOS:  brew install cmake ninja highway little-cms2 jpeg-turbo libpng
 #   Debian: sudo apt install cmake ninja-build libhwy-dev liblcms2-dev \
 #                            libjpeg-dev libpng-dev
-# The printed scores do not depend on the platform to 8 decimals: Highway 1.2 on
-# x86-64 (at -O0 and -O3) and Highway 1.4 with lcms2 2.19 gave the same goldens.
+# The goldens came out the same to 8 decimals with Highway 1.2 and lcms2 2.16 as
+# with Highway 1.4 and lcms2 2.19. A CPU without fused multiply-add shifts them in
+# the third decimal, inside the test's tolerance.
 
 set -euo pipefail
 

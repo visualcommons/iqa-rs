@@ -65,6 +65,22 @@ const GOLDENS: &[(&str, f64)] = &[
     ("sixteen_bit", 33.54039265),
 ];
 
+/// About twice the largest difference measured, for compilers and targets not
+/// measured. Most of it is not SIMD: libjxl's loader scales a sample by the `f32`
+/// reciprocal of its maximum and we divide, which moves some inputs by one unit in
+/// the last place, and SSIMULACRA2 amplifies that. With the tool's own pixels our
+/// binding gives the goldens to all 8 digits. The rest is the SIMD target Highway
+/// picks at run time. Largest |ours - golden| over the cases:
+///
+/// | Target                               | -O0    | optimized |
+/// |--------------------------------------|--------|-----------|
+/// | x86-64 AVX-512                       | 0.0059 | 0.0059    |
+/// | x86-64 AVX2                          | 0.0059 | 0.0059    |
+/// | x86-64 SSE4                          | 0.0050 | -         |
+/// | x86-64 SSE2                          | 0.0050 | 0.0050    |
+/// | aarch64 NEON, SVE2-128 (emulated)    | 0.0059 | -         |
+const TOLERANCE: f64 = 0.01;
+
 #[test]
 fn matches_cloudinary_ssimulacra2() {
     for &(label, ref_ppm, dist_ppm) in CASES {
@@ -72,18 +88,12 @@ fn matches_cloudinary_ssimulacra2() {
             .unwrap_or_else(|e| panic!("{label}: ssimulacra2 errored: {e}"));
         let golden = golden(label);
 
-        // 1% relative + a small absolute floor. The slack is for cross-target
-        // floating-point / SIMD divergence (goldens were generated on one CPU;
-        // CI runs another, and libjxl dispatches SIMD per target via Highway).
-        // A wrong color tag / missing gamma / transposed packing would shift the
-        // value by many points — far outside this band.
-        let tol = 1e-3 + 0.01 * golden.abs();
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
         eprintln!("{label}: ours={ours:.9} cloudinary={golden:.6} (Δ={delta:.2e})");
         assert!(
-            delta <= tol,
-            "{label}: ours={ours:.6} cloudinary={golden:.6} (|Δ|={delta:.6} > tol={tol:.6})",
+            delta <= TOLERANCE,
+            "{label}: ours={ours:.9} cloudinary={golden:.8} (|Δ|={delta:.2e} > {TOLERANCE:e})",
         );
     }
 }

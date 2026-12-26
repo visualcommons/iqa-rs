@@ -59,6 +59,20 @@ const GOLDENS: &[(&str, f64)] = &[
     ("sixteen_bit", 2.254897),
 ];
 
+/// About twice the largest difference measured, for compilers and targets not
+/// measured. The goldens come from x86-64 with AVX-512; Highway picks the SIMD
+/// target at run time, and a target without fused multiply-add rounds
+/// differently. Largest |ours - golden| over the cases:
+///
+/// | Target                               | -O0     | optimized |
+/// |--------------------------------------|---------|-----------|
+/// | x86-64 AVX-512                       | 2.7e-6  | 2.7e-6    |
+/// | x86-64 AVX2                          | 2.7e-6  | 2.7e-6    |
+/// | x86-64 SSE4                          | 2.04e-5 | -         |
+/// | x86-64 SSE2                          | 2.04e-5 | 2.04e-5   |
+/// | aarch64 NEON, SVE2-128 (emulated)    | 2.7e-6  | -         |
+const TOLERANCE: f64 = 5e-5;
+
 #[test]
 fn matches_libjxl_butteraugli_main() {
     for &(label, ref_ppm, dist_ppm) in CASES {
@@ -66,18 +80,12 @@ fn matches_libjxl_butteraugli_main() {
             .unwrap_or_else(|e| panic!("{label}: butteraugli errored: {e}"));
         let golden = golden(label);
 
-        // 1% relative + a small absolute floor. The slack is for cross-target
-        // floating-point / SIMD divergence (goldens were generated on one CPU;
-        // CI runs another, and libjxl dispatches SIMD per target via Highway).
-        // A wrong color tag / missing gamma would shift the value by tens of
-        // percent — far outside this band.
-        let tol = 1e-3 + 0.01 * golden;
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
         eprintln!("{label}: ours={ours:.9} libjxl-3-norm={golden:.6} (Δ={delta:.2e})");
         assert!(
-            delta <= tol,
-            "{label}: ours={ours:.6} libjxl 3-norm={golden:.6} (|Δ|={delta:.6} > tol={tol:.6})",
+            delta <= TOLERANCE,
+            "{label}: ours={ours:.9} libjxl-3-norm={golden:.8} (|Δ|={delta:.2e} > {TOLERANCE:e})",
         );
     }
 }
