@@ -277,6 +277,9 @@ this repository by its release workflow:
 gh attestation verify "$name.tar.gz" --repo visualcommons/iqa-rs
 ```
 
+The attestation names the commit that the archive was built from. That can be the merge commit of
+the release PR while the release tag points to the last commit of the PR; both have the same files.
+
 ### What the scores mean
 
 `--interpret` prints each score as an object that also has the description its source
@@ -813,22 +816,31 @@ skipped and nothing is published. To recover, re-run the failed jobs of that
 Release-plz workflow run, or land a fix on `master`: every push there runs the
 workflow again, and it publishes any version that is not yet on crates.io.
 
+The release PR can be squashed or merged with a merge commit. After a merge commit,
+release-plz publishes and tags the last commit of the PR, while the archives are built
+from the merge commit. If the two do not have the same files, because `master` had changes
+that the PR lacked, `Plan binaries` fails and nothing is published. A re-run
+fails too: land another change on `master`, and the version is published from there.
+
 If attaching the archives fails, the crates are already published. Re-run the failed jobs:
 that uploads the same archives again. Re-running all jobs works too, and builds them anew.
-A release that already has its `SHA256SUMS` is never changed. Do this in the run of the
-release commit, because later pushes do not touch a release made from an earlier commit.
+A release that already has its `SHA256SUMS` is never changed. Do this in the run that
+merging the release PR started, because later pushes do not touch a release made from an
+earlier commit.
 
 If `iqa-cli` is on crates.io but has no tag or GitHub release, release-plz does not create them
 any more, and `Attach binaries` fails after every later push. Create them at the commit
 that the crate was published from, which the crate itself names, and not at the latest one. Then
-re-run the failed jobs of that commit's own run, which GitHub allows for 30 days:
+re-run the failed jobs of the run that published it, which GitHub allows for 30 days. That
+is the run of the commit that merged the PR, and not always of the published commit:
 
 ```sh
 version=2.0.0
 commit=$(curl -sSf "https://static.crates.io/crates/iqa-cli/iqa-cli-$version.crate" |
   tar -xzO "iqa-cli-$version/.cargo_vcs_info.json" | jq -r .git.sha1)
 gh release create "iqa-cli-v$version" --target "$commit" --title "iqa-cli-v$version" --notes ""
-gh run list --workflow release-plz.yml --commit "$commit"    # prints the ID of the run
+merge=$(gh api "repos/visualcommons/iqa-rs/commits/$commit/pulls" --jq '.[0].merge_commit_sha // empty')
+gh run list --workflow release-plz.yml --commit "${merge:-$commit}"    # prints the ID of the run
 gh run rerun RUN_ID --failed
 ```
 

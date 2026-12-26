@@ -54,6 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: read # find the release PR that this commit merged
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       build: ${{ steps.plan.outputs.build }}
@@ -61,11 +62,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 2 # the parents of this commit too
           persist-credentials: false
-      # release-plz releases a version whose tag does not exist. A tag on this commit
-      # means that this is a re-run, which may still have to attach the archives.
+      # release-plz releases a version whose tag does not exist. After a merge commit of a
+      # release PR, it publishes and tags the last commit of the PR and not this one, so the
+      # archives, which are built from this commit, are only right if both have the same
+      # files. A tag on either means that this is a re-run, which may still have to attach
+      # the archives.
       - name: Compare the version with the tags
         id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
           if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+[-+.0-9A-Za-z]*$ ]]; then
@@ -76,7 +83,25 @@ jobs:
           # An annotated tag has a second line, for the commit that it points to.
           refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
           commit=$(tail -n 1 <<< "$refs" | cut -f 1)
-          if [ -z "$commit" ] || [ "$commit" = "$GITHUB_SHA" ]; then build=true; else build=false; fi
+          # The last commit of the PR, if this is a merge commit.
+          merged=$(git rev-parse --verify --quiet "$GITHUB_SHA^2" || true)
+          same_files=false
+          if [ -n "$merged" ] && git diff --quiet "$merged" "$GITHUB_SHA"; then same_files=true; fi
+          build=false
+          if [ -z "$commit" ]; then
+            if [ -n "$merged" ] && [ "$same_files" = false ]; then
+              # The question that release-plz asks, with its default prefix for branches.
+              release_pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                --jq 'map(select(.head.ref | startswith("release-plz-")))[0].head.sha // empty')
+              if [ "$release_pr" = "$merged" ]; then
+                echo "::error::release-plz would publish $merged, the last commit of the release PR, but the merge has other files, so the archives would not match the crate. Nothing was published. Land another change on master: its run publishes the version from there."
+                exit 1
+              fi
+            fi
+            build=true
+          elif [ "$commit" = "$GITHUB_SHA" ] || { [ "$commit" = "$merged" ] && [ "$same_files" = true ]; }; then
+            build=true
+          fi
           echo "$tag is at ${commit:-no commit}; build the archives: $build"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
@@ -151,13 +176,21 @@ jobs:
           # After a release that published the crate and then failed to create its tag, every
           # later push gets here too, so the commit to tag may not be the one of this run.
           if ! assets=$(gh release view "$TAG" --json assets --jq '.assets[].name'); then
-            echo "::error::cannot read the release $TAG. If it does not exist although this version of iqa-cli is on crates.io, create it and its tag at the commit that the crate was published from, which may not be the commit of this run: .cargo_vcs_info.json in the published crate names it. Then re-run the failed jobs of the Release-plz run of that commit. 'Releasing' in README.md has the commands."
+            echo "::error::cannot read the release $TAG. If it does not exist although this version of iqa-cli is on crates.io, create it and its tag at the commit that the crate was published from, which may not be the commit of this run: .cargo_vcs_info.json in the published crate names it. Then re-run the failed jobs of the Release-plz run of that commit or, if it is the last commit of a release PR, of the commit that merged the PR. 'Releasing' in README.md has the commands."
             exit 1
           fi
-          commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          released=$(gh api "repos/$GH_REPO/commits/$TAG" --jq '"\(.sha) \(.commit.tree.sha)"')
+          built=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '"\(.commit.tree.sha) \(.parents[1].sha // "")"')
+          read -r commit released_tree <<< "$released"
+          # `merged` is the last commit of the PR, if this is a merge commit. release-plz
+          # publishes and tags that one when it merges a release PR.
+          read -r built_tree merged <<< "$built"
           attach=false
-          if [ "$commit" != "$GITHUB_SHA" ]; then
-            echo "::notice::$TAG was released from $commit, whose own run attaches the archives"
+          if [ "$commit" != "$GITHUB_SHA" ] && [ "$commit" != "$merged" ]; then
+            echo "::notice::$TAG was released from $commit. The run of that commit, or of the commit that merged it, attaches the archives"
+          elif [ "$released_tree" != "$built_tree" ]; then
+            echo "::error::$TAG was released from $commit, whose files differ from those that the archives were built from, so they are not attached"
+            exit 1
           elif grep -x SHA256SUMS <<< "$assets"; then
             # Uploaded last, so the archives are there too. Users may have their checksums.
             echo "::notice::$TAG already has its archives"
