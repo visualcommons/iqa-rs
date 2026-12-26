@@ -302,8 +302,9 @@ fn scores_match_the_reference_tools() {
         let label = case.label;
         assert!(output.success, "{label}: {}", output.stderr);
         let &(_, ssimulacra2, butteraugli) = GOLDENS.iter().find(|g| g.0 == label).unwrap();
-        // As in the crate's own reference tests, except that JPEG decoders may round
-        // samples differently.
+        // Room for CPUs without fused multiply-add, as in the crate's own reference
+        // tests, and for the rounding of colors described below. JPEG decoders may
+        // round samples differently.
         let tolerance = if label == "jpeg" { 0.05 } else { 0.025 };
         // Relative. The tools take rounded numbers in color chunks and profiles at
         // face value: 55,556 in `gAMA` as an exponent of 1.79999, and not 1.8.

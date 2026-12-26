@@ -672,7 +672,13 @@ mod tests {
             assert_eq!(ours, hash, "{depth:?}");
 
             let rgb = img.view().to_rgb_f32_normalized();
-            assert!(rgb.chunks_exact(3).zip(&alpha).all(|(p, a)| p == [*a; 3]));
+            assert!(
+                rgb.as_chunks()
+                    .0
+                    .iter()
+                    .zip(&alpha)
+                    .all(|(p, a)| *p == [*a; 3])
+            );
         }
 
         // The storage type does not matter, only the depth.

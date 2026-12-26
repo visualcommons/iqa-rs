@@ -38,8 +38,8 @@
 #   Debian: sudo apt install cmake ninja-build libhwy-dev liblcms2-dev \
 #                            libjpeg-dev libpng-dev
 # The goldens came out the same to 8 decimals with Highway 1.2 and lcms2 2.16 as
-# with Highway 1.4 and lcms2 2.19. A CPU without fused multiply-add shifts them in
-# the third decimal, inside the test's tolerance.
+# with Highway 1.4 and lcms2 2.19. Run this on a CPU with fused multiply-add: one
+# without it shifts them by up to 0.01, more than the test allows on other CPUs.
 
 set -euo pipefail
 

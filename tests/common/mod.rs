@@ -21,6 +21,26 @@ pub use iqa::{
     RgbF32, Rgba8, Rgba16, RgbaF32,
 };
 
+/// Whether Highway, the SIMD library of the C++ metrics, picks a target with fused
+/// multiply-add on this CPU. Without it, their results round differently.
+pub fn has_fma() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Its AVX2 target needs these, and its smaller ones do not use FMA.
+        is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("bmi1")
+            && is_x86_feature_detected!("bmi2")
+            && is_x86_feature_detected!("f16c")
+            && is_x86_feature_detected!("lzcnt")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        // NEON always has it. Nothing else was measured.
+        cfg!(target_arch = "aarch64")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Sample-type helpers
 // ---------------------------------------------------------------------------

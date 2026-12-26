@@ -4,7 +4,7 @@
 //! Our FFI shim calls the vendored cloudinary `ComputeSSIMULACRA2`, so the metric
 //! is canonical *by construction* — but the Rust wrapper adds steps a
 //! property/relative test can't catch if they silently corrupt the number: color
-//! tagging, `/255` normalization, interleaved→planar packing, and the SIMD
+//! tagging, sample normalization, interleaved→planar packing, and the SIMD
 //! row-padding fill. This file pins the absolute values against the `ssimulacra2`
 //! reference tool built from the **exact cloudinary source we vendor**
 //! (`third_party/ssimulacra2/src`), on identical pixels.
@@ -151,65 +151,68 @@ const GOLDENS: &[(&str, f64)] = &[
     ("p3_alpha", -18.80655052),
 ];
 
-/// About twice the largest difference measured, for compilers and targets not
-/// measured. Most of it is not SIMD: libjxl's loader scales a sample by the `f32`
-/// reciprocal of its maximum and we divide, which moves some inputs by one unit in
-/// the last place, and SSIMULACRA2 amplifies that. With the tool's own pixels our
-/// binding gives the goldens to all 8 digits. The rest is the SIMD target Highway
-/// picks at run time. Largest |ours - golden| over [`CASES`]:
+/// How far a score may be from its golden, over [`CASES`] and over [`COLOR_CASES`].
+/// The goldens come from an x86-64 CPU with fused multiply-add. On any such CPU the
+/// scores are the tool's own to all 8 digits it prints. Largest difference:
 ///
-/// | Target                              | -O0    | optimized |
-/// |--------------------------------------|--------|-----------|
-/// | x86-64 AVX-512                       | 0.0059 | 0.0059    |
-/// | x86-64 AVX2                          | 0.0059 | 0.0059    |
-/// | x86-64 SSE4                          | 0.0050 | -         |
-/// | x86-64 SSE2                          | 0.0050 | 0.0050    |
-/// | aarch64 NEON, SVE2-128 (emulated)    | 0.0059 | 0.0059    |
-const TOLERANCE: f64 = if cfg!(target_env = "msvc") {
-    MSVC_TOLERANCE
+/// | Target                  | Compiler          | [`CASES`] | [`COLOR_CASES`] |
+/// |-------------------------|-------------------|-----------|-----------------|
+/// | x86-64 AVX-512          | GCC, Clang; both  | 4.1e-9    | 3.7e-9          |
+/// | x86-64 AVX2             | GCC; both         | 4.1e-9    | 3.7e-9          |
+/// | aarch64 NEON (emulated) | GCC -O0           | 4.1e-9    | 3.7e-9          |
+/// | aarch64 NEON (emulated) | GCC -O2           | 5.1e-5    | 9.9e-4          |
+/// | aarch64 NEON (emulated) | Clang; both       | 4.1e-9    | 9.3e-4          |
+///
+/// "Both" is -O0 and -O2. On aarch64 the compilers also fuse the multiplications and
+/// additions of code that does not use Highway. With `-ffp-contract=off`, Clang -O0
+/// gives the digits of x86-64 there too. The limits for aarch64 are about twice the
+/// largest difference.
+const TOLERANCES: [f64; 2] = if cfg!(target_arch = "aarch64") {
+    [1e-4, 2e-3]
 } else {
-    0.01
+    [1e-6, 1e-6]
 };
 
-/// MSVC's `cbrtf` returns libjxl's one `cbrtf` constant (in `enc_xyb.cc`) one unit
-/// in the last place above the correctly rounded value, which shifts every
-/// converted sample (#83). Applying that one change on Linux gives all six scores
-/// of the Windows CI job to 9 decimals. Largest |ours - golden|, and the case:
+/// The same without fused multiply-add. The rounding is then different in every
+/// conversion and blur, in the reference tool as well, and the metric amplifies it.
+/// About twice the largest difference measured, which is 0.0102 (`gradient_lo`) over
+/// [`CASES`] and 0.0104 (`prophoto`) over [`COLOR_CASES`], for both x86-64 SSE4 and
+/// SSE2 at -O0.
+const NO_FMA_TOLERANCE: f64 = 0.02;
+
+/// The same for MSVC. Its `cbrtf` returns libjxl's one `cbrtf` constant (in
+/// `enc_xyb.cc`) one unit in the last place above the correctly rounded value, which
+/// shifts every converted sample (#83). Largest difference with that one change
+/// applied on Linux, at -O0:
 ///
-/// | Target                     | -O0                  | optimized            |
-/// |----------------------------|----------------------|----------------------|
-/// | Windows CI                 | 0.0143 `gradient_lo` | -                    |
-/// | x86-64 AVX2, as described  | 0.0143 `gradient_lo` | 0.0143 `gradient_lo` |
-/// | x86-64 SSE4, as described  | 0.0088 `gradient_lo` | -                    |
-/// | x86-64 SSE2, as described  | 0.0088 `gradient_lo` | -                    |
-///
-/// The margin is smaller than above because this compiler is measured.
+/// | Target       | [`CASES`]              | [`COLOR_CASES`]     |
+/// |--------------|------------------------|---------------------|
+/// | x86-64 AVX2  | 0.0061 (`odd_rect`)    | 0.0074 (`p3`)       |
+/// | x86-64 SSE2  | 0.0087 (`sixteen_bit`) | 0.0119 (`prophoto`) |
 const MSVC_TOLERANCE: f64 = 0.02;
 
-/// The same for [`COLOR_CASES`], about twice the largest difference measured. A CPU
-/// without fused multiply-add rounds the color conversion differently, and the
-/// darkest images amplify that most. Largest |ours - golden|, all in `prophoto` but
-/// for the 0.0034 in `alpha`; "as described" is as for [`MSVC_TOLERANCE`]:
-///
-/// | Target                     | -O0    | optimized |
-/// |----------------------------|--------|-----------|
-/// | x86-64 AVX-512             | 0.0034 | 0.0034    |
-/// | x86-64 AVX2                | 0.0034 | -         |
-/// | x86-64 SSE4                | 0.0107 | -         |
-/// | x86-64 SSE2                | 0.0107 | 0.0107    |
-/// | x86-64 AVX2, as described  | 0.0023 | -         |
-/// | x86-64 SSE2, as described  | 0.0121 | -         |
-const COLOR_TOLERANCE: f64 = 0.025;
+/// The tolerances for [`CASES`] and [`COLOR_CASES`] with the compiler and the CPU this
+/// runs on.
+fn tolerances() -> [f64; 2] {
+    if cfg!(target_env = "msvc") {
+        [MSVC_TOLERANCE; 2]
+    } else if common::has_fma() {
+        TOLERANCES
+    } else {
+        [NO_FMA_TOLERANCE; 2]
+    }
+}
 
 #[test]
 fn matches_cloudinary_ssimulacra2() {
     // Scores every case before failing, so one run shows the whole spread of a
     // platform that is out of tolerance.
     let mut misses = Vec::new();
+    let [srgb_tolerance, color_tolerance] = tolerances();
     let srgb = CASES
         .iter()
-        .map(|&(l, r, d)| ((l, r, d, Chunks::NONE), TOLERANCE));
-    let color = COLOR_CASES.iter().map(|&case| (case, COLOR_TOLERANCE));
+        .map(|&(l, r, d)| ((l, r, d, Chunks::NONE), srgb_tolerance));
+    let color = COLOR_CASES.iter().map(|&case| (case, color_tolerance));
     for ((label, reference, distorted, chunks), tolerance) in srgb.chain(color) {
         let ours = score(reference, distorted, chunks.color())
             .unwrap_or_else(|e| panic!("{label}: ssimulacra2 errored: {e}"));
@@ -217,7 +220,7 @@ fn matches_cloudinary_ssimulacra2() {
 
         let delta = (ours - golden).abs();
         // Captured by default; surfaces with `--nocapture` (or on failure).
-        eprintln!("{label}: ours={ours:.9} cloudinary={golden:.6} (Δ={delta:.2e})");
+        eprintln!("{label}: ours={ours:.9} cloudinary={golden:.8} (Δ={delta:.2e})");
         if delta > tolerance || delta.is_nan() {
             misses.push((label, tolerance));
         }

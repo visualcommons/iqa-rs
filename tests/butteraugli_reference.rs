@@ -4,7 +4,7 @@
 //! Our FFI shim calls libjxl's `ButteraugliDistance` → `ComputeDistanceP`, so
 //! the metric is canonical *by construction* — but the Rust wrapper adds four
 //! steps that a property/relative test can't catch if they silently corrupt the
-//! number: color tagging, `/255` normalization, interleaved→planar packing,
+//! number: color tagging, sample normalization, interleaved→planar packing,
 //! and parameter wiring. This file pins the absolute values against libjxl
 //! **v0.8.2** (the version vendored under `third_party/`), on identical pixels.
 //!
@@ -108,36 +108,43 @@ const GOLDENS: &[(&str, f64)] = &[
     ("pq_alpha", 116.682191),
 ];
 
-/// About twice the largest difference measured, for compilers and targets not
-/// measured. The goldens come from x86-64 with AVX-512; Highway picks the SIMD
-/// target at run time, and a target without fused multiply-add rounds
-/// differently. Largest |ours - golden| over the cases:
+/// How far a distance may be from its golden, over [`CASES`] and over
+/// [`color_cases`], whose distances are up to 50 times as large. Each is about twice
+/// the largest difference measured on targets with fused multiply-add, of which up to
+/// 5e-7 is that the tool prints 6 decimals:
 ///
-/// | Target                               | -O0     | optimized |
-/// |--------------------------------------|---------|-----------|
-/// | x86-64 AVX-512                       | 2.7e-6  | 2.7e-6    |
-/// | x86-64 AVX2                          | 2.7e-6  | 2.7e-6    |
-/// | x86-64 SSE4                          | 2.04e-5 | -         |
-/// | x86-64 SSE2                          | 2.04e-5 | 2.04e-5   |
-/// | aarch64 NEON, SVE2-128 (emulated)    | 2.7e-6  | 2.8e-6    |
-const TOLERANCE: f64 = 5e-5;
+/// | Target                  | Compiler   | [`CASES`] | [`color_cases`]        |
+/// |-------------------------|------------|-----------|------------------------|
+/// | x86-64 AVX-512          | GCC, Clang | 3.5e-7    | 1.3e-6                 |
+/// | x86-64 AVX2             | GCC        | 3.3e-7    | 1.5e-6                 |
+/// | aarch64 NEON (emulated) | GCC        | 3.7e-7    | 1.2e-6                 |
+/// | aarch64 NEON (emulated) | Clang      | 9.2e-7    | 1.23e-5 (`pq_alpha`)   |
+///
+/// Each was measured at -O0 and -O2.
+const TOLERANCES: [f64; 2] = [2e-6, 3e-5];
 
-/// The same for [`color_cases`], whose distances are up to 50 times as large.
-/// Largest |ours - golden|: 1.5e-6 with AVX-512 or AVX2, and 3.13e-5 (`pq_alpha`)
-/// with SSE4 or SSE2.
-const COLOR_TOLERANCE: f64 = 1e-4;
+/// The same without fused multiply-add, where every conversion and blur rounds
+/// differently. Measured on x86-64 with SSE4 and with SSE2, at -O0: 2.13e-5
+/// (`solid_dist`) and 3.25e-5 (`pq_alpha`). MSVC has these too, as its differences
+/// have not been measured.
+const LOOSE_TOLERANCES: [f64; 2] = [5e-5, 1e-4];
 
 #[test]
 fn matches_libjxl_butteraugli_main() {
     // Scores every case before failing, so one run shows the whole spread of a
     // platform that is out of tolerance.
     let mut misses = Vec::new();
+    let [srgb_tolerance, color_tolerance] = if common::has_fma() && !cfg!(target_env = "msvc") {
+        TOLERANCES
+    } else {
+        LOOSE_TOLERANCES
+    };
     let srgb = CASES
         .iter()
-        .map(|&(l, r, d)| ((l, r, d, ColorSpace::SRGB), TOLERANCE));
+        .map(|&(l, r, d)| ((l, r, d, ColorSpace::SRGB), srgb_tolerance));
     let color = color_cases()
         .into_iter()
-        .map(|case| (case, COLOR_TOLERANCE));
+        .map(|case| (case, color_tolerance));
     for ((label, reference, distorted, color), tolerance) in srgb.chain(color) {
         let ours = score(reference, distorted, color)
             .unwrap_or_else(|e| panic!("{label}: butteraugli errored: {e}"));
