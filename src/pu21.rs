@@ -294,8 +294,9 @@ pub fn pu21_psnr<'a, F: PixelFormat>(
 ///
 /// The authors use the `ssim` function of MATLAB. It has the window and constants of
 /// [`ssim`](crate::ssim()), here with `L = 256`, but it also places the window on pixels
-/// near the edges, where it repeats the outermost pixels. So the mean is over every
-/// pixel, and the metric has no minimum size.
+/// near the edges. So the mean is over every pixel, and the metric has no minimum size.
+/// Where the window reaches past an edge, the outermost pixels are repeated. MATLAB does
+/// not document that; `tests/pu21_reference.rs` has the evidence.
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
