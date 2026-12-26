@@ -615,6 +615,9 @@ and by up to 0.0003 for PQ, whose decoding loses most digits. These differences 
   scores gray as the same image in RGB.
 - `iqa` refuses images that do not fit the display, PQ and HLG samples outside 0 to 1, and
   a side of a single pixel, on which the original fails.
+- `iqa` shows an HLG black pixel as black. Where the system gamma is below 1, as at a peak of
+  1001 cd/m² in a room of 3000 lux, the original multiplies zero by infinity for one and
+  fails, with an `IndexError` if it is in the reference and an `AssertionError` if not.
 
 [fcvvdp](https://github.com/halidecx/fcvvdp) 0.4.1, a rewrite in C, gives other scores, by
 0.01 to 0.02 JOD in the median of small random pairs and by more than 3 at most. All of

@@ -254,8 +254,10 @@ fn hlg_black_is_black_in_bright_light() {
     let [black, stripes] = [0, 255].map(|level| stripes(level, ColorSpace::BT2100_HLG));
     let options = CvvdpOptions::new(display);
     assert_eq!(cvvdp(&black, &black, options).unwrap(), 10.0);
+    // ColorVideoVDP 0.5.8 fails on black here. This is its score, in double precision, with
+    // samples of 1e-9 in place of black.
     let score = cvvdp(&black, &stripes, options).unwrap();
-    assert!(score.is_finite() && score < 10.0, "{score}");
+    assert!((score - 2.184_812_077_631).abs() < 1e-9, "{score}");
 }
 
 /// Black stripes, and between them stripes of the given level.
