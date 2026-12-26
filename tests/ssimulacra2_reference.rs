@@ -78,7 +78,7 @@ const GOLDENS: &[(&str, f64)] = &[
 /// | x86-64 AVX2                          | 0.0059 | 0.0059    |
 /// | x86-64 SSE4                          | 0.0050 | -         |
 /// | x86-64 SSE2                          | 0.0050 | 0.0050    |
-/// | aarch64 NEON, SVE2-128 (emulated)    | 0.0059 | -         |
+/// | aarch64 NEON, SVE2-128 (emulated)    | 0.0059 | 0.0059    |
 const TOLERANCE: f64 = 0.01;
 
 #[test]

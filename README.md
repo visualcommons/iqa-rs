@@ -172,8 +172,9 @@ How closely each metric is held to its reference, as the tests enforce it:
 | CIEDE2000   | 0.0000000001                       | `colour-science` 0.4.7, given our sRGB matrix   | 8 and 16-bit, odd sizes        |
 | CIEDE2000   | 0.0006                             | `colour-science` 0.4.7, as it ships             | 8 and 16-bit, odd sizes        |
 
-The two C++ metrics allow more because their last digits depend on the CPU's SIMD
-instructions; the spread measured across targets is recorded in their test files.
+The two C++ metrics allow more. Their last digits depend on the CPU's SIMD
+instructions, and SSIMULACRA2 also carries the rounding difference described below;
+the spread measured across targets is recorded in their test files.
 
 SSIMULACRA2 is cross-validated numerically: `tests/ssimulacra2_reference.rs`
 checks `iqa::ssimulacra2` against the scores the reference `ssimulacra2` tool —
