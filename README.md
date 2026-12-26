@@ -192,6 +192,8 @@ iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 # -> {"butteraugli":0.83,"psnr":38.114,"ssim":0.992,"ssimulacra2":87.421}
 ```
 
+To run it without building it, see [Prebuilt binaries](#prebuilt-binaries).
+
 The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
 `delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
 computed; `--list-metrics` prints them and each metric's direction.
@@ -230,6 +232,50 @@ JSON, or empty if nothing could be scored.
 | `--peak-luminance <NITS>` |       | Luminance of a full-scale sample, in cd/m²                        |
 | `--help`                  | `-h`  | Print help                                                        |
 | `--version`               | `-V`  | Print version                                                     |
+
+### Prebuilt binaries
+
+Every `iqa-cli` release after 1.2.1 has an archive for each of these platforms on the
+[releases page](https://github.com/visualcommons/iqa-rs/releases), under the release named
+`iqa-cli-v` and the version:
+
+| Archive ends in                    | Runs on                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `x86_64-unknown-linux-gnu.tar.gz`  | Linux on x86-64 with glibc 2.28 or later, such as Debian 10, Ubuntu 20.04, RHEL 8, and later ones |
+| `aarch64-unknown-linux-gnu.tar.gz` | Linux on 64-bit ARM, with the same glibc                                                         |
+| `x86_64-apple-darwin.tar.gz`       | macOS 11 or later on Intel                                                                       |
+| `aarch64-apple-darwin.tar.gz`      | macOS 11 or later on Apple silicon                                                               |
+| `x86_64-pc-windows-msvc.zip`       | Windows 10 or later on x86-64                                                                    |
+
+The Linux binaries also need `libstdc++`, which minimal container images may lack (`libstdc++6`
+on Debian and Ubuntu). The others need nothing that the system does not have.
+
+They read every file format above, including TIFF, EXR, AVIF, and JPEG XL. They do not compute
+PSNR-HVS-M, because its license [restricts commercial use](#license-of-psnr-hvs-m). Each archive
+also has the licenses of the code in the binary: `THIRD-PARTY-NOTICES.md`, `third_party/`, and
+`licenses/`.
+
+To download, check, and unpack one, with the version and platform you need:
+
+```sh
+name=iqa-cli-v2.0.0-x86_64-unknown-linux-gnu
+url=https://github.com/visualcommons/iqa-rs/releases/download/iqa-cli-v2.0.0
+curl -LO "$url/$name.tar.gz" -LO "$url/SHA256SUMS"
+sha256sum --check --ignore-missing SHA256SUMS    # on macOS: shasum -a 256 instead of sha256sum
+tar -xzf "$name.tar.gz"
+"$name/iqa-cli" --version
+```
+
+On Windows, compare the output of `Get-FileHash` with the line in `SHA256SUMS`. The macOS binaries
+are not notarized, so macOS blocks one that a browser downloaded until you run
+`xattr -d com.apple.quarantine iqa-cli`.
+
+With the [GitHub CLI](https://cli.github.com) you can also check that an archive was built from
+this repository by its release workflow:
+
+```sh
+gh attestation verify "$name.tar.gz" --repo visualcommons/iqa-rs
+```
 
 ### What the scores mean
 
@@ -756,14 +802,24 @@ To cut a release:
    `Cargo.toml`, updates `CHANGELOG.md`, and refreshes `Cargo.lock`. Review it as
    you would any other PR.
 3. **Merge the release PR.** The release workflow then runs the full CI suite on
-   the merged commit. Once every CI job succeeds, release-plz publishes the crate
-   to crates.io, pushes a `vX.Y.Z` git tag, and creates the matching GitHub
-   release.
+   the merged commit and builds the [`iqa-cli` archives](#prebuilt-binaries).
+   Once all of that succeeds, release-plz publishes both crates to crates.io, and
+   gives each a git tag (`iqa-vX.Y.Z` and `iqa-cli-vX.Y.Z`) and a GitHub release.
+4. The workflow signs a build provenance attestation for the archives and attaches
+   them to the `iqa-cli` release.
 
-If any CI job fails, is cancelled, or never gets a runner, the release job is
+If any CI job or archive fails, is cancelled, or never gets a runner, the release job is
 skipped and nothing is published. To recover, re-run the failed jobs of that
 Release-plz workflow run, or land a fix on `master`: every push there runs the
 workflow again, and it publishes any version that is not yet on crates.io.
+
+If attaching the archives fails, the crates are already published. Re-run the failed jobs:
+that uploads the same archives again. Re-running all jobs works too, and builds them anew.
+A release that already has its `SHA256SUMS` is never changed. Do this in the run of the
+release commit, because later pushes do not touch a release made from an earlier commit.
+
+The [`Release binaries`](.github/workflows/release-binaries.yml) workflow builds and runs all
+five archives on pull requests that change how they are built. It publishes nothing.
 
 Publishing authenticates with crates.io
 [trusted publishing](https://crates.io/docs/trusted-publishing) over OIDC, so no
