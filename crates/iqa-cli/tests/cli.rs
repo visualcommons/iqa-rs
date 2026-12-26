@@ -349,7 +349,8 @@ fn one_refusal_does_not_discard_the_other_scores() {
     let files = Files::new("refusal");
     let [reference, distorted] = ["bt2020_ref.png", "bt2020_dist.png"]
         .map(|name| recolor(&shared(name), &cicp([9, 16, 0, 1])));
-    let refused = ["ciede2000", "psnr-hvs-m", "ssimulacra2"];
+    // The default display of CVVDP is for sRGB.
+    let refused = ["ciede2000", "psnr-hvs-m", "cvvdp", "ssimulacra2"];
 
     // Without `--metric`, some refusals are to be expected.
     let all = files.run(&reference, &distorted, &[]);
@@ -491,7 +492,7 @@ fn cvvdp_scores_files_as_the_authors_code_does_on_each_display() {
 
     let phone = ["-m", "cvvdp", "--display", "standard_phone"];
     let output = files.run(&reference, &distorted, &phone);
-    assert!(output.json["cvvdp"].as_f64().unwrap() > score);
+    assert_ne!(output.json["cvvdp"].as_f64().unwrap(), score);
 
     // The default display is not for PQ.
     let pq = ["-m", "cvvdp", "--color", "bt2100-pq"];

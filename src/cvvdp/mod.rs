@@ -283,7 +283,11 @@ fn split(image: &mut Opponent, gain: f64) -> (Opponent, Plane) {
     let (width, height) = (image[0].width, image[0].height);
     let mut background = next[0].expand(width, height);
     for (channel, (plane, next)) in image.iter_mut().zip(&next).enumerate() {
-        let expanded = (channel > 0).then(|| next.expand(width, height));
+        // That of the first channel is the background.
+        let expanded = match channel {
+            0 => None,
+            _ => Some(next.expand(width, height)),
+        };
         let low = expanded.as_ref().unwrap_or(&background);
         for (value, &low) in plane.data.iter_mut().zip(&low.data) {
             *value -= low;
@@ -397,5 +401,18 @@ fn jod(difference: f64) -> f64 {
         10.0 - JOD_A * LINEAR_UP_TO.powf(JOD_EXP - 1.0) * difference
     } else {
         10.0 - JOD_A * difference.powf(JOD_EXP)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_differences_continue_the_curve_of_large_ones() {
+        assert_eq!(jod(0.0), 10.0);
+        let (line, curve) = (jod(0.1), jod(0.1_f64.next_up()));
+        assert!((line - curve).abs() < 1e-12, "{line}, {curve}");
+        assert!((jod(0.05) - (10.0 + line) / 2.0).abs() < 1e-12);
     }
 }
