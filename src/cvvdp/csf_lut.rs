@@ -1,6 +1,6 @@
 //! The contrast sensitivity function of ColorVideoVDP, castleCSF, as a table.
 //!
-//! Written by `scripts/gen-cvvdp-goldens.sh --csf` from `csf_lut_weber_fixed_size.json`
+//! Written by `scripts/gen-cvvdp-goldens.py --csf` from `csf_lut_weber_fixed_size.json`
 //! of ColorVideoVDP, which is under the MIT license in `THIRD-PARTY-NOTICES.md`. Do not
 //! edit it by hand.
 

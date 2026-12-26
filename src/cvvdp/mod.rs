@@ -115,6 +115,10 @@ impl CvvdpOptions {
 /// Large distortions can score below 0. The images are not interchangeable: how well a
 /// difference is seen depends on the luminance of the reference.
 ///
+/// The metric compares contrast, which is relative to the luminance around it in the same
+/// image. If a whole image becomes brighter or darker and its contrast stays the same, the
+/// score hardly changes: two images of a single gray each score 10.
+///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
 /// compiler rather than at run time.
