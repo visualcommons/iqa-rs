@@ -7,7 +7,10 @@
 all-features = true
 
 [advisories]
-# Vulnerabilities and unmaintained or unsound crates are errors by default.
+# Vulnerabilities are always errors. Unmaintained and unsound crates are errors
+# only for direct dependencies by default; "all" covers transitive ones too.
+unmaintained = "all"
+unsound = "all"
 # A yank is not a vulnerability, and it can land on an unrelated pull request.
 yanked = "warn"
 
