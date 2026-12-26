@@ -622,6 +622,21 @@ mod tests {
     }
 
     #[test]
+    fn a_d50_white_is_adapted_as_by_colour_science() {
+        // ProPhoto RGB, from `matrix_chromatic_adaptation_VonKries` with the
+        // "Bradford" transform and `normalised_primary_matrix`.
+        let expected = [
+            [0.755_584_946_6, 0.112_723_995_9, 0.082_146_984_5],
+            [0.268_318_280_6, 0.715_123_191_2, 0.016_558_528_1],
+            [0.003_915_972_9, -0.012_933_550_7, 1.098_075_328_6],
+        ];
+        let (matrix, _) = custom_primaries()[1].to_xyz_d65();
+        for (got, want) in matrix.into_iter().zip(expected) {
+            assert_near(got, want, 1e-9);
+        }
+    }
+
+    #[test]
     fn a_d65_white_needs_no_adaptation() {
         let (matrix, _) = Primaries::DISPLAY_P3.to_xyz_d65();
         for (got, want) in matrix.into_iter().zip(Primaries::DISPLAY_P3.to_xyz()) {
