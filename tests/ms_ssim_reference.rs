@@ -61,8 +61,8 @@ const GOLDENS: &[(&str, f64)] = &[
 ];
 
 /// One unit in the last digit the generators print. Rounding alone accounts for
-/// half of it. Dropping an odd trailing row or normalizing the five weights
-/// moves a score by more than this.
+/// half of it. Dropping an odd trailing row, or normalizing the five weights,
+/// moves at least one case by more than this.
 const TOLERANCE: f64 = 1e-6;
 
 #[test]
