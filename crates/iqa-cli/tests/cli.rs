@@ -126,6 +126,15 @@ const GOLDENS: &[(&str, Option<f64>, f64)] = &[
     ("ten_bit", Some(33.54281001), 2.254665),
     ("twelve_bit", Some(33.53460663), 2.255767),
     ("jpeg", Some(90.89647075), 0.628898),
+    // The tools do not read TIFF. These are the scores of `icc_p3` and `icc_p3_alpha`, which
+    // have the same samples and profile.
+    ("tiff_p3", Some(29.12353057), 2.348185),
+    ("tiff_p3_alpha", Some(-18.80284910), 46.962137),
+    // Built with OpenEXR, and with `--intensity_target` 80 and 600. The tools round samples to
+    // half floats. For `exr_hdr` they got the color divided by alpha: although they read EXR
+    // color as multiplied by alpha, they multiply it again when they blend.
+    ("exr_linear", Some(36.67435139), 3.653140),
+    ("exr_hdr", Some(-37.65158634), 32.836520),
 ];
 
 fn cases() -> Vec<Case> {
@@ -146,7 +155,8 @@ fn cases() -> Vec<Case> {
     let icc = |name: &str| iccp(&own(&format!("icc/{name}.icc")));
     // In `base`: `p3` has 8-bit RGB, `bt2020` 16-bit RGB, `alpha` 8-bit RGBA, and
     // `p3_alpha` 16-bit RGBA.
-    vec![
+    #[allow(unused_mut, reason = "more only with some features")]
+    let mut cases = vec![
         as_is("p3"),
         as_is("adobe"),
         as_is("bt2020"),
@@ -171,7 +181,28 @@ fn cases() -> Vec<Case> {
             fewer_bits(&format!("sixteen_bit_{side}.ppm"), 12)
         }),
         case("jpeg", "jpg", &|side| own(&format!("p3_{side}.jpg"))),
-    ]
+    ];
+    #[cfg(feature = "tiff")]
+    cases.extend([
+        case("tiff_p3", "tif", &|side| own(&format!("p3_{side}.tif"))),
+        case("tiff_p3_alpha", "tif", &|side| {
+            own(&format!("p3_alpha_{side}.tif"))
+        }),
+    ]);
+    #[cfg(feature = "exr")]
+    cases.extend([
+        Case {
+            args: &["--peak-luminance", "80"],
+            ..case("exr_linear", "exr", &|side| {
+                own(&format!("linear_{side}.exr"))
+            })
+        },
+        Case {
+            args: &["--peak-luminance", "600"],
+            ..case("exr_hdr", "exr", &|side| own(&format!("hdr_{side}.exr")))
+        },
+    ]);
+    cases
 }
 
 /// A new directory for the files of one test, removed when dropped.
@@ -545,8 +576,71 @@ fn files_of_other_formats_are_refused() {
     for bytes in [&b""[..], b"GIF89a", b"P8 1 1 255\n0"] {
         let output = files.run(bytes, bytes, &[]);
         assert!(!output.success);
-        assert!(output.stderr.contains("not a PNG, JPEG, or PNM file"));
+        assert!(
+            output
+                .stderr
+                .contains("not a PNG, JPEG, PNM, TIFF, or EXR file")
+        );
     }
+}
+
+/// `make.py` had other programs write the samples of PNG files to these. The colors are
+/// equal too, or there would be no score.
+#[test]
+#[cfg(any(feature = "tiff", feature = "exr"))]
+fn tiff_and_exr_files_have_the_samples_of_the_png_files() {
+    let files = Files::new("samples");
+    let profile = iccp(&own("icc/DisplayP3-v4.icc"));
+    for side in ["ref", "dist"] {
+        for (built, file, png) in [
+            (
+                cfg!(feature = "tiff"),
+                format!("p3_{side}.tif"),
+                recolor(&shared(&format!("p3_{side}.png")), &profile),
+            ),
+            (
+                cfg!(feature = "tiff"),
+                format!("p3_alpha_{side}.tif"),
+                recolor(&shared(&format!("p3_alpha_{side}.png")), &profile),
+            ),
+            (
+                cfg!(feature = "exr"),
+                format!("linear_{side}.exr"),
+                shared(&format!("linear_{side}.png")),
+            ),
+        ] {
+            if !built {
+                continue;
+            }
+            let output = files.run(&png, &own(&file), &["-m", "psnr"]);
+            assert!(output.success, "{file}: {}", output.stderr);
+            assert_eq!(output.json["psnr"], "Infinity", "{file}");
+            assert_eq!(output.stderr, "", "{file}");
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "exr")]
+fn exr_files_need_a_luminance_for_butteraugli_only() {
+    let files = Files::new("exr-luminance");
+    let [reference, distorted] = ["hdr_ref.exr", "hdr_dist.exr"].map(own);
+    let score = |args: &[&str]| files.run(&reference, &distorted, args);
+
+    let output = score(&["-m", "ssimulacra2,butteraugli"]);
+    assert!(!output.success);
+    assert!(output.json["ssimulacra2"].is_f64(), "{}", output.json);
+    let reason = output.json["butteraugli"]["error"].as_str().unwrap();
+    assert!(reason.contains("--peak-luminance"), "{reason}");
+    let note = "reference says that a sample of 1 is 100 cd/m²; to use that, give \
+                --peak-luminance 100";
+    assert!(output.stderr.contains(note), "{}", output.stderr);
+    // Without `--metric`, one refusal is no failure.
+    assert!(score(&[]).success);
+
+    let output = score(&["-m", "butteraugli", "--peak-luminance", "100"]);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stderr, "");
 }
 
 /// Saves the files of [`cases`] to the directory in `IQA_CLI_FILES`.

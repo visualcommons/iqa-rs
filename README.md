@@ -152,8 +152,8 @@ viewing conditions it assumes, with the source.
 ## Command-line interface
 
 The companion [`iqa-cli`](https://crates.io/crates/iqa-cli) crate is a thin
-front-end: it decodes two PNG, JPEG, or PNM files, computes the requested metrics,
-and prints them as a JSON object keyed by metric name. It is versioned and
+front-end: it decodes two PNG, JPEG, PNM, TIFF, or OpenEXR files, computes the requested
+metrics, and prints them as a JSON object keyed by metric name. It is versioned and
 released in lockstep with `iqa`.
 
 ```sh
@@ -165,6 +165,13 @@ iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
 `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
 computed; `--list-metrics` prints them and each metric's direction.
+
+TIFF and EXR files need a decoder that is not built by default. Ask for the ones you want;
+a file of a format that was left out gives an error that names its feature.
+
+```sh
+cargo install iqa-cli --features tiff,exr
+```
 
 `psnr-hvs-m` is available only if `iqa-cli` is installed with `--features psnr-hvs-m`,
 because its license [restricts commercial use](#license-of-psnr-hvs-m). Naming it in
@@ -205,8 +212,11 @@ pairs of depths are compared in floating point.
 | PNG  | 8 or 16 bits; fewer and palettes become 8           | `cICP`, `iCCP`, `sRGB`, then `gAMA` and `cHRM` |
 | JPEG | 8 bits, gray or color; CMYK is refused              | ICC profile                                    |
 | PNM  | 8, 10, 12, or 16 bits; others are scaled to 8 or 16 | None                                           |
+| TIFF | 8 or 16 bits; bilevel and palettes become 8         | ICC profile, then the primaries and white tags |
+| EXR  | Half or full float, linear light                    | `chromaticities`, or else those of BT.709      |
 
-- **A file that declares no color is treated as sRGB**, and a note says so.
+- **A file that declares no color is treated as sRGB**, and a note says so. EXR files are
+  the exception, as the table says.
 - An ICC profile is used if it has a `cicp` tag, or a matrix and one curve that is
   sRGB, BT.709, linear, or a power law. Chromaticities that equal a standard set up to
   rounding become that set.
@@ -220,12 +230,26 @@ pairs of depths are compared in floating point.
   function, such as `9/16`.
 - Butteraugli needs `--peak-luminance` for HLG. For SDR it is the brightness of the
   display, 80 if it is not given.
+- An EXR file does not fix how bright a sample of 1 is. State it with `--peak-luminance`;
+  Butteraugli gives an error without it. If the file has `whiteLuminance`, a note shows
+  the value, but it is not used by itself.
+- The image of an EXR file is its display window. Pixels without samples are black, and
+  transparent if there is alpha. Color is divided by alpha, by which EXR files multiply
+  it; light in a fully transparent pixel is an error.
+- TIFF color that is marked as multiplied by alpha (`ExtraSamples` 1) is divided by it.
+  Color greater than alpha, such as any light in a fully transparent pixel, is an error.
+- An RGB TIFF file with a fourth sample that is not marked as alpha is refused, as that
+  may be anything, such as infrared or a mask.
+- Of a TIFF file with several pages or an EXR file with several parts, only the first is
+  scored, and a note says so.
+- TIFF files with floating-point samples, CMYK, or JPEG compression are refused, and so
+  are EXR files with deep data, subsampled channels, or HTJ2K compression.
 - JPEG decoders may round samples and smooth subsampled color differently. Scores of
   JPEG files can therefore differ from those of tools that use another decoder. Decode
   to PNG first where that matters.
 
-The sizes of images are limited only by memory. Each format is a Cargo feature, `png`,
-`jpeg`, and `pnm`, and all are on by default.
+The sizes of images are limited only by memory. Each format is a Cargo feature: `png`,
+`jpeg`, and `pnm` are on by default, `tiff` and `exr` are not.
 
 ## Metrics
 
