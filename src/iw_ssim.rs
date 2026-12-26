@@ -1156,9 +1156,11 @@ mod tests {
             });
             iwssim(&reference, &distorted, IwssimOptions::new()).unwrap()
         };
-        // From one scale to five, and at five every remainder of the height.
-        for height in (11..=26).chain(43..=46).chain(87..=89).chain(175..=191) {
-            let width = height.max(178);
+        // From one scale to five, and at five every remainder of the height. The
+        // last one is wider than the blocks whose covariance is added up plainly.
+        let sizes = (11..=26).chain(43..=46).chain(87..=89).chain(175..=191);
+        let sizes = sizes.map(|height| (height.max(178), height));
+        for (width, height) in sizes.chain([(SUM_BLOCKS as u32 + 75, 24)]) {
             let (upright, sideways) = (score(width, height, false), score(height, width, true));
             assert!(
                 (upright - sideways).abs() < 1e-11,
