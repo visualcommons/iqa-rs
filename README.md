@@ -96,6 +96,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     println!("PU21-SSIM:   {pu21_ssim:.3}");
 
+    // CVVDP — pure Rust; visible differences on a given display, for HDR and SDR.
+    // 10 JOD = identical. Here, on a 30-inch 4K monitor in an office.
+    let monitor = iqa::CvvdpOptions::new(iqa::CvvdpDisplay::STANDARD_4K);
+    let cvvdp = iqa::cvvdp(&reference, &distorted, monitor)?;
+    println!("CVVDP:       {cvvdp:.3} JOD");
+
     // SSIMULACRA2 — requires the `ssimulacra2` feature; 100 = identical.
     let ssimulacra2 = iqa::ssimulacra2(&reference, &distorted)?;
     println!("SSIMULACRA2: {ssimulacra2:.3}");
@@ -148,12 +154,13 @@ A metric scores only what its source defines and returns
 | CIEDE2000                           | SDR in any primaries, adapted to D65    | PQ, HLG                                            |
 | ΔE ITP                              | PQ, and SDR and HLG of known luminance  | SDR and HLG without a known peak luminance         |
 | PU21-PSNR, PU21-SSIM                | PQ, and SDR and HLG of known luminance  | SDR and HLG without a known peak luminance         |
+| CVVDP                               | The color of the display model you give  | Any other; linear without a known peak luminance   |
 | SSIMULACRA2                         | SDR in any primaries libjxl converts    | PQ, HLG                                            |
 | Butteraugli                         | SDR in the same primaries, PQ, HLG      | HLG without a known peak luminance                 |
 
 - PSNR and the SSIM family score samples as they are encoded, against the full
   scale of the declared bit depth. **On PQ or HLG they compare code values and are
-  not perceptual HDR scores.** Use PU21-PSNR and PU21-SSIM for HDR.
+  not perceptual HDR scores.** Use PU21-PSNR, PU21-SSIM, or CVVDP for HDR.
 - By default they average over R, G, and B. The `Luma` mode weighs the channels for
   the declared primaries, and `Luma709` always as BT.709 does.
 - PSNR-HVS-M ignores partial 8x8 blocks at the right and bottom edges, as its
@@ -173,6 +180,12 @@ A metric scores only what its source defines and returns
   differences beyond it do not affect the score. PU21-PSNR covers R, G, and B in the
   primaries of the images, or luminance with `Pu21PsnrMode::Luminance`. PU21-SSIM covers
   luminance.
+- CVVDP needs a display and how it is viewed. `CvvdpDisplay` has the 26 displays of the
+  original, such as `STANDARD_4K` and `STANDARD_HDR_PQ`, and describes others by color,
+  peak luminance, contrast, ambient light, and pixels per degree. Images that state a peak
+  luminance must state that of the display, except linear ones, whose samples it scales.
+  Only still images are scored. The metric compares contrast, so a change of the overall
+  brightness that keeps the contrast hardly counts.
 - SSIMULACRA2 and Butteraugli blend images with alpha on a dark and on a bright
   background, as their reference tools do. The other metrics ignore alpha.
 
@@ -195,7 +208,7 @@ iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 To run it without building it, see [Prebuilt binaries](#prebuilt-binaries).
 
 The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
-`delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
+`delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `cvvdp`, `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
 computed; `--list-metrics` prints them and each metric's direction.
 
 TIFF, EXR, AVIF, and JPEG XL files need a decoder that is not built by default. Ask for the ones you want;
@@ -230,6 +243,7 @@ JSON, or empty if nothing could be scored.
 | `--interpret`             |       | Add the published description of each score, see below            |
 | `--color <COLOR>`         |       | Color of both images, replacing what the files declare            |
 | `--peak-luminance <NITS>` |       | Luminance of a full-scale sample, in cd/m²                        |
+| `--display <NAME>`        |       | Display for `cvvdp`; defaults to `standard_4k`                    |
 | `--help`                  | `-h`  | Print help                                                        |
 | `--version`               | `-V`  | Print version                                                     |
 
@@ -295,6 +309,8 @@ Only descriptions that a metric's authors or a standard have published are shown
 | Metric        | Score    | Published description                                                                 |
 | ------------- | -------- | ------------------------------------------------------------------------------------- |
 | `psnr-hvs-m`  | infinite | visually indistinguishable                                                            |
+| `cvvdp`       | below 0  | very strong distortion: as between two unrelated images                               |
+| `cvvdp`       | 10       | no difference                                                                         |
 | `ssimulacra2` | below 0  | extremely low quality: very strong distortion                                         |
 | `ssimulacra2` | 10       | very low quality: very obvious and annoying artifacts                                 |
 | `ssimulacra2` | 30       | low quality: obvious and annoying artifacts                                           |
@@ -305,7 +321,8 @@ Only descriptions that a metric's authors or a standard have published are shown
 | `ssimulacra2` | 90       | visually lossless: an average observer notices no distortion in a flicker test at 1:1 |
 | `ssimulacra2` | 100      | mathematically lossless                                                               |
 
-Sources: [`psnr-hvs-m`](https://web.archive.org/web/20240719160746/https://ponomarenko.info/psnrhvsm.m)
+Sources: [`psnr-hvs-m`](https://web.archive.org/web/20240719160746/https://ponomarenko.info/psnrhvsm.m),
+[`cvvdp`](https://github.com/gfxdisp/ColorVideoVDP/blob/4883a8b2a251f1a82c5a7e1d5878e5dc239ec4c8/README.md),
 and [`ssimulacra2`](https://github.com/cloudinary/ssimulacra2/blob/81feacf6a5b0bbd7ec11b4a881a4615033ab0b10/README.md#usage).
 
 - SSIMULACRA2's authors describe single scores, not ranges. A score between two of them
@@ -314,6 +331,9 @@ and [`ssimulacra2`](https://github.com/cloudinary/ssimulacra2/blob/81feacf6a5b0b
 - PSNR-HVS-M's authors describe only the score of images whose differences are all
   masked, 100000 in their program and infinite here. For any other score the
   interpretation is "not described by the source".
+- CVVDP's authors describe the ends of its scale. In between, they say what a difference
+  of two scores means: if one image scores 1 JOD more than another version of it, 75% of
+  viewers would choose it, and 91% if it scores 2 more.
 - `--decimals` does not affect the description: 69.96 is below 70 even if it prints as 70.
 - An undefined score has `null` for both, and a metric with an error only has the `error`.
 
@@ -371,10 +391,17 @@ pairs of depths are compared in floating point.
   `bt2100-pq`, `bt2100-hlg`, or two ITU-T H.273 code points for primaries and transfer
   function, such as `9/16`.
 - `delta-e-itp`, `pu21-psnr`, and `pu21-ssim` need `--peak-luminance` for everything but PQ.
+- `cvvdp` takes the images to be shown on the display that `--display` names, by the names
+  of [`display_models.json`](https://github.com/gfxdisp/ColorVideoVDP/blob/4883a8b2a251f1a82c5a7e1d5878e5dc239ec4c8/pycvvdp/vvdp_data/display_models.json).
+  The display must fit the color of the files: `standard_4k`, the default, is for sRGB,
+  `standard_hdr_pq` for `bt2100-pq`, and `standard_hdr_hlg` for `bt2100-hlg`. There is none
+  for other SDR colors, such as Display P3; the library can describe one. `cvvdp` gives an
+  error if `--peak-luminance` is not the peak of the display, unless the images are linear.
 - Butteraugli needs `--peak-luminance` for HLG. For SDR it is the brightness of the
   display, 80 if it is not given.
 - An EXR file does not fix how bright a sample of 1 is. State it with `--peak-luminance`;
-  Butteraugli, `delta-e-itp`, `pu21-psnr`, and `pu21-ssim` give an error without it. If the file has `whiteLuminance`, a note shows
+  Butteraugli, `delta-e-itp`, `pu21-psnr`, `pu21-ssim`, and `cvvdp`, on a display for linear
+  light such as `standard_hdr_linear`, give an error without it. If the file has `whiteLuminance`, a note shows
   the value, but it is not used by itself.
 - The image of an EXR file is its display window. Pixels without samples are black, and
   transparent if there is alpha. Color is divided by alpha, by which EXR files multiply
@@ -417,7 +444,7 @@ are not.
 
 ## Metrics
 
-The table below tracks the planned metric set — the twelve-metric full-reference core that covers essentially every published JXL/AVIF codec comparison from the last two years, plus LPIPS as a learned reference metric.
+The table below tracks the planned metric set — the thirteen-metric full-reference core that covers essentially every published JXL/AVIF codec comparison from the last two years, plus LPIPS as a learned reference metric.
 
 The `Implementation` column points at the implementation `iqa` is built on. We prefer porting or binding the upstream source implementation over reusing a Rust-specific reimplementation: cross-compilation is a requirement, but portability beyond that is not, so staying close to the reference keeps results faithful.
 
@@ -435,6 +462,7 @@ The `Implementation` column points at the implementation `iqa` is built on. We p
 | ΔE ITP      | Native implementation of ITU-R BT.2124-0                                            | Stable and tested |
 | PU21-PSNR   | [Mantiuk & Azimi `pu21_metric.m`](https://github.com/gfxdisp/pu21)                  | Stable and tested |
 | PU21-SSIM   | [Mantiuk & Azimi `pu21_metric.m`](https://github.com/gfxdisp/pu21)‡                 | Stable and tested |
+| CVVDP       | Native implementation of [ColorVideoVDP](https://github.com/gfxdisp/ColorVideoVDP)  | Stable and tested |
 | LPIPS       | [richzhang/PerceptualSimilarity](https://github.com/richzhang/PerceptualSimilarity) | Not planned*      |
 
 *: LPIPS is Python implementation only.
@@ -458,7 +486,7 @@ with the code of SSIM's authors in its place, see [below](#pu21).
   has been compared with it. No metric is in this state.
 - **Stable and tested** — implemented and compared with its reference: the authors'
   or the vendored code for SSIMULACRA2, Butteraugli, SSIM, MS-SSIM, IW-SSIM,
-  PSNR-HVS-M, PU21-PSNR and PU21-SSIM‡; the published data set and `colour-science` for CIEDE2000; the worked
+  PSNR-HVS-M, PU21-PSNR and PU21-SSIM‡, and CVVDP; the published data set and `colour-science` for CIEDE2000; the worked
   example of the recommendation and `colour-science` for ΔE ITP; the
   defining formula for PSNR and DSSIM, which have no reference program.
 
@@ -481,6 +509,8 @@ How closely each metric is held to its reference, as the tests enforce it:
 | ΔE ITP      | 0.000000001                        | `colour-science` 0.4.7                          | 8 to 16-bit, float, HDR, SDR   |
 | PU21-PSNR   | 0.000000001 dB                     | `pu21_metric.m`                                 | 8 to 16-bit, float, HDR, SDR   |
 | PU21-SSIM   | 0.000000001                        | `pu21_metric.m`, with a stand-in for `ssim`‡    | 8 to 16-bit, float, HDR, SDR   |
+| CVVDP       | 0.000000001 JOD                    | ColorVideoVDP 0.5.8, in double precision        | 8 to 16-bit, float, HDR, SDR   |
+| CVVDP       | 0.000002 JOD; 0.00003 for PQ       | the same, in single precision as published      | the same                       |
 
 The two C++ metrics allow more. Their last digits depend on the CPU's SIMD
 instructions, and SSIMULACRA2 also carries the rounding difference described below;
@@ -562,6 +592,28 @@ MATLAB score rules out leaving them out or filling them with zeros, but hardly t
 repeating pixels from mirroring them, so PU21-SSIM may differ slightly from MATLAB for
 content near the edges.
 
+CVVDP is a Rust implementation of
+[ColorVideoVDP](https://github.com/gfxdisp/ColorVideoVDP) 0.5.8 for still images.
+`tests/cvvdp_reference.rs` compares it with that code (`scripts/gen-cvvdp-goldens.py`) on
+all of its displays, on others, and at every bit depth. The original computes in single
+precision. Run in double precision, it gives the same scores as `iqa`: in 2,800 random
+pairs from 2x2 to 199x199 pixels, none differed by more than 0.0000000000001. As published,
+it differed by up to 0.00001, and by up to 0.0003 for PQ, whose decoding loses most digits.
+Two differences are deliberate:
+
+- The original uses the luminance of a gray file as its two color channels as well. `iqa`
+  scores gray as the same image in RGB.
+- `iqa` refuses images that do not fit the display, PQ and HLG samples outside 0 to 1, and
+  a side of a single pixel, on which the original fails.
+
+[fcvvdp](https://github.com/halidecx/fcvvdp) 0.4.1, a rewrite in C, gives other scores, by
+0.01 to 0.02 JOD in the median of small random pairs and by more than 3 at most. All of
+that is explained by what it does differently from the original: the blur for masking, the
+edges of the image, the number of bands, the frequency of the last band, rounded color
+matrices, no epsilon in powers, contrast in the darkest areas, and black added to linear
+light. With these changed to match, it agrees with `iqa` to 0.00001. `iqa` follows the
+original.
+
 DSSIM is `(1 - SSIM) / 2` and nothing else, so its reference is SSIM's:
 `tests/dssim.rs` checks bit for bit that `iqa::dssim` is that transform of
 `iqa::ssim`, at both bit depths.
@@ -602,6 +654,7 @@ Each metric is gated behind its own Cargo feature:
 | `ciede2000`      | yes     | Native Rust; CIEDE2000 (ΔE₀₀) mean color difference in CIELAB (D65).                                                |
 | `delta-e-itp`    | yes     | Native Rust; ΔE ITP (ITU-R BT.2124) mean color difference for HDR and SDR.                                         |
 | `pu21`           | yes     | Native Rust; PU21-PSNR and PU21-SSIM for HDR and SDR. Enables `ssim`.                                              |
+| `cvvdp`          | yes     | Native Rust; CVVDP (ColorVideoVDP) for still images on a given display, for HDR and SDR.                           |
 | `ssimulacra2`    | yes     | Binds the vendored C++ reference; see the build requirements below.                                                |
 | `butteraugli`    | yes     | Binds vendored libjxl C++; shares the same native build as `ssimulacra2`.                                          |
 | `vendored-lcms2` | yes     | Builds the `lcms2` dependency from vendored source — no system lib needed. Ignored when `system-lcms2` is on.      |

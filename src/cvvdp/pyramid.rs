@@ -102,8 +102,9 @@ impl Plane {
         }
         let weight =
             |i: usize| (-0.5 * ((i as f64 - BLUR_REACH as f64) / BLUR_SIGMA).powi(2)).exp();
-        let kernel: Vec<f64> = (0..=2 * BLUR_REACH).map(weight).collect();
+        let mut kernel: Vec<f64> = (0..=2 * BLUR_REACH).map(weight).collect();
         let sum: f64 = kernel.iter().sum();
+        kernel.iter_mut().for_each(|weight| *weight /= sum);
 
         let mirror = |i: usize, tap: usize, len: usize| {
             let at = i + tap;
@@ -118,7 +119,7 @@ impl Plane {
         let mut out = Self::new(self.width, self.height);
         for (y, out) in out.rows_mut().enumerate() {
             for (tap, &weight) in kernel.iter().enumerate() {
-                add_scaled(out, self.row(mirror(y, tap, self.height)), weight / sum);
+                add_scaled(out, self.row(mirror(y, tap, self.height)), weight);
             }
         }
         let width = self.width;
@@ -128,7 +129,7 @@ impl Plane {
                 *value = kernel
                     .iter()
                     .enumerate()
-                    .map(|(tap, &weight)| weight / sum * column[mirror(x, tap, width)])
+                    .map(|(tap, &weight)| weight * column[mirror(x, tap, width)])
                     .sum();
             }
         }

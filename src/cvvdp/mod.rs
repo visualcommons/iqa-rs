@@ -202,7 +202,7 @@ pub fn cvvdp<'a, F: PixelFormat>(
     let mut sums = [0.0; 3];
     let mut add = |differences: [f64; 3]| {
         for (sum, difference) in sums.iter_mut().zip(differences) {
-            *sum += power(difference, POOL_BANDS);
+            *sum += power(POOL_BANDS)(difference);
         }
     };
     for (band, &frequency) in frequencies.iter().enumerate() {
@@ -224,9 +224,9 @@ pub fn cvvdp<'a, F: PixelFormat>(
 
     let pooled: f64 = sums
         .iter()
-        .map(|&sum| power(root(sum, POOL_BANDS), POOL_BANDS))
+        .map(|&sum| power(POOL_BANDS)(root(POOL_BANDS)(sum)))
         .sum();
-    Ok(jod(root(pooled, POOL_BANDS) * IMAGE_SCALE))
+    Ok(jod(root(POOL_BANDS)(pooled) * IMAGE_SCALE))
 }
 
 /// The achromatic, red-green, and violet-yellow channel of an image.
@@ -242,7 +242,7 @@ fn read<F: PixelFormat>(image: &ImageView<'_, F>, channels: &Channels) -> Result
         for x in 0..width {
             let values = channels.of(image.rgb_at(x, y).map(|v| v / max));
             // One undefined channel makes all of them undefined.
-            if values[0].is_nan() {
+            if !values[0].is_finite() {
                 return Err(Error::UnsupportedColor {
                     metric: METRIC,
                     reason: "the light of a pixel is undefined, \
@@ -317,14 +317,16 @@ fn masked_difference(
     }
 
     // Only contrast that both images have masks a difference.
+    let gain = 10_f64.powf(MASK_C);
     let mut masks = [0, 1, 2].map(|channel| {
         let mut mask = reference[channel].clone();
         for (value, other) in mask.data.iter_mut().zip(&distorted[channel].data) {
             *value = value.abs().min(other.abs());
         }
         mask.blur();
+        let power = power(MASK_Q[channel]);
         for value in &mut mask.data {
-            *value = power(*value * 10_f64.powf(MASK_C), MASK_Q[channel]);
+            *value = power(*value * gain);
         }
         mask
     });
@@ -337,10 +339,11 @@ fn masked_difference(
     }
 
     let largest = 10_f64.powf(D_MAX);
+    let power = power(MASK_P);
     [0, 1, 2].map(|channel| {
         let pair = reference[channel].data.iter().zip(&distorted[channel].data);
         pool(pair.zip(&masks[channel].data).map(|((r, d), mask)| {
-            let difference = power((d - r).abs(), MASK_P) / (1.0 + mask);
+            let difference = power((d - r).abs()) / (1.0 + mask);
             largest * difference / (largest + difference)
         }))
     })
@@ -370,20 +373,21 @@ fn base_difference(reference: &Opponent, distorted: &Opponent) -> [f64; 3] {
 /// Pools the differences of the pixels of a band.
 fn pool(differences: impl ExactSizeIterator<Item = f64>) -> f64 {
     let count = differences.len() as f64;
-    let sum: f64 = differences.map(|d| power(d, POOL_PIXELS)).sum();
-    root(sum / count, POOL_PIXELS)
+    let sum: f64 = differences.map(power(POOL_PIXELS)).sum();
+    root(POOL_PIXELS)(sum / count)
 }
 
 /// Keeps the slope of a power finite at zero (`safe_pow` of the original, which is trained
 /// with it).
 const EPSILON: f64 = 0.00001;
 
-fn power(value: f64, exponent: f64) -> f64 {
-    (value + EPSILON).powf(exponent) - EPSILON.powf(exponent)
+fn power(exponent: f64) -> impl Fn(f64) -> f64 {
+    let at_zero = EPSILON.powf(exponent);
+    move |value| (value + EPSILON).powf(exponent) - at_zero
 }
 
-fn root(value: f64, exponent: f64) -> f64 {
-    power(value, 1.0 / exponent)
+fn root(exponent: f64) -> impl Fn(f64) -> f64 {
+    power(1.0 / exponent)
 }
 
 /// Maps a difference to JOD. Close to 10 the power is replaced by a line.
