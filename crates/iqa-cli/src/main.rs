@@ -200,7 +200,7 @@ struct Args {
     #[arg(long, value_name = "COLOR", value_parser = icc::parse_color)]
     color: Option<ColorSpace>,
 
-    /// Luminance of a full-scale sample in cd/m², which the files do not declare.
+    /// Luminance of a full-scale sample in cd/m².
     /// Butteraugli needs it for HLG and for EXR files, where it is the luminance of a
     /// sample of 1, and otherwise assumes 80. Not for PQ, which fixes it.
     #[arg(long, value_name = "NITS")]
