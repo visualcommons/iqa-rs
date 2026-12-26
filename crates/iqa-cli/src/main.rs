@@ -171,8 +171,8 @@ fn available_metrics() -> String {
 #[derive(Parser, Debug)]
 #[command(author, version, about = "Image-quality metrics via the iqa crate", long_about = None)]
 struct Args {
-    /// Reference (original) image. PNG, JPEG, or PNM, and TIFF or EXR if this
-    /// iqa-cli was built with them.
+    /// Reference (original) image. PNG, JPEG, or PNM, and TIFF, EXR, AVIF, or
+    /// JPEG XL if this iqa-cli was built with them.
     #[arg(short, long)]
     reference: Option<PathBuf>,
 

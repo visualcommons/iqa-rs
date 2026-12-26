@@ -1,8 +1,12 @@
 //! Reads image files with their bit depth, channels, and declared color, and makes
 //! pairs of them that the `iqa` metrics can score.
 
+#[cfg(feature = "avif")]
+mod avif;
 #[cfg(feature = "exr")]
 mod exr;
+#[cfg(feature = "jxl")]
+mod jxl;
 #[cfg(feature = "tiff")]
 mod tiff;
 
@@ -19,7 +23,14 @@ use crate::Metric;
 /// What a file says about its color.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(
-    not(any(feature = "png", feature = "jpeg", feature = "tiff", feature = "exr")),
+    not(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "tiff",
+        feature = "exr",
+        feature = "avif",
+        feature = "jxl"
+    )),
     allow(dead_code, reason = "PNM files cannot declare a color")
 )]
 pub enum Declared {
@@ -74,7 +85,7 @@ pub struct Decoded {
     pub left_out: Option<String>,
 }
 
-#[cfg(any(feature = "png", feature = "jpeg"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "avif", feature = "jxl"))]
 fn gain_map_note(present: bool) -> Option<String> {
     let note = "has an HDR gain map, which is not applied; only the base image is scored";
     present.then(|| note.into())
@@ -115,7 +126,19 @@ fn decode(bytes: &[u8]) -> Result<Decoded> {
         [0x76, 0x2F, 0x31, 0x01, ..] => exr::decode(bytes),
         #[cfg(not(feature = "exr"))]
         [0x76, 0x2F, 0x31, 0x01, ..] => not_built("EXR", "exr"),
-        _ => bail!("not a PNG, JPEG, PNM, TIFF, or EXR file"),
+        [0xFF, 0x0A, ..] | [0, 0, 0, 12, b'J', b'X', b'L', b' ', ..] => {
+            #[cfg(feature = "jxl")]
+            return jxl::decode(bytes);
+            #[cfg(not(feature = "jxl"))]
+            return not_built("JPEG XL", "jxl");
+        }
+        _ if is_avif(bytes) => {
+            #[cfg(feature = "avif")]
+            return avif::decode(bytes);
+            #[cfg(not(feature = "avif"))]
+            return not_built("AVIF", "avif");
+        }
+        _ => bail!("not a PNG, JPEG, PNM, TIFF, EXR, AVIF, or JPEG XL file"),
     }
 }
 
@@ -124,10 +147,27 @@ fn decode(bytes: &[u8]) -> Result<Decoded> {
     feature = "jpeg",
     feature = "pnm",
     feature = "tiff",
-    feature = "exr"
+    feature = "exr",
+    feature = "avif",
+    feature = "jxl"
 )))]
 fn not_built(format: &str, feature: &str) -> Result<Decoded> {
     bail!("this iqa-cli was built without {format} support; enable its `{feature}` feature")
+}
+
+/// Whether the file has the brand of an AVIF image or sequence. Files of other formats, such
+/// as HEIC and MP4, start in the same way.
+fn is_avif(bytes: &[u8]) -> bool {
+    let Some((&[l0, l1, l2, l3, b'f', b't', b'y', b'p'], rest)) = bytes.split_first_chunk() else {
+        return false;
+    };
+    let length = u32::from_be_bytes([l0, l1, l2, l3]) as usize;
+    let brands = &rest[..rest.len().min(length.saturating_sub(8))];
+    // The second of these is a version and not a brand.
+    let (brands, _) = brands.as_chunks::<4>();
+    brands
+        .iter()
+        .any(|brand| [b"avif", b"avio", b"avis"].contains(&brand))
 }
 
 /// A zeroed buffer, or an error where the memory for it is not available.
@@ -141,7 +181,14 @@ fn buffer<T: Clone + Default>(len: Option<usize>) -> Result<Vec<T>> {
 }
 
 /// Returns `len`, or an error where the memory for that many samples is not available.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pnm", feature = "exr"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pnm",
+    feature = "exr",
+    feature = "avif",
+    feature = "jxl"
+))]
 fn check_memory<T>(len: Option<usize>) -> Result<usize> {
     let len = len.context("the image is too large for this platform")?;
     let mut probe = Vec::<T>::new();
@@ -153,6 +200,12 @@ fn check_memory<T>(len: Option<usize>) -> Result<usize> {
     Ok(len)
 }
 
+/// `value · to / from`, rounded. `value` is at most `from`.
+#[cfg(any(feature = "pnm", feature = "avif", feature = "jxl"))]
+fn rescale(value: u32, from: u32, to: u32) -> u16 {
+    ((value * to + from / 2) / from) as u16
+}
+
 #[cfg(feature = "png")]
 mod png {
     use std::io::Cursor;
@@ -162,7 +215,7 @@ mod png {
     use png::{ColorType, Decoder, Info, Limits, Transformations};
 
     use super::{Declared, Decoded, FullScale, Samples, buffer, gain_map_note};
-    use crate::icc::{from_cicp, from_icc, nearest_primaries};
+    use crate::icc::{exponent, from_cicp, from_icc, nearest_primaries};
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         // Bounds one row and the metadata, such as a compressed ICC profile. The
@@ -265,7 +318,7 @@ mod png {
         let transfer = match info.gama_chunk.map(|gamma| gamma.into_scaled()) {
             None => TransferFunction::Srgb,
             Some(100_000) => TransferFunction::Linear,
-            Some(encoding) => TransferFunction::Gamma(exponent(encoding)),
+            Some(encoding) => TransferFunction::Gamma(exponent(encoding.into(), 1e5)),
         };
         let primaries = match &info.chrm_chunk {
             None => ColorSpace::SRGB.primaries(),
@@ -283,19 +336,6 @@ mod png {
         ColorSpace::new(primaries, transfer).map_err(|e| anyhow!("its gAMA chunk is invalid: {e}"))
     }
 
-    /// The decoding exponent for a `gAMA` value, which is 100,000 times its
-    /// reciprocal. Rounded where that gives the same value, to two decimals or else
-    /// to the 256ths of ICC profiles: 45,455 means 2.2, and 45,471 the 563/256 of
-    /// Adobe RGB.
-    fn exponent(encoding: u32) -> f64 {
-        let exact = 1e5 / f64::from(encoding);
-        [100.0, 256.0]
-            .into_iter()
-            .map(|parts| (exact * parts).round() / parts)
-            .find(|short| (1e5 / short).round() == f64::from(encoding))
-            .unwrap_or(exact)
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -303,13 +343,13 @@ mod png {
         #[test]
         fn exponents_are_what_their_rounded_reciprocal_stands_for() {
             for (encoding, expected) in [
-                (45_455, 2.2),
-                (55_556, 1.8),
-                (45_471, 563.0 / 256.0),
-                (55_531, 461.0 / 256.0),
-                (45_460, 1e5 / 45_460.0),
+                (45_455.0, 2.2),
+                (55_556.0, 1.8),
+                (45_471.0, 563.0 / 256.0),
+                (55_531.0, 461.0 / 256.0),
+                (45_460.0, 1e5 / 45_460.0),
             ] {
-                assert_eq!(exponent(encoding), expected, "{encoding}");
+                assert_eq!(exponent(encoding, 1e5), expected, "{encoding}");
             }
         }
 
@@ -572,7 +612,7 @@ mod pnm {
     use image::{ColorType, ExtendedColorType, ImageDecoder};
     use iqa::{BitDepth, Channels};
 
-    use super::{Declared, Decoded, FullScale, Samples, buffer};
+    use super::{Declared, Decoded, FullScale, Samples, buffer, rescale};
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         let decoder = PnmDecoder::new(Cursor::new(bytes))?;
@@ -637,11 +677,6 @@ mod pnm {
             }
         };
         Samples::U16(samples.collect(), depth)
-    }
-
-    /// `value · to / from`, rounded. `value` is at most `from`.
-    fn rescale(value: u32, from: u32, to: u32) -> u16 {
-        ((value * to + from / 2) / from) as u16
     }
 
     #[cfg(test)]
@@ -969,7 +1004,9 @@ mod tests {
         feature = "jpeg",
         feature = "pnm",
         feature = "tiff",
-        feature = "exr"
+        feature = "exr",
+        feature = "avif",
+        feature = "jxl"
     )))]
     fn a_format_that_is_not_built_is_named() {
         for (built, start, feature) in [
@@ -981,10 +1018,34 @@ mod tests {
             (cfg!(feature = "tiff"), b"II+\0", "`tiff`"),
             (cfg!(feature = "tiff"), b"MM\0+", "`tiff`"),
             (cfg!(feature = "exr"), b"\x76\x2F\x31\x01", "`exr`"),
+            (
+                cfg!(feature = "avif"),
+                b"\0\0\0\x10ftypavif\0\0\0\0",
+                "`avif`",
+            ),
+            (cfg!(feature = "jxl"), b"\xFF\x0A", "`jxl`"),
+            (cfg!(feature = "jxl"), b"\0\0\0\x0CJXL \r\n\x87\n", "`jxl`"),
         ] {
             let error = decode(start).unwrap_err().to_string();
             let named = error.contains("without") && error.contains(feature);
             assert_eq!(named, !built, "{error}");
+        }
+    }
+
+    #[test]
+    fn avif_files_are_known_by_any_of_their_brands() {
+        assert!(is_avif(b"\0\0\0\x10ftypavif\0\0\0\0"));
+        assert!(is_avif(b"\0\0\0\x18ftypmif1\0\0\0\0miafavif"));
+        for other in [
+            &b"\0\0\0\x14ftypheic\0\0\0\0mif1"[..],
+            // The brand is in the box that follows.
+            b"\0\0\0\x10ftypheic\0\0\0\0avif",
+            b"\0\0\0\x04ftypavif",
+            b"\0\0\0\x10ftyp",
+            b"\0\0\0\x10moovavif",
+            b"",
+        ] {
+            assert!(!is_avif(other), "{other:?}");
         }
     }
 
@@ -1010,6 +1071,8 @@ mod tests {
             tiff::tests::claiming(20_000),
             #[cfg(feature = "exr")]
             exr::tests::claiming(20_000),
+            #[cfg(feature = "jxl")]
+            jxl::tests::claiming(20_000),
         ];
         for file in files {
             // The error is that of the end of the file, and not of missing memory.

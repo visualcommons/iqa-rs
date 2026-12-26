@@ -152,8 +152,8 @@ viewing conditions it assumes, with the source.
 ## Command-line interface
 
 The companion [`iqa-cli`](https://crates.io/crates/iqa-cli) crate is a thin
-front-end: it decodes two PNG, JPEG, PNM, TIFF, or OpenEXR files, computes the requested
-metrics, and prints them as a JSON object keyed by metric name. It is versioned and
+front-end: it decodes two PNG, JPEG, PNM, TIFF, OpenEXR, AVIF, or JPEG XL files, computes
+the requested metrics, and prints them as a JSON object keyed by metric name. It is versioned and
 released in lockstep with `iqa`.
 
 ```sh
@@ -166,11 +166,11 @@ The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
 `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
 computed; `--list-metrics` prints them and each metric's direction.
 
-TIFF and EXR files need a decoder that is not built by default. Ask for the ones you want;
+TIFF, EXR, AVIF, and JPEG XL files need a decoder that is not built by default. Ask for the ones you want;
 a file of a format that was left out gives an error that names its feature.
 
 ```sh
-cargo install iqa-cli --features tiff,exr
+cargo install iqa-cli --features tiff,exr,avif,jxl
 ```
 
 `psnr-hvs-m` is available only if `iqa-cli` is installed with `--features psnr-hvs-m`,
@@ -214,6 +214,8 @@ pairs of depths are compared in floating point.
 | PNM  | 8, 10, 12, or 16 bits; others are scaled to 8 or 16 | None                                           |
 | TIFF | 8 or 16 bits; bilevel and palettes become 8         | ICC profile, then the primaries and white tags |
 | EXR  | Half or full float, linear light                    | `chromaticities`, or else those of BT.709      |
+| AVIF | 8, 10, or 12 bits, gray or color                    | ICC profile, `nclx`, then the AV1 data         |
+| JXL  | Integers of up to 16 bits, gray or color            | The color encoding or ICC profile it has       |
 
 - **A file that declares no color is treated as sRGB**, and a note says so. EXR files are
   the exception, as the table says.
@@ -244,12 +246,33 @@ pairs of depths are compared in floating point.
   scored, and a note says so.
 - TIFF files with floating-point samples, CMYK, or JPEG compression are refused, and so
   are EXR files with deep data, subsampled channels, or HTJ2K compression.
+- Animated AVIF and JPEG XL files are refused, and so are still JPEG XL files that consist of
+  several frames, such as layers. That includes some files that hold a single image: encoders
+  may store repeated shapes, such as letters, or a smaller version as a frame of its own, and
+  the decoder does not tell these from layers. Decode such files to PNG first.
+- AVIF files that use a part of AV1 or HEIF that the decoder lacks, such as film grain, YCgCo
+  color, or overlays, are refused, and so are JPEG XL files with floating-point samples, more
+  than 16 bits, CMYK, or color multiplied by alpha.
+- A lossy JPEG XL file whose color is an ICC profile that has no JPEG XL encoding is refused,
+  as the decoder would convert it to sRGB.
+- AVIF color that is marked as multiplied by alpha is divided by it. Color greater than
+  alpha, which lossy compression causes, is clipped, and a note says so.
+- AVIF and JPEG XL images are turned, mirrored, and cropped as the file says.
+- Lossy AVIF and JPEG XL files decode to samples that can differ slightly from those of
+  libavif and libjxl: mostly by 1, and in 8-bit AVIF files with subsampled color by up to 3.
+  If the width of such an AVIF image is odd, its last column can differ far more, by 65 of 255
+  in noise. AVIF does not say how to enlarge the color: libavif repeats the last sample there
+  if it uses libyuv, and `iqa-cli` interpolates as elsewhere. Lossy JPEG XL files with PQ
+  differ the most in a dark channel of a saturated color, by 259 of 65,535 in
+  one test file.
 - JPEG decoders may round samples and smooth subsampled color differently. Scores of
   JPEG files can therefore differ from those of tools that use another decoder. Decode
   to PNG first where that matters.
 
-The sizes of images are limited only by memory. Each format is a Cargo feature: `png`,
-`jpeg`, and `pnm` are on by default, `tiff` and `exr` are not.
+The sizes of images are limited only by memory, except that an AVIF image can have up to
+2^28 pixels and 32,768 per side, and a JPEG XL image up to 2^28 samples. Each format is a
+Cargo feature: `png`, `jpeg`, and `pnm` are on by default, `tiff`, `exr`, `avif`, and `jxl`
+are not.
 
 ## Metrics
 
