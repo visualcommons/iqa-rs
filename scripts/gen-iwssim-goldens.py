@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#     "numpy==2.5.5",
+#     "pyrtools==1.2.0",
+# ]
+# ///
 #
 # gen-iwssim-goldens.py — a no-Octave cross-check of the IW-SSIM goldens.
 #
@@ -11,7 +18,7 @@
 # port of the matlabPyrTools `buildLpyr` the reference uses (numerically
 # identical: same sqrt(2)-scaled binom5 filter, same reflect1 edges). It exists
 # so the goldens can be re-derived without Octave and so a third implementation
-# has to agree — it reproduces the reference values exactly.
+# has to agree — it prints the same goldens.
 #
 # It reads the committed grayscale PGM fixtures and prints the Rust `GOLDENS`
 # table to paste into tests/iw_ssim_reference.rs. The fixtures are the single
@@ -20,8 +27,7 @@
 # unit test, which pins the GSM information weighting directly (the end-to-end
 # score barely depends on it, so it cannot be pinned through the score alone).
 #
-#   pip install numpy pyrtools
-#   python3 scripts/gen-iwssim-goldens.py
+#   uv run scripts/gen-iwssim-goldens.py
 #
 # Regenerate the fixtures first if they changed:
 #   cargo test --features iw-ssim --test iw_ssim_reference \
@@ -58,11 +64,13 @@ CASES = [
     ("gradient_hi", "gradient_ref.pgm", "gradient_hi.pgm"),
     ("texture_lo", "texture_ref.pgm", "texture_lo.pgm"),
     ("texture_hi", "texture_ref.pgm", "texture_hi.pgm"),
+    ("odd_rect", "odd_rect_ref.pgm", "odd_rect_dist.pgm"),
+    ("sixteen_bit", "sixteen_bit_ref.pgm", "sixteen_bit_dist.pgm"),
 ]
 
 
 def read_pgm(path):
-    """Reads a binary (P5) PGM into an (h, w) float64 array."""
+    """Reads a binary (P5) PGM into an (h, w) float64 array on a 0..255 scale."""
     with open(path, "rb") as f:
         data = f.read()
     if data[:2] != b"P5":
@@ -79,10 +87,11 @@ def read_pgm(path):
         while data[idx] not in b" \t\n\r":
             idx += 1
         fields.append(int(data[start:idx]))
-    w, h, _maxv = fields
+    w, h, maxv = fields
     idx += 1  # exactly one whitespace byte follows maxval
-    buf = np.frombuffer(data[idx : idx + w * h], dtype=np.uint8).astype(np.float64)
-    return buf.reshape(h, w)
+    dtype = np.dtype(">u2") if maxv > 255 else np.dtype(np.uint8)
+    buf = np.frombuffer(data, dtype=dtype, count=w * h, offset=idx)
+    return buf.reshape(h, w) / (maxv / 255.0)
 
 
 def gaussian_window():
@@ -270,7 +279,7 @@ def main():
     for label, ref, dist in CASES:
         a = read_pgm(os.path.join(FIXTURE_DIR, ref))
         b = read_pgm(os.path.join(FIXTURE_DIR, dist))
-        print(f'    ("{label}", {iwssim(a, b):.6f}),')
+        print(f'    ("{label}", {iwssim(a, b):.10f}),')
     print("];")
     print_icw_goldens()
 

@@ -9,7 +9,7 @@
 
 ## Project status
 
-`iqa` is in maintenance mode and public API will change only on a major release bump. Each metric is validated against its reference implementation before it is marked stable; see [Metrics](#metrics) for the per-metric status.
+`iqa` is in maintenance mode and public API will change only on a major release bump. Each metric is checked against its reference implementation, or against its defining formula where that is the reference, before it is marked stable; see [Metrics](#metrics) for the per-metric status.
 
 Every supported metric is **full-reference and image-focused** — there is no
 video quality assessment (temporal metrics, VMAF, and the like are out of
@@ -127,7 +127,7 @@ The `Implementation` column points at the implementation `iqa` is built on. We p
 | ----------- | ----------------------------------------------------------------------------------- | ----------------- |
 | SSIMULACRA2 | [cloudinary/ssimulacra2](https://github.com/cloudinary/ssimulacra2)                 | Stable and tested |
 | Butteraugli | [libjxl](https://github.com/libjxl/libjxl)                                          | Stable and tested |
-| DSSIM       | Native implementation†                                                              | Require testing   |
+| DSSIM       | Native implementation†                                                              | Stable and tested |
 | PSNR        | Native implementation                                                               | Stable and tested |
 | PSNR-HVS-M  | [Ponomarenko `psnrhvsm.m`](https://www.ponomarenko.info/psnrhvsm.htm)               | Stable and tested |
 | SSIM        | Native implementation                                                               | Stable and tested |
@@ -150,44 +150,81 @@ source, so it cannot be reproduced under this crate's permissive
 **Status legend:**
 
 - **Planned** — selected for implementation, not yet started.
-- **Require testing** — implemented, but not yet validated against reference outputs.
-- **Stable and tested** — implemented and verified against the reference implementation.
+- **Not validated** — implemented, but its reference could not be run, so no score
+  has been compared with it. No metric is in this state.
+- **Stable and tested** — implemented and compared with its reference: the authors'
+  or the vendored code for SSIMULACRA2, Butteraugli, SSIM, MS-SSIM, IW-SSIM and
+  PSNR-HVS-M; the published data set and `colour-science` for CIEDE2000; the
+  defining formula for PSNR and DSSIM, which have no reference program.
+
+How closely each metric is held to its reference, as the tests enforce it:
+
+| IQA         | Largest difference the tests allow | Compared with                                   | Fixtures                       |
+| ----------- | ---------------------------------- | ----------------------------------------------- | ------------------------------ |
+| SSIMULACRA2 | 0.01; 0.02 on Windows (MSVC)       | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
+| Butteraugli | 0.00005                            | libjxl v0.8.2 `butteraugli_main`                | 8 and 16-bit, odd sizes        |
+| DSSIM       | none, bit for bit                  | `(1 - SSIM) / 2` of `iqa::ssim`                 | 8 and 16-bit                   |
+| PSNR        | 0.000000001 dB                     | `10·log10(MAX²/MSE)`                            | 8 and 16-bit                   |
+| PSNR-HVS-M  | 0.0000000001 dB                    | `psnrhvsm.m`                                    | 8 and 16-bit, odd sizes        |
+| SSIM        | 0.0000000001                       | `ssim_index.m`                                  | 8 and 16-bit, odd sizes        |
+| MS-SSIM     | 0.0000000001                       | `msssim.m`                                      | 8 and 16-bit, odd sizes        |
+| IW-SSIM     | 0.0000000001                       | `iwssim.m`                                      | 8 and 16-bit, odd sizes        |
+| CIEDE2000   | 0.0000000001                       | `colour-science` 0.4.7, given our sRGB matrix   | 8 and 16-bit, odd sizes        |
+| CIEDE2000   | 0.0006                             | `colour-science` 0.4.7, as it ships             | 8 and 16-bit, odd sizes        |
+
+The two C++ metrics allow more. Their last digits depend on the CPU's SIMD
+instructions, and SSIMULACRA2 also carries the rounding difference described below;
+the spread measured across targets is recorded in their test files.
 
 SSIMULACRA2 is cross-validated numerically: `tests/ssimulacra2_reference.rs`
 checks `iqa::ssimulacra2` against the scores the reference `ssimulacra2` tool —
 built from the exact cloudinary source we vendor (SSIMULACRA **2.1**) — produces
-on the same pixels, including a deliberately non-vector-aligned fixture that
-exercises the SIMD row-padding handling. `scripts/gen-ssimulacra2-goldens.sh`
+on the same pixels, including deliberately non-vector-aligned fixtures that
+exercise the SIMD row-padding handling. `iqa` converts samples to floating point
+with slightly different rounding from the tool, which moves scores by up to 0.006
+([#80](https://github.com/visualcommons/iqa-rs/issues/80)). Built with MSVC, scores
+differ from the tool by up to 0.0143, because one constant is rounded differently
+([#83](https://github.com/visualcommons/iqa-rs/issues/83)). `scripts/gen-ssimulacra2-goldens.sh`
 rebuilds those reference values from source. (The oracle must be 2.1: the metric
 was retuned from 2.0 in April 2023, so an older self-contained libjxl build would
 score the same pixels very differently.)
 
 Butteraugli is cross-validated numerically: `tests/butteraugli_reference.rs`
-checks `iqa::butteraugli` against the exact distances libjxl's own
-`butteraugli_main` (v0.8.2, the vendored version) produces on the same pixels —
-matching to the reference tool's printed precision. `scripts/gen-butteraugli-goldens.sh`
-rebuilds those reference values from source.
+checks `iqa::butteraugli` against the distances libjxl's own `butteraugli_main`
+(v0.8.2, the vendored version) prints for the same pixels.
+`scripts/gen-butteraugli-goldens.sh` rebuilds those reference values from source.
 
 MS-SSIM is cross-validated the same way: `tests/ms_ssim_reference.rs` pins
 `iqa::msssim` against Wang, Simoncelli & Bovik's original `msssim.m` run on the
 same grayscale fixtures (`scripts/gen-msssim-goldens.sh`, via Octave), including
-sizes that do not halve evenly — matching to the script's printed precision —
-with an independent NumPy reimplementation (`gen-msssim-goldens.py`) as a
-no-Octave cross-check. The reference does not score images with a side below 176
-pixels; for those, `iqa::msssim` uses fewer scales.
+sizes that do not halve evenly, with an independent NumPy reimplementation
+(`gen-msssim-goldens.py`) as a no-Octave cross-check. The reference does not score
+images with a side below 176 pixels; for those, `iqa::msssim` uses fewer scales.
 
 IW-SSIM is cross-validated the same way: `tests/iw_ssim_reference.rs` pins
 `iqa::iwssim` against Wang & Li's original `iwssim.m` (atop Simoncelli's
 matlabPyrTools) run on the same grayscale fixtures
-(`scripts/gen-iwssim-goldens.sh`, via Octave) — matching exactly — with an
-independent NumPy reimplementation that reuses the authors' `pyrtools` Laplacian
-pyramid (`gen-iwssim-goldens.py`) as a no-Octave cross-check.
+(`scripts/gen-iwssim-goldens.sh`, via Octave), with an independent NumPy
+reimplementation that reuses the authors' `pyrtools` Laplacian pyramid
+(`gen-iwssim-goldens.py`) as a no-Octave cross-check. It too scores nothing below
+176 pixels.
 
 PSNR-HVS-M is cross-validated the same way: `tests/psnr_hvs_m_reference.rs` pins
 `iqa::psnr_hvs_m` against Ponomarenko's original `psnrhvsm.m` run on the same
-grayscale fixtures (`scripts/gen-psnrhvs-goldens.sh`, via Octave) — matching
-exactly — with an independent NumPy reimplementation (`gen-psnrhvs-goldens.py`)
-as a no-Octave cross-check.
+grayscale fixtures (`scripts/gen-psnrhvs-goldens.sh`, via Octave), with an
+independent NumPy reimplementation (`gen-psnrhvs-goldens.py`) as a no-Octave
+cross-check.
+
+CIEDE2000 is checked twice: the Sharma–Wu–Dalal data set pins the formula, and
+`tests/ciede2000_reference.rs` pins the path from sRGB pixels to the mean ΔE₀₀
+against [`colour-science`](https://www.colour-science.org/)
+(`scripts/gen-ciede2000-goldens.py`). `colour-science` rounds the sRGB matrix to
+four decimals where `iqa` uses seven, so the scores differ by up to 0.0005; given
+the same matrix they agree to the printed precision.
+
+DSSIM is `(1 - SSIM) / 2` and nothing else, so its reference is SSIM's:
+`tests/dssim.rs` checks bit for bit that `iqa::dssim` is that transform of
+`iqa::ssim`, at both bit depths.
 
 PSNR has a closed form, so it is pinned to the definition itself rather than to
 an external tool: `tests/psnr.rs` checks `iqa::psnr` against
@@ -198,15 +235,16 @@ by mutation testing — `just mutants-psnr` reports every mutant of `src/psnr.rs
 caught — so a green run leaves no untested path. See
 [Mutation testing](#mutation-testing).
 
-SSIM has no simple closed form once the Gaussian window sees structure, so it is
-pinned by an **independent second implementation** rather than an external tool:
-`tests/ssim_reference.rs` re-derives mean SSIM from the textbook definition —
-building the window from `σ = 1.5` and taking `K1`, `K2`, and the 11×11 window
-from the spec — and checks `iqa::ssim` against it on structured fixtures, at a
-single-window size and a multi-window size, in both modes and at both bit depths.
-That covers the variance, covariance, and window-shape terms that the uniform
-closed-form test leaves untouched, and `just mutants-ssim` confirms every mutant
-of `src/ssim.rs` is caught.
+SSIM is pinned by the authors' code and by a second implementation, both in
+`tests/ssim_reference.rs`. The first is Wang et al.'s `ssim_index.m`, run on
+committed grayscale fixtures (`scripts/gen-ssim-goldens.sh`, via Octave). It takes
+one plane, so a second implementation, derived from the textbook definition,
+covers the two color modes at both bit depths, down to a single window. `just
+mutants-ssim` confirms every mutant of `src/ssim.rs` is caught.
+
+The generators take their references at a pinned checksum or commit, check it on
+every run, and refuse anything else. They run by hand, not in CI, which only
+compares with the committed scores.
 
 ## Cargo features
 

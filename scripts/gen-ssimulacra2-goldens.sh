@@ -29,17 +29,17 @@
 #       write_ssimulacra2_fixtures -- --ignored
 # ) or to re-verify the goldens against upstream.
 #
-# Build cache: $SSIMULACRA2_REF_DIR (default target/ssimulacra2-ref, gitignored).
-# Delete it to force a clean rebuild.
+# Build cache: $SSIMULACRA2_REF_DIR (default target/ssimulacra2-ref, gitignored),
+# one directory per submodule commit. Delete it to force a clean rebuild.
 #
 # System dependencies (the vendored src links them; only the PNM decoder is
 # exercised, but the tool links the full extras codec set):
 #   macOS:  brew install cmake ninja highway little-cms2 jpeg-turbo libpng
 #   Debian: sudo apt install cmake ninja-build libhwy-dev liblcms2-dev \
 #                            libjpeg-dev libpng-dev
-# Goldens were generated with Highway 1.4.0 + lcms2 2.19; a different SIMD target
-# or library version shifts the value only in the last few digits, well inside
-# the 1% test tolerance.
+# The goldens came out the same to 8 decimals with Highway 1.2 and lcms2 2.16 as
+# with Highway 1.4 and lcms2 2.19. A CPU without fused multiply-add shifts them in
+# the third decimal, inside the test's tolerance.
 
 set -euo pipefail
 
@@ -47,8 +47,6 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 SRC="$REPO_ROOT/third_party/ssimulacra2/src"
 FIXTURES="$REPO_ROOT/tests/fixtures/ssimulacra2"
 REF_DIR="${SSIMULACRA2_REF_DIR:-$REPO_ROOT/target/ssimulacra2-ref}"
-BUILD="$REF_DIR/build"
-BIN="$BUILD/ssimulacra2"
 
 # (case label, reference fixture, distorted fixture) — keep in lockstep with the
 # CASES table in tests/ssimulacra2_reference.rs. SSIMULACRA2 is asymmetric, so
@@ -58,13 +56,30 @@ CASES=(
   "gradient_hi   gradient_ref.ppm gradient_hi.ppm"
   "chroma_dist   chroma_ref.ppm   chroma_dist.ppm"
   "oddwidth_dist oddwidth_ref.ppm oddwidth_dist.ppm"
+  "odd_rect      odd_rect_ref.ppm odd_rect_dist.ppm"
+  "sixteen_bit   sixteen_bit_ref.ppm sixteen_bit_dist.ppm"
 )
 
 # Non-aligned-width cases whose reference value we only trust if the tool prints
 # the same score across repeated runs — i.e. the reference's own image loader
 # must initialize its SIMD row padding deterministically for the golden to be
 # admissible. (It does, as of the pinned submodule; this gate guards regressions.)
-ODD_CASES="oddwidth_dist"
+ODD_CASES="oddwidth_dist odd_rect sixteen_bit"
+
+# Stops unless the submodule is a clean checkout of the commit this repository
+# records, which pins the reference by hash.
+verify_source() {
+  case "$(git -C "$REPO_ROOT" submodule status third_party/ssimulacra2)" in
+    " "*) ;;
+    *) echo "error: third_party/ssimulacra2 is not at its recorded commit; run" >&2
+       echo "       git submodule update --init third_party/ssimulacra2" >&2
+       exit 1 ;;
+  esac
+  if [ -n "$(git -C "$SRC" status --porcelain)" ]; then
+    echo "error: third_party/ssimulacra2 has local changes" >&2
+    exit 1
+  fi
+}
 
 build_tool() {
   if [ -x "$BIN" ]; then
@@ -114,6 +129,11 @@ is_stable() {
   return 0
 }
 
+verify_source
+# One build directory per source commit, so moving the submodule never reuses a
+# tool built from the previous reference.
+BUILD="$REF_DIR/build-$(git -C "$SRC" rev-parse HEAD)"
+BIN="$BUILD/ssimulacra2"
 build_tool
 
 # Confirm the binary is 2.1, not a stray 2.0 — the usage banner prints the version.
