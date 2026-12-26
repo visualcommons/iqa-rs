@@ -577,10 +577,8 @@ enum Eotf {
     /// Light relative to the peak.
     Relative(Curve),
     Pq,
-    Hlg {
-        weights: [f64; 3],
-        gamma: f64,
-    },
+    /// The system gamma.
+    Hlg(f64),
     /// Light relative to this many cd/m².
     Linear(f64),
 }
@@ -617,11 +615,9 @@ impl Channels {
                     "the images state another peak luminance than that of the display model",
                 );
             }
-            TransferFunction::Hlg => Eotf::Hlg {
-                weights: primaries.luma_weights(),
-                gamma: hlg_gamma(peak, display.ambient_light),
-            },
+            TransferFunction::Hlg => Eotf::Hlg(hlg_gamma(peak, display.ambient_light)),
             // As everywhere in this crate, a display shows BT.709 with the curve of BT.1886.
+            // The original calls that "2.4", and gives its color space `BT.709` that of sRGB.
             TransferFunction::Bt709 => Eotf::Relative(Curve::power(2.4)),
             sdr => match sdr.sdr_curve() {
                 Some(curve) => Eotf::Relative(curve),
@@ -632,6 +628,7 @@ impl Channels {
             Primaries::BT709 => BT709_TO_XYZ,
             Primaries::BT2020 => BT2020_TO_XYZ,
             Primaries::DISPLAY_P3 => DISPLAY_P3_TO_XYZ,
+            // The original has a table for some of them, with the white rounded otherwise.
             other => other.to_xyz(),
         };
         Ok(Self {
@@ -644,7 +641,7 @@ impl Channels {
     }
 
     /// The achromatic, red-green, and violet-yellow channel of an RGB sample triple whose
-    /// full scale is `1.0`. NaN for an HLG color whose luminance is negative.
+    /// full scale is `1.0`. Not finite if a number overflows.
     pub(super) fn of(&self, rgb: [f64; 3]) -> [f64; 3] {
         apply(&self.to_dkl, self.light(rgb))
     }
@@ -656,13 +653,15 @@ impl Channels {
         match self.eotf {
             Eotf::Relative(curve) => rgb.map(|v| relative(curve.decode(v.clamp(0.0, 1.0)))),
             Eotf::Pq => rgb.map(|v| pq_light(v).max(MIN_LIGHT).min(self.peak) + base),
-            Eotf::Hlg { weights, gamma } => {
+            Eotf::Hlg(gamma) => {
                 let scene = rgb.map(hlg_scene_light);
                 if scene == [0.0; 3] {
                     // The gamma can be below 1 in bright light, and the factor infinite.
                     return [base; 3];
                 }
-                let luminance: f64 = (0..3).map(|i| weights[i] * scene[i]).sum();
+                // BT.2100 defines HLG for its own primaries, and the original uses their
+                // luminance for any others too (`hlg2lin`).
+                let [_, luminance, _] = apply(&BT2020_TO_XYZ, scene);
                 let factor = luminance.powf(gamma - 1.0);
                 scene.map(|v| relative(factor * v))
             }

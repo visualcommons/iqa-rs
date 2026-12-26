@@ -265,8 +265,26 @@ fn stripes(level: u8, color: ColorSpace) -> Image<Rgb8> {
 }
 
 #[test]
-fn hlg_light_of_negative_luminance_is_refused() {
-    // The blue primary is below the x axis, so blue has a negative luminance.
+fn light_that_overflows_is_refused() {
+    // In a room this bright the system gamma of HLG is far below zero.
+    let color = ColorSpace::BT2100_HLG;
+    let display = CvvdpDisplay::new(color, 2000.0, 60.0)
+        .and_then(|display| display.with_ambient_light(1e300))
+        .unwrap();
+    let solid = |v: f32| Image::<RgbF32>::new(8, 8, vec![v; 8 * 8 * 3], color).unwrap();
+    let (white, dark) = (solid(1.0), solid(1e-30));
+    for (a, b) in [(&white, &dark), (&dark, &white)] {
+        assert!(matches!(
+            cvvdp(a, b, CvvdpOptions::new(display)),
+            Err(Error::UnsupportedColor { .. })
+        ));
+    }
+}
+
+#[test]
+fn hlg_is_scored_for_a_primary_of_negative_luminance() {
+    // The blue primary is below the x axis, so blue has a negative luminance. The system
+    // gamma of the original takes that of the BT.2020 primaries, which is never negative.
     let primaries = Primaries::new((0.7, 0.3), (0.2, 0.8), (0.1, -0.05), (0.3127, 0.3290)).unwrap();
     let color = ColorSpace::new(primaries, TransferFunction::Hlg).unwrap();
     let solid = |rgb: [u8; 3]| Image::<Rgb8>::new(8, 8, rgb.repeat(64), color).unwrap();
@@ -274,10 +292,8 @@ fn hlg_light_of_negative_luminance_is_refused() {
     let (white, blue) = (solid([255; 3]), solid([0, 0, 255]));
     assert_eq!(cvvdp(&white, &white, options).unwrap(), 10.0);
     for (a, b) in [(&white, &blue), (&blue, &white)] {
-        assert!(matches!(
-            cvvdp(a, b, options),
-            Err(Error::UnsupportedColor { .. })
-        ));
+        let score = cvvdp(a, b, options).unwrap();
+        assert!(score.is_finite() && score < 10.0, "{score}");
     }
 }
 

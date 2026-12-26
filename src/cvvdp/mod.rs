@@ -18,8 +18,11 @@
 //!    masks it, and pooled over pixels, bands, and channels into one number.
 //! 5. That number is mapped to JOD.
 //!
-//! The original computes in single precision and this in double. That is the only
-//! difference between their scores: run in double precision, the original gives the same.
+//! The original computes in single precision and this in double. Run in double precision,
+//! the original gives the same scores for the primaries of BT.709, BT.2020, and Display P3.
+//! For others it has a table of rounded matrices to CIE XYZ, where this derives the matrix
+//! from the chromaticities. [`cvvdp`] says what else is not the same: gray images, the curve
+//! of the color space `BT.709`, and the images that are refused.
 //!
 //! [`gfxdisp/ColorVideoVDP`]: https://github.com/gfxdisp/ColorVideoVDP/tree/4883a8b2a251f1a82c5a7e1d5878e5dc239ec4c8
 
@@ -131,13 +134,18 @@ impl CvvdpOptions {
 /// - **Color:** that of the display, with the same primaries and transfer function. Any is
 ///   possible if the display takes it. For primaries other than those of BT.709, BT.2020,
 ///   and Display P3, whose matrices are those of the original, the matrix to CIE XYZ is
-///   derived from the chromaticities.
+///   derived from the chromaticities. The original has a table of matrices for some of them,
+///   such as Adobe RGB and ProPhoto RGB, whose white is rounded differently. That moves a
+///   score by up to 0.01 JOD.
 /// - **Luminance:** linear images must state their peak luminance with
 ///   [`ColorSpace::with_peak_luminance`](crate::ColorSpace::with_peak_luminance), which
 ///   says how bright a sample of 1 is. Anything else does not have to, because the display
 ///   decides. If it does, the value must be that of the display.
-/// - **Encoding:** `Bt709` is decoded with the display curve of BT.1886, a power of 2.4.
-///   HLG has the system gamma of the original, which depends on the ambient light.
+/// - **Encoding:** `Bt709` is decoded with the display curve of BT.1886, a power of 2.4. The
+///   color space that the original calls `BT.709` has the sRGB curve instead: state `Srgb`
+///   for its scores. HLG has the system gamma of the original, which depends on the ambient
+///   light, and is applied to the luminance of the primaries of BT.2020 whatever those of
+///   the images are, as in the original.
 /// - **Value range:** 0 to 1 of full scale for PQ and HLG. A display cannot show less than
 ///   its black or more than its peak, so other samples outside that range are clamped, and
 ///   so are PQ and linear samples that ask for more light than the peak or less than
@@ -154,8 +162,8 @@ impl CvvdpOptions {
 ///   [`Error::ColorMismatch`] if the images differ in size, bit depth, or color space.
 /// - [`Error::ImageTooSmall`] if a side is shorter than 2 pixels.
 /// - [`Error::UnsupportedColor`] if the color of the images is not that of the display, if
-///   linear images do not state their luminance, or if a pixel is an HLG color of negative
-///   luminance.
+///   linear images do not state their luminance, or if the light of a pixel overflows, which
+///   takes a display or a room that cannot exist.
 /// - [`Error::SampleOutOfRange`] if a PQ or HLG sample is outside 0 to 1.
 ///
 /// # Examples
@@ -241,12 +249,12 @@ fn read<F: PixelFormat>(image: &ImageView<'_, F>, channels: &Channels) -> Result
     for y in 0..height {
         for x in 0..width {
             let values = channels.of(image.rgb_at(x, y).map(|v| v / max));
-            // One undefined channel makes all of them undefined.
+            // It has a share of R, G, and B, so it is not finite if one of them is not.
             if !values[0].is_finite() {
                 return Err(Error::UnsupportedColor {
                     metric: METRIC,
-                    reason: "the light of a pixel is undefined, \
-                             as that of an HLG color with negative luminance is",
+                    reason: "the light of a pixel is not a finite number \
+                             on so extreme a display",
                 });
             }
             for (plane, value) in planes.iter_mut().zip(values) {

@@ -2,7 +2,7 @@
 //! ColorVideoVDP 0.5.8, <https://github.com/gfxdisp/ColorVideoVDP>.
 //!
 //! `scripts/gen-cvvdp-goldens.py` writes the committed 16-bit PPM fixtures, runs that
-//! code on them, and prints [`GOLDENS`] and [`DISPLAYS`]. Every case has two scores: that
+//! code on them, and prints the tables below. Every case has two scores: that
 //! of the code as published, which computes in single precision, and that of the same
 //! code in double precision. This crate computes in double precision, so it must match
 //! the second closely, and the first as well as single precision allows.
@@ -35,6 +35,40 @@ const GOLDENS: &[(&str, f64, f64)] = &[
     ("hlg_800_12_bit", 9.8924856, 9.892486099842),
     ("linear_black_float", 9.2348490, 9.234848782187),
     ("dense_16_bit", 9.9853754, 9.985375782907),
+];
+
+/// `(primaries and curve, single precision, double precision)`: every curve with every set
+/// of primaries whose matrix `iqa` takes from the original, on one custom display.
+const COMBINATIONS: &[(&str, f64, f64)] = &[
+    ("bt709_srgb", 9.4861231, 9.486122664845),
+    ("bt709_pq", 9.2279968, 9.228000431617),
+    ("bt709_hlg", 9.3263426, 9.326342580928),
+    ("bt709_linear", 9.5184565, 9.518456305220),
+    ("bt709_2.2", 9.4833794, 9.483379176336),
+    ("bt709_2.4", 9.4699640, 9.469963598328),
+    ("bt709_1.8", 9.5173769, 9.517376968861),
+    ("bt2020_srgb", 9.5808458, 9.580845405811),
+    ("bt2020_pq", 9.2934933, 9.293495746111),
+    ("bt2020_hlg", 9.4568853, 9.456885395415),
+    ("bt2020_linear", 9.5528717, 9.552871694861),
+    ("bt2020_2.2", 9.5760012, 9.576000784726),
+    ("bt2020_2.4", 9.5717878, 9.571788025966),
+    ("bt2020_1.8", 9.5836601, 9.583660181231),
+    ("p3_srgb", 9.5255413, 9.525541302149),
+    ("p3_pq", 9.2730370, 9.273039548131),
+    ("p3_hlg", 9.3888988, 9.388899314517),
+    ("p3_linear", 9.5354633, 9.535462855236),
+    ("p3_2.2", 9.5224171, 9.522416819193),
+    ("p3_2.4", 9.5137691, 9.513768647604),
+    ("p3_1.8", 9.5454197, 9.545419466975),
+];
+
+/// `(primaries and curve, matrix of the original, derived matrix)`, both in double
+/// precision: spaces of the original whose matrix `iqa` derives from the chromaticities.
+const DERIVED: &[(&str, f64, f64)] = &[
+    ("adobe_rgb_2.2", 9.586982486203, 9.586981752776),
+    ("adobe_rgb_hlg", 9.490816318179, 9.490841461557),
+    ("prophoto_rgb_1.8", 9.642115264687, 9.642125388814),
 ];
 
 /// `(display, single precision, double precision)`: every display of the original.
@@ -71,8 +105,8 @@ const DISPLAYS: &[(&str, f64, f64)] = &[
 /// `pow` of platforms, which PQ magnifies.
 const DOUBLE_TOLERANCE: f64 = 1e-9;
 
-/// The largest difference seen in 2,800 random pairs is 1e-5, or 3e-4 for PQ, whose
-/// curve loses most of the digits of single precision.
+/// The largest difference seen in 12,520 random pairs, given the same matrices, is 2e-5, or
+/// 6e-4 for PQ, whose curve loses most of the digits of single precision.
 fn single_tolerance(color: ColorSpace) -> f64 {
     if color.transfer() == TransferFunction::Pq {
         3e-5
@@ -107,6 +141,19 @@ fn score(case: Case) -> f64 {
     )
 }
 
+fn custom(
+    primaries: Primaries,
+    transfer: TransferFunction,
+    peak: f64,
+    [contrast, ambient, reflectivity, ppd]: [f64; 4],
+) -> CvvdpDisplay {
+    CvvdpDisplay::new(ColorSpace::new(primaries, transfer).unwrap(), peak, ppd)
+        .and_then(|display| display.with_contrast(contrast))
+        .and_then(|display| display.with_ambient_light(ambient))
+        .and_then(|display| display.with_reflectivity(reflectivity))
+        .unwrap()
+}
+
 /// The same as `CASES` in the generator.
 fn cases() -> Vec<(&'static str, Case)> {
     let [eight, ten, twelve, sixteen] = [
@@ -121,13 +168,6 @@ fn cases() -> Vec<(&'static str, Case)> {
         display,
         peak,
         store,
-    };
-    let custom = |primaries, transfer, peak, [contrast, ambient, reflectivity, ppd]: [f64; 4]| {
-        CvvdpDisplay::new(ColorSpace::new(primaries, transfer).unwrap(), peak, ppd)
-            .and_then(|display| display.with_contrast(contrast))
-            .and_then(|display| display.with_ambient_light(ambient))
-            .and_then(|display| display.with_reflectivity(reflectivity))
-            .unwrap()
     };
     use Primaries as P;
     use TransferFunction as T;
@@ -195,6 +235,63 @@ fn check(cases: Vec<(&'static str, Case)>, goldens: &[(&str, f64, f64)]) {
 #[test]
 fn matches_the_authors_code_for_every_depth_and_color() {
     check(cases(), GOLDENS);
+}
+
+#[test]
+fn matches_the_authors_code_for_every_curve_with_every_primaries() {
+    use TransferFunction as T;
+    let mut cases = Vec::new();
+    let mut labels = COMBINATIONS.iter().map(|&(label, ..)| label);
+    for primaries in [Primaries::BT709, Primaries::BT2020, Primaries::DISPLAY_P3] {
+        // `Bt709` is a power of 2.4 here. The color space `BT.709` of the original has the
+        // sRGB curve instead.
+        for transfer in [
+            T::Srgb,
+            T::Pq,
+            T::Hlg,
+            T::Linear,
+            T::Gamma(2.2),
+            T::Bt709,
+            T::Gamma(1.8),
+        ] {
+            let case = Case {
+                fixture: "full",
+                display: custom(primaries, transfer, 1500.0, [1e4, 50.0, 0.01, 60.0]),
+                peak: (transfer == T::Linear).then_some(1000.0),
+                store: Store::Depth(BitDepth::Ten),
+            };
+            cases.push((labels.next().unwrap(), case));
+        }
+    }
+    check(cases, COMBINATIONS);
+}
+
+/// The one difference in color from the original: it has a table of matrices for more
+/// spaces, whose white is rounded otherwise than the chromaticities that `iqa` is given.
+#[test]
+fn other_primaries_differ_from_the_authors_code_only_by_their_matrix() {
+    let d65 = (0.3127, 0.3290);
+    let adobe = Primaries::new((0.64, 0.33), (0.21, 0.71), (0.15, 0.06), d65).unwrap();
+    let d50 = (0.3457, 0.3585);
+    let prophoto =
+        Primaries::new((0.7347, 0.2653), (0.1596, 0.8404), (0.0366, 0.0001), d50).unwrap();
+    let colors = [
+        (adobe, TransferFunction::Gamma(2.2)),
+        (adobe, TransferFunction::Hlg),
+        (prophoto, TransferFunction::Gamma(1.8)),
+    ];
+    assert_eq!(colors.len(), DERIVED.len());
+    for ((primaries, transfer), &(name, theirs, derived)) in colors.into_iter().zip(DERIVED) {
+        let ours = score(Case {
+            fixture: "full",
+            display: custom(primaries, transfer, 300.0, [1e3, 20.0, 0.005, 60.0]),
+            peak: None,
+            store: Store::Depth(BitDepth::Ten),
+        });
+        assert!((ours - derived).abs() < DOUBLE_TOLERANCE, "{name}: {ours}");
+        let difference = (ours - theirs).abs();
+        assert!((1e-7..1e-4).contains(&difference), "{name}: {difference}");
+    }
 }
 
 #[test]

@@ -270,6 +270,57 @@ CASES = [
     ("dense_16_bit", "full", custom("BT.709", "sRGB", 200, 1e3, 0, 0.005, 5000), 1, 16),
 ]
 
+# Every curve with every set of primaries that both programs have the same matrix for. The
+# peak is one for which the system gamma of HLG depends on the room.
+SPACES = [("bt709", "BT.709"), ("bt2020", BT2020), ("p3", P3)]
+EOTFS = ["sRGB", "PQ", "HLG", "linear", "2.2", "2.4", "1.8"]
+COMBINATIONS = [
+    (
+        f"{name}_{eotf.lower()}",
+        "full",
+        custom(space, eotf, 1500, 1e4, 50, 0.01, 60),
+        1000 if eotf == "linear" else 1,
+        10,
+    )
+    for name, space in SPACES
+    for eotf in EOTFS
+]
+
+# Spaces of the original for which `iqa` derives the matrix to CIE XYZ from the
+# chromaticities of red, green, blue, and white.
+D65, D50 = (0.3127, 0.3290), (0.3457, 0.3585)
+DERIVED = [
+    ("adobe_rgb_2.2", "Adobe RGB (1998)", "2.2", [(0.64, 0.33), (0.21, 0.71), (0.15, 0.06), D65]),
+    ("adobe_rgb_hlg", "Adobe RGB (1998)", "HLG", [(0.64, 0.33), (0.21, 0.71), (0.15, 0.06), D65]),
+    (
+        "prophoto_rgb_1.8",
+        "ProPhoto RGB",
+        "1.8",
+        [(0.7347, 0.2653), (0.1596, 0.8404), (0.0366, 0.0001), D50],
+    ),
+]
+
+
+def derived_matrix(chromaticities):
+    """The matrix from linear RGB to CIE XYZ (SMPTE RP 177)."""
+    x, y = np.array(chromaticities).T
+    columns = np.stack([x / y, np.ones(4), (1 - x - y) / y])
+    amounts = np.linalg.solve(columns[:, :3], columns[:, 3])
+    return (columns[:, :3] * amounts).tolist()
+
+
+def derived(space, eotf, chromaticities):
+    """A display of the original whose matrix is replaced by the derived one."""
+    make = custom(space, eotf, 300, 1e3, 20, 0.005, 60)
+
+    def shown():
+        parts = make()
+        if chromaticities:
+            parts["display_photometry"].rgb2xyz_list = derived_matrix(chromaticities)
+        return parts
+
+    return shown
+
 
 def signal(name, peak, bits):
     """The samples of a fixture as the Rust test stores them, at full scale 1."""
@@ -298,7 +349,7 @@ def main():
         (name, "full", named(name), 1000 if "linear" in name else 1, 10)
         for name in data("display_models.json")
     ]
-    tables = [("GOLDENS", CASES), ("DISPLAYS", presets)]
+    tables = [("GOLDENS", CASES), ("COMBINATIONS", COMBINATIONS), ("DISPLAYS", presets)]
     single = [[score(*case[1:]) for case in cases] for _, cases in tables]
     use_double_precision()
     print("// ColorVideoVDP 0.5.8, scripts/gen-cvvdp-goldens.py.")
@@ -307,6 +358,13 @@ def main():
         for case, one in zip(cases, singles):
             print(f'    ("{case[0]}", {one:.7f}, {score(*case[1:]):.12f}),')
         print("];")
+    print("const DERIVED: &[(&str, f64, f64)] = &[")
+    for name, space, eotf, chromaticities in DERIVED:
+        own, replaced = (
+            score("full", derived(space, eotf, c), 1, 10) for c in (None, chromaticities)
+        )
+        print(f'    ("{name}", {own:.12f}, {replaced:.12f}),')
+    print("];")
 
 
 if __name__ == "__main__":
