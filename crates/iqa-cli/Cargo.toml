@@ -19,9 +19,9 @@ required-features = ["png", "jpeg", "pnm"]
 
 [dependencies]
 # All metric math comes from the iqa crate; this CLI only decodes inputs and
-# serializes results. iqa's default features enable PSNR, SSIM, SSIMULACRA2 and
-# Butteraugli, and build lcms2 from source (vendored-lcms2) — so no system
-# lcms2 is required. The path/version come from `[workspace.dependencies]` in the
+# serializes results. iqa's default features enable every metric except
+# PSNR-HVS-M, and build lcms2 from source (vendored-lcms2) — so no system lcms2 is
+# required. The path/version come from `[workspace.dependencies]` in the
 # root Cargo.toml, which is the single place to bump the published version.
 iqa = { workspace = true }
 clap = { version = "4.4", features = ["derive"] }
@@ -40,6 +40,9 @@ default = ["png", "jpeg", "pnm"]
 png = ["dep:png", "dep:moxcms"]
 jpeg = ["dep:image", "image/jpeg", "dep:moxcms"]
 pnm = ["dep:image", "image/pnm"]
+# The PSNR-HVS-M metric. Not a default because its license restricts commercial use;
+# see the README and THIRD-PARTY-NOTICES.md.
+psnr-hvs-m = ["iqa/psnr-hvs-m"]
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

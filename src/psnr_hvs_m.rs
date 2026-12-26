@@ -5,6 +5,18 @@
 //! Daala's `tools/dump_psnrhvs.c` ports; this implementation follows the
 //! original reference (`psnrhvsm.m`) directly.
 //!
+//! # License
+//!
+//! This file is a port of `psnrhvsm.m`, Copyright (c) 2006 Nikolay Ponomarenko, all
+//! rights reserved. Its header permits use for educational and research purposes, and
+//! says that it "shall not be used, rewritten, or adapted as the basis of a commercial
+//! software or hardware product without first obtaining permission of the authors".
+//! That applies to this file too, although the rest of the crate is MIT OR Apache-2.0.
+//! The `psnr-hvs-m` feature is therefore not in `default` or `full`. The full notice is
+//! in `THIRD-PARTY-NOTICES.md`.
+//!
+//! # Algorithm
+//!
 //! Each image is partitioned into non-overlapping 8x8 blocks. Every block is
 //! transformed with the orthonormal 2-D DCT-II, and the per-coefficient error
 //! between reference and distorted blocks is weighted by a contrast-sensitivity
@@ -130,6 +142,14 @@ impl PsnrHvsOptions {
 /// compiler rather than at run time.
 /// Returns [`f64::INFINITY`] when the two images are pixel-identical. Each image
 /// must be at least 8x8 (one DCT block).
+///
+/// # License
+///
+/// This is a port of the authors' `psnrhvsm.m`, whose license permits educational and
+/// research use. It may not be used, rewritten, or adapted as the basis of a commercial
+/// software or hardware product without first obtaining the authors' permission. The
+/// `psnr-hvs-m` feature is therefore off by default. The full notice is in
+/// `THIRD-PARTY-NOTICES.md`.
 ///
 /// # Partial blocks
 ///

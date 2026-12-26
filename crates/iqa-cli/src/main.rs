@@ -15,21 +15,21 @@
 //! `--metric`, `--format`, and `--list-metrics`. Scores are printed at full
 //! precision unless `--decimals` is given.
 //!
-//! Every metric in the `iqa` crate is available: `psnr`, `ssim`, `dssim`,
-//! `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `ssimulacra2`, and
-//! `butteraugli`.
+//! The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
+//! `ssimulacra2`, and `butteraugli`, and `psnr-hvs-m` if the feature of that name is
+//! enabled. It is not by default, because its license restricts commercial use.
 //!
 //! Files keep their bit depth, alpha, and gray or RGB layout, and are scored in
 //! the color they declare. Remarks, such as that a file declares none and is
 //! treated as sRGB, go to standard error.
 //!
 //! An infinite score (e.g. the PSNR of two pixel-identical images) is the string
-//! `"Infinity"`, and an undefined one is `null`. A metric that cannot score the
-//! images has an object with an `error` in place of its score. The exit status is
+//! `"Infinity"`, and an undefined one is `null`. A metric that cannot be
+//! computed has an object with an `error` in place of its score. The exit status is
 //! non-zero if that happens to a metric named with `--metric`, or to all of them.
 //!
 //! With no `--metric`, every available metric is computed; `--list-metrics` prints
-//! the full set and each metric's direction.
+//! them and each metric's direction.
 //!
 //! [`iqa`]: https://crates.io/crates/iqa
 
@@ -43,7 +43,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use iqa::{
     ButteraugliOptions, Ciede2000Options, ColorSpace, DssimOptions, Image, IwssimOptions,
-    MsssimOptions, PixelFormat, PsnrHvsOptions, PsnrOptions, SsimOptions,
+    MsssimOptions, PixelFormat, PsnrOptions, SsimOptions,
 };
 use load::{Declared, Decoded, Pair};
 use serde_json::{Map, Value, json};
@@ -56,6 +56,7 @@ pub enum Metric {
     Dssim,
     MsSsim,
     IwSsim,
+    #[cfg(feature = "psnr-hvs-m")]
     PsnrHvsM,
     Ciede2000,
     Ssimulacra2,
@@ -72,7 +73,8 @@ impl Metric {
             Self::Dssim => iqa::dssim(a, b, DssimOptions::default()),
             Self::MsSsim => iqa::msssim(a, b, MsssimOptions::default()),
             Self::IwSsim => iqa::iwssim(a, b, IwssimOptions::default()),
-            Self::PsnrHvsM => iqa::psnr_hvs_m(a, b, PsnrHvsOptions::default()),
+            #[cfg(feature = "psnr-hvs-m")]
+            Self::PsnrHvsM => iqa::psnr_hvs_m(a, b, iqa::PsnrHvsOptions::default()),
             Self::Ciede2000 => iqa::ciede2000(a, b, Ciede2000Options::default()),
             Self::Ssimulacra2 => iqa::ssimulacra2(a, b),
             Self::Butteraugli => iqa::butteraugli(a, b, ButteraugliOptions::default()),
@@ -87,59 +89,69 @@ struct MetricDef {
     /// Whether a higher score means better fidelity. `false` for Butteraugli,
     /// where `0.0` is identical and larger is worse.
     higher_is_better: bool,
-    metric: Metric,
+    /// The metric, or why this build does not have it.
+    metric: Result<Metric, &'static str>,
 }
 
-/// Every metric this CLI can compute. Add a metric by adding a row here — the
+#[cfg(feature = "psnr-hvs-m")]
+const PSNR_HVS_M: Result<Metric, &str> = Ok(Metric::PsnrHvsM);
+#[cfg(not(feature = "psnr-hvs-m"))]
+const PSNR_HVS_M: Result<Metric, &str> = Err(
+    "this iqa-cli was built without PSNR-HVS-M, because its license does not allow use in \
+     commercial products without the authors' permission; if your use is permitted, enable \
+     the `psnr-hvs-m` feature",
+);
+
+/// Every metric this CLI knows. Add a metric by adding a row here — the
 /// `--metric` parser, the default set, `--list-metrics`, and the
 /// unknown-metric error all derive from this table.
 const METRICS: &[MetricDef] = &[
     MetricDef {
         name: "psnr",
         higher_is_better: true,
-        metric: Metric::Psnr,
+        metric: Ok(Metric::Psnr),
     },
     MetricDef {
         name: "ssim",
         higher_is_better: true,
-        metric: Metric::Ssim,
+        metric: Ok(Metric::Ssim),
     },
     MetricDef {
         name: "dssim",
         // Structural dissimilarity `(1 - SSIM) / 2`; 0.0 is identical.
         higher_is_better: false,
-        metric: Metric::Dssim,
+        metric: Ok(Metric::Dssim),
     },
     MetricDef {
         name: "ms-ssim",
         higher_is_better: true,
-        metric: Metric::MsSsim,
+        metric: Ok(Metric::MsSsim),
     },
     MetricDef {
         name: "iw-ssim",
         higher_is_better: true,
-        metric: Metric::IwSsim,
+        metric: Ok(Metric::IwSsim),
     },
     MetricDef {
         name: "psnr-hvs-m",
         higher_is_better: true,
-        metric: Metric::PsnrHvsM,
+        metric: PSNR_HVS_M,
     },
     MetricDef {
         name: "ciede2000",
         // CIEDE2000 (ΔE₀₀) perceptual color difference; 0.0 is identical.
         higher_is_better: false,
-        metric: Metric::Ciede2000,
+        metric: Ok(Metric::Ciede2000),
     },
     MetricDef {
         name: "ssimulacra2",
         higher_is_better: true,
-        metric: Metric::Ssimulacra2,
+        metric: Ok(Metric::Ssimulacra2),
     },
     MetricDef {
         name: "butteraugli",
         higher_is_better: false,
-        metric: Metric::Butteraugli,
+        metric: Ok(Metric::Butteraugli),
     },
 ];
 
@@ -147,12 +159,13 @@ fn lookup(name: &str) -> Option<&'static MetricDef> {
     METRICS.iter().find(|m| m.name == name)
 }
 
+/// The metrics this build can compute.
+fn available() -> impl Iterator<Item = &'static MetricDef> {
+    METRICS.iter().filter(|m| m.metric.is_ok())
+}
+
 fn available_metrics() -> String {
-    METRICS
-        .iter()
-        .map(|m| m.name)
-        .collect::<Vec<_>>()
-        .join(", ")
+    available().map(|m| m.name).collect::<Vec<_>>().join(", ")
 }
 
 #[derive(Parser, Debug)]
@@ -197,11 +210,11 @@ struct Args {
     list_metrics: bool,
 }
 
-/// Parses a `--metric` spec into an order-preserving list, or the full set when
-/// none was given.
+/// Parses a `--metric` spec into an order-preserving list, or every
+/// available metric when none was given.
 fn requested_metrics(spec: Option<&str>) -> Result<Vec<&'static MetricDef>> {
     let Some(spec) = spec else {
-        return Ok(METRICS.iter().collect());
+        return Ok(available().collect());
     };
     let names = spec.split(',').map(str::trim).filter(|s| !s.is_empty());
     names
@@ -258,7 +271,7 @@ fn score_value(score: f64, decimals: Option<u8>) -> Value {
 /// Computes the metrics and returns the scores as a JSON object, with finite ones
 /// rounded when `decimals` is given, and the names of the metrics that failed.
 ///
-/// A metric that cannot score the images does not stop the others. Its value is an
+/// A metric that cannot be computed does not stop the others. Its value is an
 /// object whose `error` says why.
 fn compute(
     pair: &dyn Pair,
@@ -268,11 +281,15 @@ fn compute(
     let mut out = Map::new();
     let mut failed = Vec::new();
     for def in metrics {
-        let value = match pair.score(def.metric) {
+        let score = match def.metric {
+            Ok(metric) => pair.score(metric).map_err(|e| e.to_string()),
+            Err(reason) => Err(reason.to_string()),
+        };
+        let value = match score {
             Ok(score) => score_value(score, decimals),
             Err(e) => {
                 failed.push(def.name);
-                json!({ "error": e.to_string() })
+                json!({ "error": e })
             }
         };
         out.insert(def.name.to_string(), value);
@@ -373,7 +390,7 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
 }
 
 fn print_metric_list() {
-    for m in METRICS {
+    for m in available() {
         let dir = if m.higher_is_better {
             "higher is better"
         } else {
@@ -465,6 +482,7 @@ mod tests {
         assert!(score(Metric::Dssim, &img, &img).abs() < 1e-6); // 0 = identical
         assert!(score(Metric::Ciede2000, &img, &img).abs() < 1e-6); // 0 = identical
         assert!(!score(Metric::Psnr, &img, &img).is_finite()); // +inf
+        #[cfg(feature = "psnr-hvs-m")]
         assert!(!score(Metric::PsnrHvsM, &img, &img).is_finite()); // +inf
     }
 
@@ -566,6 +584,7 @@ mod tests {
         assert!(score(Metric::Ciede2000, &reference, &distorted) > 0.0);
         assert!(score(Metric::Butteraugli, &reference, &distorted) > 0.0);
         assert!(score(Metric::Psnr, &reference, &distorted).is_finite());
+        #[cfg(feature = "psnr-hvs-m")]
         assert!(score(Metric::PsnrHvsM, &reference, &distorted).is_finite());
     }
 
@@ -575,10 +594,13 @@ mod tests {
     }
 
     #[test]
-    fn default_metric_set_is_all() {
-        assert_eq!(requested_metrics(None).unwrap().len(), METRICS.len());
-        let names: Vec<_> = defs("psnr, ssim,").iter().map(|def| def.name).collect();
-        assert_eq!(names, ["psnr", "ssim"]);
+    fn default_metric_set_is_all_that_are_built() {
+        let names = |defs: Vec<&MetricDef>| defs.iter().map(|def| def.name).collect::<Vec<_>>();
+        let mut built = names(METRICS.iter().collect());
+        built.retain(|&name| cfg!(feature = "psnr-hvs-m") || name != "psnr-hvs-m");
+        assert_eq!(names(requested_metrics(None).unwrap()), built);
+        assert_eq!(available_metrics(), built.join(", "));
+        assert_eq!(names(defs("psnr, ssim,")), ["psnr", "ssim"]);
     }
 
     #[test]

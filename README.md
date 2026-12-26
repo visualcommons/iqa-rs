@@ -22,9 +22,10 @@ welcome.
 cargo add iqa
 ```
 
-This pulls in every metric. Some (such as `ssimulacra2`) compile vendored C/C++
-and therefore need a C++ toolchain — but no system libraries: `lcms2` is
-vendored and built from source by default. See
+This pulls in every metric except PSNR-HVS-M, whose license
+[restricts commercial use](#license-of-psnr-hvs-m). Some (such as `ssimulacra2`)
+compile vendored C/C++ and therefore need a C++ toolchain — but no system
+libraries: `lcms2` is vendored and built from source by default. See
 [Cargo features](#cargo-features) for the details. For a pure-Rust build with no
 C/C++ toolchain at all, disable the defaults and take just the metrics you need:
 
@@ -71,10 +72,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // IW-SSIM — pure Rust; information-weighted SSIM, 1.0 = identical.
     let iwssim = iqa::iwssim(&reference, &distorted, iqa::IwssimOptions::default())?;
     println!("IW-SSIM:     {iwssim:.3}");
-
-    // PSNR-HVS-M — pure Rust; DCT-domain PSNR with HVS masking, higher is better.
-    let psnr_hvs_m = iqa::psnr_hvs_m(&reference, &distorted, iqa::PsnrHvsOptions::default())?;
-    println!("PSNR-HVS-M:  {psnr_hvs_m:.3} dB");
 
     // CIEDE2000 — pure Rust; mean ΔE₀₀ color difference, 0.0 = identical, lower is better.
     let ciede2000 = iqa::ciede2000(&reference, &distorted, iqa::Ciede2000Options::default())?;
@@ -165,16 +162,19 @@ iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 # -> {"butteraugli":0.83,"psnr":38.114,"ssim":0.992,"ssimulacra2":87.421}
 ```
 
-Every metric in the `iqa` crate is exposed: `psnr`, `ssim`, `dssim`, `ms-ssim`,
-`iw-ssim`, `psnr-hvs-m`, `ciede2000`, `ssimulacra2`, and `butteraugli`. With no `--metric`,
-every available metric is computed; `--list-metrics` prints the full set and each
-metric's direction.
+The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
+`ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
+computed; `--list-metrics` prints them and each metric's direction.
+
+`psnr-hvs-m` is available only if `iqa-cli` is installed with `--features psnr-hvs-m`,
+because its license [restricts commercial use](#license-of-psnr-hvs-m). Naming it in
+`--metric` otherwise gives an error that says so.
 
 | In place of a number      | Meaning                                                             |
 | ------------------------- | ------------------------------------------------------------------- |
 | `"Infinity"`              | The score is infinite, such as the PSNR of two identical images     |
 | `null`                    | The score is undefined                                              |
-| `{"error": "the reason"}` | The metric cannot score these images. The others are still computed |
+| `{"error": "the reason"}` | The metric cannot be computed. The others still are                 |
 
 The exit status is non-zero if a metric named with `--metric` has an error, or if all
 metrics do. Remarks go to standard error, so standard output is always one line of
@@ -381,15 +381,15 @@ Each metric is gated behind its own Cargo feature:
 | `dssim`          | yes     | Native Rust; structural dissimilarity `(1 - SSIM) / 2`. Enables `ssim`.                                            |
 | `ms-ssim`        | yes     | Native Rust; multi-scale SSIM over an image pyramid. Enables `ssim`.                                               |
 | `iw-ssim`        | yes     | Native Rust; information content weighted SSIM over a Laplacian pyramid. Enables `ssim`.                           |
-| `psnr-hvs-m`     | yes     | Native Rust; DCT-domain PSNR with a CSF and contrast masking.                                                      |
+| `psnr-hvs-m`     | **no**  | Native Rust; DCT-domain PSNR with a CSF and contrast masking. **License restricts commercial use**, see below.     |
 | `ciede2000`      | yes     | Native Rust; CIEDE2000 (ΔE₀₀) mean color difference in CIELAB (D65).                                                |
 | `ssimulacra2`    | yes     | Binds the vendored C++ reference; see the build requirements below.                                                |
 | `butteraugli`    | yes     | Binds vendored libjxl C++; shares the same native build as `ssimulacra2`.                                          |
 | `vendored-lcms2` | yes     | Builds the `lcms2` dependency from vendored source — no system lib needed. Ignored when `system-lcms2` is on.      |
 | `system-lcms2`   | no      | Links a system `lcms2` via `pkg-config` instead. Wins when `vendored-lcms2` is also enabled.                       |
 
-**Every metric is enabled by default for convenience** — `cargo add iqa`
-gets you the full set. Some metrics (such as `ssimulacra2`) bind native C/C++
+**Every metric except `psnr-hvs-m` is enabled by default for convenience** —
+`cargo add iqa` gets you the rest. Some metrics (such as `ssimulacra2`) bind native C/C++
 code and therefore need a C++ toolchain and system libraries to build.
 
 For leaner builds, disable the default features and opt into exactly the
@@ -400,6 +400,21 @@ metrics you need:
 # Pure-Rust subset only — no C/C++ toolchain required.
 iqa = { version = "1.2", default-features = false, features = ["psnr"] }
 ```
+
+### License of PSNR-HVS-M
+
+`iqa` is licensed under MIT OR Apache-2.0, but `psnr-hvs-m` is a port of Ponomarenko's
+`psnrhvsm.m`. That code may be used for education and research. It may not be "used,
+rewritten, or adapted as the basis of a commercial software or hardware product without
+first obtaining permission of the authors". The feature is therefore in neither
+`default` nor `full`, and nothing else enables it. If your use is permitted, opt in:
+
+```sh
+cargo add iqa --features psnr-hvs-m
+cargo install iqa-cli --features psnr-hvs-m
+```
+
+The full notice is in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ### Building the C++ metrics (`ssimulacra2`, `butteraugli`)
 
