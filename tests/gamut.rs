@@ -4,7 +4,7 @@
 //! examples of `GamutCore4Pixel`.
 #![cfg(feature = "gamut-core-4")]
 
-use gamut_core_4::{self as gamut, Cicp, DecodeImage, Dimensions, ImageBuf, ImageRef};
+use gamut_core::{self as gamut, Cicp, DecodeImage, Dimensions, ImageBuf, ImageRef};
 use gamut_tiff::TiffDecoder;
 use iqa::{
     BitDepth, ColorSpace, Error, GamutCore4Pixel, Image, ImageView, PixelFormat, Primaries, Sample,
