@@ -488,9 +488,14 @@ fn cmyk_and_incomplete_profiles_in_jpeg_files_are_refused() {
     );
 
     let cmyk = own("cmyk.jpg");
-    let output = files.run(&cmyk, &cmyk, &["-m", "psnr"]);
-    assert!(!output.success);
-    assert!(output.stderr.contains("CMYK"), "{}", output.stderr);
+    // The decoder skips stray bytes between two segments.
+    let first = 4 + usize::from(u16::from_be_bytes([cmyk[4], cmyk[5]]));
+    let stray = [&cmyk[..first], &[0, 0], &cmyk[first..]].concat();
+    for file in [cmyk, stray] {
+        let output = files.run(&file, &file, &["-m", "psnr"]);
+        assert!(!output.success);
+        assert!(output.stderr.contains("CMYK"), "{}", output.stderr);
+    }
 }
 
 /// The RGB samples of the two files are the same, and only one has alpha.

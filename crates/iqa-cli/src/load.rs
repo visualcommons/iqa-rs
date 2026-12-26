@@ -90,15 +90,20 @@ fn not_built(format: &str, feature: &str) -> Result<Decoded> {
 }
 
 /// A zeroed buffer, or an error where the memory for it is not available.
+///
+/// Its length is only what the header claims. The system provides zeroed memory when
+/// it is written to, so a file that ends early costs no more than what it holds.
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pnm"))]
 fn buffer(len: Option<usize>) -> Result<Vec<u8>> {
     let len = len.context("the image is too large for this platform")?;
-    let mut buffer = Vec::new();
-    buffer
+    // `vec!` asks for zeroed memory but aborts where there is none, so this asks first.
+    let mut probe = Vec::<u8>::new();
+    probe
         .try_reserve_exact(len)
         .with_context(|| format!("not enough memory for {len} bytes of samples"))?;
-    buffer.resize(len, 0);
-    Ok(buffer)
+    // Keeps the compiler from leaving out an allocation that nothing uses.
+    drop(std::hint::black_box(probe));
+    Ok(vec![0; len])
 }
 
 #[cfg(feature = "png")]
@@ -367,13 +372,25 @@ mod jpeg {
         b"urn:com:apple:photo:2020:aux:hdrgainmap",
     ];
 
+    /// The coded units of a JPEG file cover at most 32x32 pixels, with sampling factors
+    /// of up to 4, and take at least one bit each.
+    const MOST_PIXELS_PER_BYTE: u64 = 32 * 32 * 8;
+
     pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         let header = Header::read(bytes);
         if header.components == Some(4) {
             bail!("CMYK JPEG files are not supported");
         }
         let mut decoder = JpegDecoder::new(Cursor::new(bytes))?;
+        if header.components.is_none() {
+            bail!("the JPEG file has no frame header that can be read");
+        }
         let (width, height) = decoder.dimensions();
+        // The decoder fills in what is missing at the end, so it would write all of a
+        // size that only the header claims.
+        if u64::from(width) * u64::from(height) > bytes.len() as u64 * MOST_PIXELS_PER_BYTE {
+            bail!("the file is too short for the {width}x{height} pixels it claims");
+        }
         let channels = match decoder.color_type() {
             ColorType::L8 => Channels::Gray,
             ColorType::Rgb8 => Channels::Rgb,
@@ -412,12 +429,12 @@ mod jpeg {
             let mut header = Self::default();
             // Skips the start-of-image marker.
             let mut rest = bytes.get(2..).unwrap_or_default();
-            while let [0xFF, marker, tail @ ..] = rest {
-                if *marker == 0xFF {
-                    // A fill byte.
-                    rest = &rest[1..];
-                    continue;
-                }
+            // Like the decoder, this skips fill bytes and anything else between segments.
+            while let Some(at) = rest
+                .windows(2)
+                .position(|pair| pair[0] == 0xFF && !matches!(pair[1], 0 | 0xFF))
+            {
+                let (marker, tail) = (rest[at + 1], &rest[at + 2..]);
                 let [high, low, ..] = tail else { break };
                 let length = usize::from(u16::from_be_bytes([*high, *low]));
                 let Some(body) = tail.get(2..length) else {
@@ -428,7 +445,7 @@ mod jpeg {
                     0xC4 | 0xC8 | 0xCC => {}
                     0xC0..=0xCF => header.components = body.get(5).copied(),
                     0xE2 if body.starts_with(b"ICC_PROFILE\0") => header.icc = true,
-                    &START_OF_SCAN => break,
+                    START_OF_SCAN => break,
                     _ => {}
                 }
                 rest = &tail[length..];
@@ -455,6 +472,29 @@ mod jpeg {
             assert_eq!(Header::read(&file), expected);
             let file = [&icc[..2], table, scan].concat();
             assert_eq!(Header::read(&file), Header::default());
+        }
+
+        #[test]
+        fn header_skips_what_is_between_segments() {
+            for stray in [&b"\0\0"[..], b"\xFF\0", b"\x12\xFF\0\xFF\xFF"] {
+                let segment = b"\xFF\xE1\0\x04\xFF\xC0";
+                let frame = b"\xFF\xC0\x00\x08\x08\x00\x01\x00\x01\x04";
+                let file = [b"\xFF\xD8", stray, segment, stray, frame].concat();
+                assert_eq!(Header::read(&file).components, Some(4), "{stray:?}");
+            }
+        }
+
+        /// The decoder would fill all of the 12 GB with gray.
+        #[test]
+        fn a_size_that_the_file_cannot_hold_is_refused() {
+            let mut file = include_bytes!("../tests/fixtures/p3_ref.jpg").to_vec();
+            let frame = file
+                .windows(4)
+                .position(|w| w == b"\xFF\xC0\0\x11")
+                .unwrap();
+            file[frame + 5..frame + 9].fill(0xFF);
+            let error = super::decode(&file).unwrap_err().to_string();
+            assert!(error.contains("too short for the 65535x65535"), "{error}");
         }
 
         #[test]
@@ -849,6 +889,28 @@ mod tests {
         off.samples = Samples::U16(vec![1, 819, 3276, 4095], BitDepth::Twelve);
         let expected = 20.0 * 4095f64.log10() + 10.0 * 4f64.log10();
         assert!((score(off, sixteen()) - expected).abs() < 1e-5);
+    }
+
+    /// Files of a few bytes that claim 400 MB of samples.
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "png", feature = "pnm"))]
+    fn a_claimed_size_takes_no_memory() {
+        let mut png = Vec::new();
+        let mut encoder = ::png::Encoder::new(&mut png, 20_000, 20_000);
+        encoder.set_depth(::png::BitDepth::Eight);
+        drop(encoder.write_header().unwrap());
+        // Replaces the chunks after the header with the start of one with samples.
+        png.truncate(33);
+        png.extend(b"\0\x01\0\0IDAT\x78\x01");
+        for file in [&b"P5 20000 20000 255\n\0"[..], &png] {
+            // The error is that of the end of the file, and not of missing memory.
+            let error = format!("{:#}", decode(file).unwrap_err());
+            assert!(!error.contains("memory"), "{error}");
+        }
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
+        let peak = peak.unwrap().trim().trim_end_matches(" kB");
+        assert!(peak.parse::<u32>().unwrap() < 200_000, "{peak} kB");
     }
 
     #[test]
