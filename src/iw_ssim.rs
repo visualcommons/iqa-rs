@@ -233,7 +233,7 @@ fn iwssim_of_signal<F: PixelFormat>(
     let mut pyr_ref = Pyramid::new(width, height, nsc);
     let mut pyr_dist = Pyramid::new(width, height, nsc);
     let mut pools: Vec<BandPool> = covariances
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(s, covariance)| {
             let model = GsmModel::new(covariance, sigma_nsq);
@@ -773,25 +773,38 @@ fn enlarged_position(child: usize, size: usize) -> (usize, f64) {
 /// The covariance `C_u = Y' * Y / nexp` of the neighborhoods of a band, where the
 /// rows of `Y` are the neighborhoods of all its 3x3 blocks.
 struct Covariance {
-    /// The sums of products, before the division by `nexp`. The upper triangle is
-    /// enough, but all of it is quicker to compute.
+    /// The sums of the products of two coefficients, before the division by `nexp`.
+    /// Each is `products`, which adds up `pending` blocks, plus `sums`.
+    products: [[f64; MAX_NEIGHBORS]; MAX_NEIGHBORS],
+    pending: usize,
     sums: [[Sum; MAX_NEIGHBORS]; MAX_NEIGHBORS],
+    /// `pending` stays below about this.
+    max_pending: usize,
+    /// Number of blocks added in all.
+    blocks: usize,
     /// The next row of the band whose blocks are to be added.
     center: usize,
-    /// Number of blocks added.
-    blocks: usize,
     parent: ParentRow,
 }
 
-/// How many products are added up plainly before their total goes to a [`Sum`].
-const SUM_BLOCKS: usize = 1024;
+/// How many blocks are added up plainly before their total goes to a [`Sum`].
+///
+/// This bounds the rounding error on images of any size. It is not smaller,
+/// because the covariance of a synthetic image, such as a linear gradient, can be
+/// singular. Its smallest eigenvalues are then rounding errors, and the score
+/// depends on them. Plain addition gives such images the scores they have had
+/// since the first version, unless a scale has more blocks than this.
+const PLAIN_BLOCKS: usize = 1 << 24;
 
 impl Covariance {
     fn new(band: &Rows, parent: Option<&Rows>) -> Self {
         Self {
+            products: Default::default(),
+            pending: 0,
             sums: Default::default(),
-            center: 1,
+            max_pending: PLAIN_BLOCKS,
             blocks: 0,
+            center: 1,
             parent: ParentRow::new(band.width, parent),
         }
     }
@@ -800,25 +813,46 @@ impl Covariance {
     fn advance(&mut self, band: &Rows, parent: Option<&Rows>) {
         while self.center + 1 < band.end && self.parent.load(self.center, parent) {
             let rows = Neighborhoods::new(band, self.center, &self.parent);
-            let last = band.width - 1;
-            for start in (1..last).step_by(SUM_BLOCKS) {
-                let mut products = [[0.0; MAX_NEIGHBORS]; MAX_NEIGHBORS];
-                for x in start..(start + SUM_BLOCKS).min(last) {
-                    let y = rows.at(x);
-                    for (products, yi) in products.iter_mut().zip(y) {
-                        for (product, yj) in products.iter_mut().zip(y) {
-                            *product += yi * yj;
-                        }
+            // A local copy, which the compiler can keep in registers.
+            let mut products = self.products;
+            for x in 1..band.width - 1 {
+                let y = rows.at(x);
+                for (products, yi) in products.iter_mut().zip(y) {
+                    for (product, yj) in products.iter_mut().zip(y) {
+                        *product += yi * yj;
                     }
                 }
-                let sums = self.sums.as_flattened_mut();
-                for (sum, &product) in sums.iter_mut().zip(products.as_flattened()) {
-                    sum.add(product);
-                }
             }
-            self.blocks += last - 1;
+            self.products = products;
+            self.pending += band.width - 2;
+            self.blocks += band.width - 2;
             self.center += 1;
+            if self.pending >= self.max_pending {
+                self.add_pending();
+            }
         }
+    }
+
+    fn add_pending(&mut self) {
+        let products = std::mem::take(&mut self.products);
+        let sums = self.sums.as_flattened_mut();
+        for (sum, &product) in sums.iter_mut().zip(products.as_flattened()) {
+            sum.add(product);
+        }
+        self.pending = 0;
+    }
+
+    /// The `n`x`n` matrix, row by row, where `n` is the number of coefficients in
+    /// a neighborhood.
+    fn matrix(mut self) -> (Vec<f64>, usize) {
+        self.add_pending();
+        let n = BLK * BLK + usize::from(self.parent.size.is_some());
+        let matrix = self.sums[..n]
+            .iter()
+            .flat_map(|sums| &sums[..n])
+            .map(|sum| sum.get() / self.blocks as f64)
+            .collect();
+        (matrix, n)
     }
 }
 
@@ -836,13 +870,8 @@ struct GsmModel {
 }
 
 impl GsmModel {
-    fn new(covariance: &Covariance, sigma_nsq: f64) -> Self {
-        let n = BLK * BLK + usize::from(covariance.parent.size.is_some());
-        let cu: Vec<f64> = covariance.sums[..n]
-            .iter()
-            .flat_map(|sums| &sums[..n])
-            .map(|sum| sum.get() / covariance.blocks as f64)
-            .collect();
+    fn new(covariance: Covariance, sigma_nsq: f64) -> Self {
+        let (cu, n) = covariance.matrix();
 
         // Eigen-correct: zero negative eigenvalues, and rescale the others to
         // preserve the total variance.
@@ -1156,17 +1185,54 @@ mod tests {
             });
             iwssim(&reference, &distorted, IwssimOptions::new()).unwrap()
         };
-        // From one scale to five, and at five every remainder of the height. The
-        // last one is wider than the blocks whose covariance is added up plainly.
-        let sizes = (11..=26).chain(43..=46).chain(87..=89).chain(175..=191);
-        let sizes = sizes.map(|height| (height.max(178), height));
-        for (width, height) in sizes.chain([(SUM_BLOCKS as u32 + 75, 24)]) {
+        // From one scale to five, and at five every remainder of the height.
+        let heights = (11..=26).chain(43..=46).chain(87..=89).chain(175..=191);
+        for height in heights {
+            let width = height.max(178);
             let (upright, sideways) = (score(width, height, false), score(height, width, true));
             assert!(
                 (upright - sideways).abs() < 1e-11,
                 "{width}x{height}: {upright} and {sideways}"
             );
         }
+    }
+
+    #[test]
+    fn covariance_does_not_depend_on_how_often_the_sums_are_moved() {
+        let band = whole_band(20, 15, |x, y| ((x * 31 + y * y * 17) % 23) as f64 - 9.5);
+        let parent = whole_band(10, 8, |x, y| ((x * 7 + y * 5) % 11) as f64);
+        let matrix = |max_pending| {
+            let mut covariance = Covariance::new(&band, Some(&parent));
+            covariance.max_pending = max_pending;
+            covariance.advance(&band, Some(&parent));
+            covariance.matrix()
+        };
+        let (plain, n) = matrix(PLAIN_BLOCKS);
+        assert_eq!(n, 10);
+        // Every row has 18 blocks: moved after each row, and after every other.
+        for max_pending in [1, 19] {
+            for (moved, plain) in matrix(max_pending).0.iter().zip(&plain) {
+                assert!((moved - plain).abs() < 1e-12, "{moved} and {plain}");
+            }
+        }
+    }
+
+    #[test]
+    fn singular_covariance_keeps_its_score() {
+        // The covariance of a gradient is singular, so the score depends on
+        // rounding errors and no other implementation gives the same one. This is
+        // the score from before the image was read a row at a time.
+        let level = |y: u32| (f64::from(y) / 61.0 * 255.0).round();
+        let coarse = |y: u32| ((level(y) / 255.0 * 12.0).round() / 12.0 * 255.0).round();
+        let image = |level: &dyn Fn(u32) -> f64| {
+            let samples = (0..61).flat_map(|y| [level(y) as u8; 44]).collect();
+            Image::gray8(44, 61, samples).unwrap()
+        };
+        let score = iwssim(&image(&level), &image(&coarse), IwssimOptions::new()).unwrap();
+        assert!(
+            (score - 0.844_116_008_797_998_8).abs() < 1e-12,
+            "got {score}"
+        );
     }
 
     /// A band whose rows are all kept.
@@ -1189,7 +1255,7 @@ mod tests {
     ) -> Vec<f64> {
         let mut covariance = Covariance::new(band_r, parent);
         covariance.advance(band_r, parent);
-        let model = GsmModel::new(&covariance, sigma_nsq);
+        let model = GsmModel::new(covariance, sigma_nsq);
         let mut parent_row = ParentRow::new(band_r.width, parent);
         let mut weights = Vec::new();
         for y in 1..band_r.height - 1 {
