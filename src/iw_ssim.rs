@@ -45,7 +45,7 @@
 //! The working memory grows with the width of the images and not with their
 //! height.
 //!
-//! [`ssim`]: crate::ssim
+//! [`ssim`]: crate::ssim()
 
 use crate::error::Result;
 use crate::format::PixelFormat;
@@ -77,7 +77,7 @@ const TOL: f64 = 1e-15;
 
 /// Options controlling an IW-SSIM computation.
 ///
-/// IW-SSIM reuses [`SsimMode`], so the color handling matches [`ssim`](crate::ssim)
+/// IW-SSIM reuses [`SsimMode`], so the color handling matches [`ssim`](crate::ssim())
 /// exactly.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]

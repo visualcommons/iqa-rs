@@ -1,6 +1,6 @@
 //! Conversions from the types of `gamut-core` 4.x.
 
-use gamut_core_4 as gamut;
+use gamut_core as gamut;
 
 use crate::color::{ColorSpace, Primaries, SignalRange, TransferFunction};
 use crate::error::{Error, Result};
@@ -21,7 +21,7 @@ mod private {
 /// # Examples
 ///
 /// ```
-/// use gamut_core_4::{Dimensions, Gray8, ImageRef};
+/// use gamut_core::{Dimensions, Gray8, ImageRef};
 /// use iqa::{BitDepth, ColorSpace, ImageView};
 ///
 /// let image = ImageRef::<Gray8>::new(&[0; 4], Dimensions::new(1, 4)?)?;
@@ -33,7 +33,7 @@ mod private {
 /// samples are not light intensities:
 ///
 /// ```compile_fail,E0277
-/// use gamut_core_4::{Bilevel, Dimensions, ImageRef};
+/// use gamut_core::{Bilevel, Dimensions, ImageRef};
 /// use iqa::{BitDepth, ColorSpace, ImageView};
 ///
 /// let image = ImageRef::<Bilevel>::new(&[0; 4], Dimensions::new(1, 4)?)?;
@@ -42,7 +42,7 @@ mod private {
 /// ```
 ///
 /// ```compile_fail,E0277
-/// use gamut_core_4::{Dimensions, ImageRef, Indexed8};
+/// use gamut_core::{Dimensions, ImageRef, Indexed8};
 /// use iqa::{BitDepth, ColorSpace, ImageView};
 ///
 /// let image = ImageRef::<Indexed8>::new(&[0; 4], Dimensions::new(1, 4)?)?;
@@ -51,7 +51,7 @@ mod private {
 /// ```
 ///
 /// ```compile_fail,E0277
-/// use gamut_core_4::{Cmyk8, Dimensions, ImageRef};
+/// use gamut_core::{Cmyk8, Dimensions, ImageRef};
 /// use iqa::{BitDepth, ColorSpace, ImageView};
 ///
 /// let image = ImageRef::<Cmyk8>::new(&[0; 4], Dimensions::new(1, 1)?)?;
@@ -100,7 +100,7 @@ impl<'a, F: PixelFormat> ImageView<'a, F> {
     /// # Examples
     ///
     /// ```
-    /// use gamut_core_4::{Dimensions, ImageBuf, Rgb16};
+    /// use gamut_core::{Dimensions, ImageBuf, Rgb16};
     /// use iqa::{BitDepth, ColorSpace, ImageView};
     ///
     /// // As a decoder returns it: one 10-bit pixel.
@@ -137,7 +137,7 @@ impl<'a, F: PixelFormat> ImageView<'a, F> {
 /// full-range RGB or gray, say so by replacing these two:
 ///
 /// ```
-/// use gamut_core_4::Cicp;
+/// use gamut_core::Cicp;
 /// use iqa::{ColorSpace, Error};
 ///
 /// // BT.2100 PQ, stored as limited-range YCbCr.

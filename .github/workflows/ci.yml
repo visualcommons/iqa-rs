@@ -50,8 +50,14 @@ jobs:
       # the example without that metric.
       - name: Lint (default features)
         run: cargo clippy --all-targets -- -D warnings
+      # The features are those of docs.rs. The second command also covers private items.
+      - name: Documentation without warnings or broken links
+        run: |
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4
+          RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --document-private-items --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4
       - name: Test (default features, vendored lcms2 backend)
         run: cargo test
+      # Also compiles the examples in README.md and MIGRATION.md, which need these features.
       - name: Test (system lcms2 backend)
         run: cargo test --no-default-features --features full,psnr-hvs-m,system-lcms2,gamut-core-4
       # Both backends enabled: the system one must win, so the vendored archive
@@ -80,6 +86,8 @@ jobs:
         run: cargo clippy -p iqa-cli --all-targets --features tiff,exr,avif,jxl -- -D warnings
       - name: Test iqa-cli (with all formats)
         run: cargo test -p iqa-cli --features tiff,exr,avif,jxl
+      - name: Documentation of iqa-cli without warnings or broken links
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items -p iqa-cli --features psnr-hvs-m,tiff,exr,avif,jxl
 
   # Each metric, and the `gamut-core` conversions, enabled alone. Add every new
   # metric feature here.

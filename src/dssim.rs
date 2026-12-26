@@ -1,7 +1,7 @@
 //! Structural dissimilarity (DSSIM).
 //!
 //! DSSIM is the classic structural *dissimilarity* derived from
-//! [`ssim`](crate::ssim): `DSSIM = (1 - SSIM) / 2`. Because SSIM lies in
+//! [`ssim`](crate::ssim()): `DSSIM = (1 - SSIM) / 2`. Because SSIM lies in
 //! `(-1, 1]`, DSSIM lies in `[0, 1)`; `0.0` means the images are identical and
 //! a larger value means more distortion, so — unlike SSIM — **lower is
 //! better**. It is computed over the same Gaussian-windowed SSIM map, shares

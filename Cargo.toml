@@ -103,7 +103,7 @@ vendored-lcms2 = []
 system-lcms2 = ["dep:pkg-config"]
 # Conversions from the types of `gamut-core` 4.x. The major version is in the name
 # because these types are in the public API: a later major gets a feature of its own.
-gamut-core-4 = ["dep:gamut-core-4"]
+gamut-core-4 = ["dep:gamut-core"]
 
 [workspace.dependencies]
 # Single source of truth for the `iqa` dependency requirement that `iqa-cli`
@@ -115,7 +115,7 @@ iqa = { path = ".", version = "1.2.1" }
 
 [dependencies]
 thiserror = "2.0.18"
-gamut-core-4 = { package = "gamut-core", version = "4.0", optional = true }
+gamut-core = { version = "4.0", optional = true }
 
 [build-dependencies]
 cc = { version = "1", optional = true }

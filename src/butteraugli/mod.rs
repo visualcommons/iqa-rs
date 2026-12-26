@@ -3,7 +3,7 @@
 //! This binds Google libjxl's Butteraugli comparator via FFI rather than
 //! reimplementing it in Rust, keeping results faithful to upstream. The C++
 //! sources are vendored under `third_party/` and compiled by `build.rs`,
-//! sharing the libjxl subset that the [`ssimulacra2`](crate::ssimulacra2)
+//! sharing the libjxl subset that the [`ssimulacra2`](crate::ssimulacra2())
 //! metric also uses.
 
 mod ffi;

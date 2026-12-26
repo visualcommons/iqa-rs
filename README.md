@@ -5,16 +5,16 @@
 [![CI](https://github.com/visualcommons/iqa-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/visualcommons/iqa-rs/actions/workflows/ci.yml)
 ![License](https://img.shields.io/crates/l/iqa.svg)
 
-`iqa` provides a single, ergonomic API over the patchwork of visual quality assessment metrics available in the Rust ecosystem. It wraps existing crates where they exist and fills in the gaps where they don't, so you can compute PSNR, SSIMULACRA2, and friends without juggling a different type, color space, and pixel format for each one.
+`iqa` provides a single, ergonomic API over the patchwork of visual quality assessment metrics. It builds in the original C++ of some and implements the others in Rust, so you can compute PSNR, SSIMULACRA2, and friends without juggling a different type, color space, and pixel format for each one.
 
 ## Project status
 
-`iqa` is in maintenance mode and public API will change only on a major release bump. Each metric is checked against its reference implementation, or against its defining formula where that is the reference, before it is marked stable; see [Metrics](#metrics) for the per-metric status.
+The public API breaks only in a major release; [MIGRATION.md](MIGRATION.md) describes the move from 1.x to 2.0. Each metric is checked against its reference implementation, or against its defining formula where that is the reference, before it is marked stable; see [Metrics](#metrics) for the per-metric status.
 
 Every supported metric is **full-reference and image-focused** — there is no
 video quality assessment (temporal metrics, VMAF, and the like are out of
-scope). If you need a metric that isn't here yet, a GitHub issue or PR is very
-welcome.
+scope). CVVDP can also score video, but `iqa` has it for still images only. If you
+need a metric that isn't here yet, a GitHub issue or PR is very welcome.
 
 ## Installation
 
@@ -31,7 +31,7 @@ C/C++ toolchain at all, disable the defaults and take just the metrics you need:
 
 ```toml
 [dependencies]
-iqa = { version = "1.2", default-features = false, features = ["psnr"] }
+iqa = { version = "2", default-features = false, features = ["psnr"] }
 ```
 
 ## Quick start
@@ -40,7 +40,7 @@ iqa = { version = "1.2", default-features = false, features = ["psnr"] }
 leaves image decoding to you (here, the [`image`](https://crates.io/crates/image)
 crate):
 
-```rust
+```rust,no_run
 use iqa::{ColorSpace, Image, ImageView, PsnrOptions, Rgb8, SsimOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (w, h) = distorted.dimensions();
     let distorted = Image::srgb8(w, h, distorted.into_raw())?;
 
-    // PSNR — pure Rust, always available.
+    // PSNR — pure Rust; infinite = identical, higher is better.
     let psnr = iqa::psnr(&reference, &distorted, PsnrOptions::default())?;
     println!("PSNR:        {psnr:.3} dB");
 
@@ -133,9 +133,10 @@ declares is compared at run time, and a difference is a typed error:
 ```rust
 use iqa::{BitDepth, ColorSpace, ImageView, Rgb16};
 
-// Borrows the samples instead of copying them.
-let frame = ImageView::<Rgb16>::new(width, height, &samples, ColorSpace::BT2100_PQ)?
-    .with_bit_depth(BitDepth::Ten)?;
+/// Describes a 10-bit HDR frame. It borrows the samples instead of copying them.
+fn frame(width: u32, height: u32, samples: &[u16]) -> iqa::Result<ImageView<'_, Rgb16>> {
+    ImageView::new(width, height, samples, ColorSpace::BT2100_PQ)?.with_bit_depth(BitDepth::Ten)
+}
 ```
 
 Floating-point color may leave the range 0 to 1, but SSIMULACRA2 and Butteraugli
@@ -147,16 +148,20 @@ limit is 65,504 for sRGB, 1 for PQ and HLG, and otherwise the sample that decode
 A metric scores only what its source defines and returns
 `Error::UnsupportedColor` for the rest:
 
-| Metric                              | Accepts                                 | Refuses                                            |
-| ----------------------------------- | --------------------------------------- | -------------------------------------------------- |
-| PSNR, SSIM, DSSIM, MS-SSIM, IW-SSIM | Any color                               | `Luma709` mode on primaries other than BT.709      |
-| PSNR-HVS-M                          | SDR, gamma-encoded; scaled to 0 to 255  | PQ, HLG, linear; `Luma709` as above                |
-| CIEDE2000                           | SDR in any primaries, adapted to D65    | PQ, HLG                                            |
-| ΔE ITP                              | PQ, and SDR and HLG of known luminance  | SDR and HLG without a known peak luminance         |
-| PU21-PSNR, PU21-SSIM                | PQ, and SDR and HLG of known luminance  | SDR and HLG without a known peak luminance         |
-| CVVDP                               | The color of the display model you give  | Any other; linear without a known peak luminance   |
-| SSIMULACRA2                         | SDR in any primaries libjxl converts    | PQ, HLG                                            |
-| Butteraugli                         | SDR in the same primaries, PQ, HLG      | HLG without a known peak luminance                 |
+| Metric                              | Accepts                                       | Refuses                                          | Source |
+| ----------------------------------- | --------------------------------------------- | ------------------------------------------------ | ------ |
+| PSNR, SSIM, DSSIM, MS-SSIM, IW-SSIM | Any color                                     | `Luma709` mode on primaries other than BT.709    | [PSNR](tests/psnr.rs), [SSIM](https://doi.org/10.1109/TIP.2003.819861) |
+| PSNR-HVS-M                          | SDR, gamma-encoded; scaled to 0 to 255        | PQ, HLG, linear; `Luma709` as above              | [`psnrhvsm.m`](https://web.archive.org/web/20240719160746/https://ponomarenko.info/psnrhvsm.m) |
+| CIEDE2000                           | SDR in any primaries, adapted to D65          | PQ, HLG                                          | [Sharma et al.](https://hajim.rochester.edu/ece/sites/gsharma/ciede2000/) |
+| ΔE ITP                              | PQ, and SDR and HLG of known luminance        | SDR and HLG without a known peak luminance       | [BT.2124](https://www.itu.int/rec/R-REC-BT.2124) |
+| PU21-PSNR, PU21-SSIM                | PQ, and SDR and HLG of known luminance        | SDR and HLG without a known peak luminance       | [`pu21_encoder.m`](https://github.com/gfxdisp/pu21/blob/78340c0c4c20908c6bdcf0931dfde763c53a24ad/matlab/pu21_encoder.m) |
+| CVVDP                               | The color of the display model you give       | Any other; linear without a known peak luminance | [ColorVideoVDP](https://github.com/gfxdisp/ColorVideoVDP/tree/4883a8b2a251f1a82c5a7e1d5878e5dc239ec4c8) |
+| SSIMULACRA2                         | SDR in any primaries libjxl converts          | PQ, HLG                                          | [`ssimulacra2.cc`](https://github.com/cloudinary/ssimulacra2/blob/81feacf6a5b0bbd7ec11b4a881a4615033ab0b10/src/ssimulacra2.cc) |
+| Butteraugli                         | SDR in any primaries libjxl converts, PQ, HLG | HLG without a known peak luminance               | [`butteraugli_main.cc`](https://github.com/libjxl/libjxl/blob/v0.8.2/tools/butteraugli_main.cc) |
+
+[`tests/properties.rs`](tests/properties.rs) checks for every metric that it scores or
+refuses SDR, PQ, HLG, and linear colors as the table says. The documentation of each metric
+says how its limits follow from the source.
 
 - PSNR and the SSIM family score samples as they are encoded, against the full
   scale of the declared bit depth. **On PQ or HLG they compare code values and are
@@ -444,7 +449,7 @@ are not.
 
 ## Metrics
 
-The table below tracks the planned metric set — the thirteen-metric full-reference core that covers essentially every published JXL/AVIF codec comparison from the last two years, plus LPIPS as a learned reference metric.
+The table below lists the thirteen metrics that `iqa` has, and LPIPS, which it does not have.
 
 The `Implementation` column points at the implementation `iqa` is built on. We prefer porting or binding the upstream source implementation over reusing a Rust-specific reimplementation: cross-compilation is a requirement, but portability beyond that is not, so staying close to the reference keeps results faithful.
 
@@ -462,10 +467,12 @@ The `Implementation` column points at the implementation `iqa` is built on. We p
 | ΔE ITP      | Native implementation of ITU-R BT.2124-0                                            | Stable and tested |
 | PU21-PSNR   | [Mantiuk & Azimi `pu21_metric.m`](https://github.com/gfxdisp/pu21)                  | Stable and tested |
 | PU21-SSIM   | [Mantiuk & Azimi `pu21_metric.m`](https://github.com/gfxdisp/pu21)‡                 | Stable and tested |
-| CVVDP       | Native implementation of [ColorVideoVDP](https://github.com/gfxdisp/ColorVideoVDP)  | Stable and tested |
+| CVVDP       | Native, still images only, after [ColorVideoVDP](https://github.com/gfxdisp/ColorVideoVDP) | Stable and tested |
 | LPIPS       | [richzhang/PerceptualSimilarity](https://github.com/richzhang/PerceptualSimilarity) | Not planned*      |
 
-*: LPIPS is Python implementation only.
+*: LPIPS compares images with a trained neural network. Its
+[reference](https://github.com/richzhang/PerceptualSimilarity) needs PyTorch, and `iqa` has
+nothing that runs such a network.
 
 †: DSSIM is implemented as the classic structural-dissimilarity transform
 `(1 - SSIM) / 2` over the native SSIM (Wang et al. 2004). This is intentionally
@@ -687,7 +694,8 @@ Each metric is gated behind its own Cargo feature:
 
 **Every metric except `psnr-hvs-m` is enabled by default for convenience** —
 `cargo add iqa` gets you the rest. Some metrics (such as `ssimulacra2`) bind native C/C++
-code and therefore need a C++ toolchain and system libraries to build.
+code and therefore need a C++ toolchain to build, but
+[no system libraries](#building-the-c-metrics-ssimulacra2-butteraugli).
 
 For leaner builds, disable the default features and opt into exactly the
 metrics you need:
@@ -695,7 +703,7 @@ metrics you need:
 ```toml
 [dependencies]
 # Pure-Rust subset only — no C/C++ toolchain required.
-iqa = { version = "1.2", default-features = false, features = ["psnr"] }
+iqa = { version = "2", default-features = false, features = ["psnr"] }
 ```
 
 ### Images from gamut decoders
@@ -706,10 +714,18 @@ copying their samples:
 
 ```rust
 use gamut_core::{DecodeImage, ImageBuf, Rgb16};
-use iqa::{BitDepth, ColorSpace, ImageView};
+use iqa::{BitDepth, ColorSpace, ImageView, PsnrOptions};
 
-let decoded: ImageBuf<Rgb16> = gamut_tiff::TiffDecoder::new().decode_image(&file)?;
-let view = ImageView::from_gamut_core_4(decoded.as_ref(), ColorSpace::SRGB, BitDepth::Sixteen)?;
+/// The PSNR of two 16-bit sRGB images, given as the bytes of TIFF files.
+fn psnr_of_tiffs(reference: &[u8], distorted: &[u8]) -> Result<f64, Box<dyn std::error::Error>> {
+    let reference: ImageBuf<Rgb16> = gamut_tiff::TiffDecoder::new().decode_image(reference)?;
+    let distorted: ImageBuf<Rgb16> = gamut_tiff::TiffDecoder::new().decode_image(distorted)?;
+
+    let (color, depth) = (ColorSpace::SRGB, BitDepth::Sixteen);
+    let reference = ImageView::from_gamut_core_4(reference.as_ref(), color, depth)?;
+    let distorted = ImageView::from_gamut_core_4(distorted.as_ref(), color, depth)?;
+    Ok(iqa::psnr(reference, distorted, PsnrOptions::default())?)
+}
 ```
 
 - Gray and RGB at 8 and 16 bits are accepted, with or without alpha. Bilevel, palette,
@@ -758,12 +774,11 @@ feature) — there is no system library to install.
 
 If you would rather link a system `lcms2` (for example, as a distro packager),
 enable `system-lcms2`, which locates the library via `pkg-config`. It wins when
-both backends are enabled, so the default features may stay on; `iqa` 1.2.1 and
-earlier reject that combination and need the vendored feature turned off, as here:
+both backends are enabled, so the default features may stay on:
 
 ```toml
 [dependencies]
-iqa = { version = "1.2", default-features = false, features = ["psnr", "ssim", "ssimulacra2", "system-lcms2"] }
+iqa = { version = "2", features = ["system-lcms2"] }
 ```
 
 ```sh
@@ -814,8 +829,8 @@ cargo install lefthook
 lefthook install
 ```
 
-The pre-commit hook runs `cargo fmt --check` and `cargo clippy`.
-The pre-push hook runs the full test suite.
+The pre-commit hook formats the code, applies the fixes of `cargo clippy`, and fails if
+that changed a file. The pre-push hook checks both again and runs `just test`.
 
 ### Checking size
 
