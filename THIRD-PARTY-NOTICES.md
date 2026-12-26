@@ -12,7 +12,9 @@ materials — have them in one place.
 
 The full, verbatim license text of each component ships alongside its sources under
 `third_party/<component>/` (paths given per entry). Pure-Rust metrics (`psnr`, `ssim`,
-`dssim`, `ms-ssim`, `psnr-hvs-m`, `ciede2000`) link none of this code.
+`dssim`, `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`) link none of this native code.
+`iw-ssim` does contain Rust code ported from matlabPyrTools, whose notice and full license
+text are in the last entry below.
 
 > Note: the lcms2 submodule also contains GPL-3.0 plugins and IJG-licensed utilities, but
 > these are excluded from the published package (`Cargo.toml` `exclude`) and are never
@@ -26,6 +28,7 @@ The full, verbatim license text of each component ships alongside its sources un
 - Upstream: <https://github.com/cloudinary/ssimulacra2>
 - License: BSD-3-Clause
 - Bundled license text: `third_party/ssimulacra2/LICENSE`
+- Additional patent grant from Cloudinary: `third_party/ssimulacra2/PATENTS`
 
 ```
 Copyright (c) Cloudinary.
@@ -89,4 +92,37 @@ Highway is vendored unmodified and ships no `NOTICE` file.
 MIT License
 
 Copyright (c) 2023 Marti Maria Saguer
+```
+
+## matlabPyrTools
+
+The Laplacian pyramid in `src/iw_ssim.rs` (the `iw-ssim` feature, on by default) is a Rust port
+of `buildLpyr` and the filter and edge handling it uses. No matlabPyrTools source file is
+bundled, so the full license text is reproduced here.
+
+- Upstream: <https://github.com/LabForComputationalVision/matlabPyrTools>
+- License: MIT
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2015 LabForComputationalVision
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
