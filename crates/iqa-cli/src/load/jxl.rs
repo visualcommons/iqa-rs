@@ -1,8 +1,11 @@
 //! JPEG XL files with one image of up to 16 bits.
 
+use std::borrow::Cow;
+use std::io::{self, IoSliceMut, Read};
+
 use ::jxl::api::{
-    ExtraChannel, JxlBitDepth, JxlColorEncoding, JxlColorProfile, JxlDecoderOptions,
-    JxlTransferFunction,
+    Event, ExtraChannel, JxlBitDepth, JxlBitstreamInput, JxlColorEncoding, JxlColorProfile,
+    JxlDecoderOptions, JxlTransferFunction,
 };
 use anyhow::{Context, Result, bail};
 use gamut_core::{
@@ -17,6 +20,9 @@ use crate::icc::{exponent, from_icc, nearest_primaries};
 
 /// How a file starts that has boxes around the image data.
 pub(super) const CONTAINER: [u8; 12] = *b"\0\0\0\x0CJXL \r\n\x87\n";
+
+/// The number of samples up to which the decoder goes.
+const MOST_SAMPLES: usize = 1 << 28;
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
     let mut header = ::jxl::api::JxlDecoder::new(JxlDecoderOptions::default());
@@ -56,7 +62,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         );
     }
 
-    let mut left_out = Vec::from_iter(gain_map_note(boxes(bytes).contains(b"jhgm")));
+    let gain_map = boxes(bytes).iter().any(|(kind, _)| kind == b"jhgm");
+    let mut left_out = Vec::from_iter(gain_map_note(gain_map));
     // Spot colors are drawn into the image. Of several alpha channels, the first counts.
     let known = [ExtraChannel::Alpha, ExtraChannel::SpotColor];
     let alphas = info.extra_channels.iter().map(|c| c.ec_type);
@@ -87,6 +94,10 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
     // The decoder allocates its output, and would abort where there is no memory for it.
     let len = width.checked_mul(height);
     let len = len.and_then(|pixels| pixels.checked_mul(channels.count()));
+    check_memory::<u8>(len)?;
+    if has_layers(&codestream(bytes))? {
+        bail!("JPEG XL files with several frames are not supported");
+    }
     let decoder = JxlDecoder::new().with_limits(limits);
     let sixteen = |decoder: &JxlDecoder| {
         check_memory::<u16>(len)?;
@@ -205,9 +216,135 @@ fn transfer(function: &JxlTransferFunction) -> Result<TransferFunction> {
     })
 }
 
-/// The types of all boxes. Of a compressed box, that of its content.
-fn boxes(bytes: &[u8]) -> Vec<[u8; 4]> {
-    let mut types = Vec::new();
+/// Whether the image is put together from several frames. The decoder does so without telling.
+/// Frames that only help to decode another one, such as those with repeated shapes, do not count.
+fn has_layers(codestream: &[u8]) -> Result<bool> {
+    const UNCLEAR: &str = "cannot tell whether the JPEG XL file has several frames; decode the \
+                           file to PNG first";
+
+    let mut options = JxlDecoderOptions::default();
+    // Ends at the header of the only frame that is shown, which is the last.
+    options.scan_frames_only = true;
+    options.sample_limit = Some(MOST_SAMPLES);
+    let mut decoder = ::jxl::api::JxlDecoder::new(options);
+    let mut input = Steps {
+        rest: codestream,
+        pause: false,
+        in_sections: false,
+        frames: Vec::new(),
+    };
+    loop {
+        match decoder.process(&mut input, None, None)? {
+            // The first frame follows.
+            Event::BasicInfo => input.in_sections = true,
+            Event::FrameHeader => break,
+            // The pauses may make it give up early.
+            Event::NeedMoreInput { .. } if !input.rest.is_empty() => {}
+            // Only part of a file, which is an error later on.
+            _ => return Ok(false),
+        }
+    }
+    let starts = input.frames.iter().map(|&left| codestream.len() - left);
+    let starts = Vec::from_iter(starts);
+    let shown = decoder.scanned_frames().last();
+    let shown = shown.and_then(|frame| usize::try_from(frame.file_offset).ok());
+    let shown = shown.context("the JPEG XL file has no image")?;
+    // The decoder may read further than it needs before the first frame, so that starts here or
+    // a little earlier.
+    if starts.first().is_some_and(|&start| shown <= start) {
+        return Ok(false);
+    }
+    if starts.last() != Some(&shown) {
+        bail!("{UNCLEAR}");
+    }
+    // The lowest bit is set in the header of a frame that has all defaults, which is shown. Else
+    // the next two are the type: 1 is a smaller version of another frame, and 2 for reference.
+    let helps = |start: usize| matches!(codestream[start] & 0b111, 0b010 | 0b100);
+    if !starts[1..starts.len() - 1]
+        .iter()
+        .all(|&start| helps(start))
+    {
+        return Ok(true);
+    }
+    // The first frame starts after the fewest bytes that hold the information before it. The
+    // decoder finds that number while they fit in its buffer, as all but large profiles do.
+    if starts[0] > 2048 {
+        bail!("{UNCLEAR}");
+    }
+    let is_short = |&length: &usize| {
+        let mut decoder = ::jxl::api::JxlDecoder::new(JxlDecoderOptions::default());
+        let event = decoder.process(&mut &codestream[..length], None, None);
+        !matches!(event, Ok(Event::BasicInfo))
+    };
+    let lengths = Vec::from_iter(0..starts[0]);
+    Ok(!helps(lengths.partition_point(is_short)))
+}
+
+/// Hands the decoder no more than what it needs to go on, and notes how much is left where each
+/// frame starts. The decoder reads headers into a buffer of its own, and the sections that
+/// follow in pieces as large as what is available, which is said to be one byte.
+struct Steps<'a> {
+    rest: &'a [u8],
+    /// Whether to return nothing once, for the decoder to try with what it has.
+    pause: bool,
+    in_sections: bool,
+    frames: Vec<usize>,
+}
+
+impl JxlBitstreamInput for Steps<'_> {
+    fn available_bytes(&mut self) -> io::Result<usize> {
+        Ok(self.rest.len().min(1))
+    }
+
+    fn read(&mut self, buffers: &mut [IoSliceMut]) -> io::Result<usize> {
+        if buffers.iter().map(|buffer| buffer.len()).sum::<usize>() <= 1 {
+            self.in_sections = true;
+            self.pause = false;
+            return self.rest.read_vectored(buffers);
+        }
+        if std::mem::take(&mut self.in_sections) {
+            self.frames.push(self.rest.len());
+            self.pause = false;
+        }
+        self.pause = !self.pause;
+        let first = buffers.iter_mut().find(|buffer| !buffer.is_empty());
+        match first {
+            Some(buffer) if self.pause => Read::read(&mut self.rest, &mut buffer[..1]),
+            _ => Ok(0),
+        }
+    }
+
+    /// Only a preview is skipped, which is not a part of the image.
+    fn skip(&mut self, bytes: usize) -> io::Result<usize> {
+        self.frames.pop();
+        self.in_sections = true;
+        self.rest.skip(bytes)
+    }
+}
+
+/// The image data of the file, without the boxes that may be around it.
+fn codestream(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if !bytes.starts_with(&CONTAINER) {
+        return bytes.into();
+    }
+    let mut parts = Vec::new();
+    for (kind, body) in boxes(bytes) {
+        match (&kind, body.split_first_chunk()) {
+            (b"jxlc", _) => return body.into(),
+            // In parts that have a number, of which the highest bit marks the last.
+            (b"jxlp", Some((&number, part))) => {
+                parts.push((u32::from_be_bytes(number) & !(1 << 31), part));
+            }
+            _ => {}
+        }
+    }
+    parts.sort_by_key(|&(number, _)| number);
+    Vec::from_iter(parts.iter().flat_map(|(_, part)| *part).copied()).into()
+}
+
+/// The type and content of all boxes. For a compressed box, the type is that of its content.
+fn boxes(bytes: &[u8]) -> Vec<([u8; 4], &[u8])> {
+    let mut boxes = Vec::new();
     // A file without boxes is only image data.
     let mut rest = if bytes.starts_with(&CONTAINER) {
         bytes
@@ -227,14 +364,17 @@ fn boxes(bytes: &[u8]) -> Vec<[u8; 4]> {
             },
             (length, _) => (length as usize, body),
         };
-        types.push(match body.first_chunk() {
+        let content = length.saturating_sub(rest.len() - body.len());
+        let content = &body[..content.min(body.len())];
+        let kind = match body.first_chunk() {
             Some(inner) if kind == b"brob" => *inner,
             _ => *kind,
-        });
+        };
+        boxes.push((kind, content));
         // A length that does not cover the header is an error, and would not end this loop.
         rest = rest.get(length.max(8)..).unwrap_or_default();
     }
-    types
+    boxes
 }
 
 #[cfg(test)]
@@ -301,6 +441,8 @@ pub(super) mod tests {
         for (file, expected) in [
             (fixture("animated.jxl"), "animated JPEG XL"),
             (fixture("float.jxl"), "floating-point"),
+            (fixture("layers.jxl"), "several frames"),
+            (fixture("patches_layers.jxl"), "several frames"),
             // 1 + 23 bits.
             (header(8, &[(0, 1), (3, 2), (23, 6)], &[]), "with 24 bits"),
             (header(8, &EIGHT, &black), "CMYK"),
@@ -316,9 +458,50 @@ pub(super) mod tests {
         }
     }
 
+    /// A file with this image data in three boxes, of which the last part is the second.
+    fn boxed(codestream: &[u8]) -> Vec<u8> {
+        let (first, rest) = codestream.split_at(codestream.len() - 10);
+        let (second, third) = rest.split_at(5);
+        let part = |number: u32, data: &[u8]| {
+            let length = data.len() as u32 + 12;
+            [
+                &length.to_be_bytes(),
+                &b"jxlp"[..],
+                &number.to_be_bytes(),
+                data,
+            ]
+            .concat()
+        };
+        let brand = b"\0\0\0\x14ftypjxl \0\0\0\x01jxl ";
+        let parts = [part(0, first), part(2 | 1 << 31, third), part(1, second)];
+        [&CONTAINER, &brand[..], &parts.concat()].concat()
+    }
+
+    #[test]
+    fn only_frames_that_are_a_part_of_the_image_are_refused() {
+        // Has a frame with shapes that repeat before the one that is shown.
+        for file in [fixture("patches.jxl"), boxed(&fixture("patches.jxl"))] {
+            let image = decode(&file).unwrap();
+            assert_eq!((image.width, image.height), (192, 128));
+            assert_eq!(image.left_out, None);
+        }
+        for name in ["layers.jxl", "patches_layers.jxl"] {
+            let error = error(&boxed(&fixture(name)));
+            assert!(error.contains("several frames"), "{error}");
+        }
+    }
+
+    #[test]
+    fn other_channels_are_noted() {
+        let image = decode(&fixture("depth.jxl")).unwrap();
+        assert_eq!(image.channels, Channels::Rgb);
+        let note = image.left_out.unwrap();
+        assert!(note.contains("channels besides color and alpha"), "{note}");
+    }
+
     #[test]
     fn every_cut_is_an_error() {
-        for name in ["p3_ref.jxl", "lossy.jxl", "jpeg.jxl"] {
+        for name in ["p3_ref.jxl", "lossy.jxl", "jpeg.jxl", "patches.jxl"] {
             let file = fixture(name);
             for length in 0..file.len() {
                 assert!(decode(&file[..length]).is_err(), "{name}: {length}");
@@ -414,7 +597,11 @@ pub(super) mod tests {
     #[test]
     fn boxes_are_found_by_type() {
         let file = |boxes: &[&[u8]]| [&CONTAINER, &boxes.concat()[..]].concat();
-        let types = |boxes: &[&[u8]]| self::boxes(&file(boxes))[1..].to_vec();
+        let types = |boxes: &[&[u8]]| {
+            let file = file(boxes);
+            let types = self::boxes(&file).into_iter().map(|(kind, _)| kind);
+            Vec::from_iter(types.skip(1))
+        };
         assert_eq!(
             types(&[b"\0\0\0\x09jxlc\0", b"\0\0\0\x08jhgm"]),
             [*b"jxlc", *b"jhgm"]
@@ -428,7 +615,7 @@ pub(super) mod tests {
             types(&[b"\0\0\0\x02free", b"\xFF\xFF\xFF\xFFfree"]),
             [*b"free"; 2]
         );
-        assert_eq!(self::boxes(b"\xFF\x0A"), [[0; 4]; 0]);
+        assert!(self::boxes(b"\xFF\x0A").is_empty());
     }
 
     #[test]

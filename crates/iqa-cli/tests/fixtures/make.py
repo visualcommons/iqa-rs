@@ -11,6 +11,8 @@ The files are written by libtiff (through Pillow), tifffile, OpenEXR, libavif, a
 its tests compare two implementations.
 """
 
+import ctypes
+from ctypes import byref, c_uint32, c_void_p
 from io import BytesIO
 from pathlib import Path
 
@@ -61,6 +63,65 @@ def pillow(image, format, **kwargs):
     out = BytesIO()
     Image.fromarray(image).save(out, format, **kwargs)
     return out.getvalue()
+
+
+def libjxl(layers, profile=None, extra=None, options=()):
+    """8-bit RGB images on top of each other at (5, 7), and an extra channel for the only one.
+    imagecodecs cannot write these, so this calls the libjxl that comes with it."""
+    folder = Path(imagecodecs.__file__).parent.with_suffix(".libs")
+    lib = ctypes.CDLL(next(folder.glob("libjxl-*")))
+    for function in [lib.JxlEncoderCreate, lib.JxlEncoderFrameSettingsCreate]:
+        function.restype = c_void_p
+
+    def checked(name, *args):
+        assert getattr(lib, name)(*args) == 0, name
+
+    def pixels(image, channels):
+        # The number and type (2 is `uint8_t`) of the channels, and the default layout.
+        format = (ctypes.c_uint64 * 3)(channels | 2 << 32)
+        return byref(format), image.ctypes.data_as(c_void_p), ctypes.c_size_t(image.nbytes)
+
+    encoder = c_void_p(lib.JxlEncoderCreate(None))
+    # Structures as arrays of their fields, all of which have 32 bits, and some room.
+    info = (c_uint32 * 64)()
+    lib.JxlEncoderInitBasicInfo(info)
+    info[1], info[2] = layers[0].shape[1], layers[0].shape[0]
+    info[9] = 1  # Without loss.
+    info[14] = int(extra is not None)
+    checked("JxlEncoderSetBasicInfo", encoder, info)
+    if extra is not None:
+        kind, plane = extra
+        channel = (c_uint32 * 32)()
+        lib.JxlEncoderInitExtraChannelInfo(kind, channel)
+        checked("JxlEncoderSetExtraChannelInfo", encoder, ctypes.c_size_t(0), channel)
+    if profile is not None:
+        checked("JxlEncoderSetICCProfile", encoder, profile, ctypes.c_size_t(len(profile)))
+    else:
+        srgb = (ctypes.c_double * 32)()
+        lib.JxlColorEncodingSetToSRGB(srgb, 0)
+        checked("JxlEncoderSetColorEncoding", encoder, srgb)
+    for i, image in enumerate(layers):
+        settings = c_void_p(lib.JxlEncoderFrameSettingsCreate(encoder, None))
+        checked("JxlEncoderSetFrameLossless", settings, 1)
+        for number in options:
+            checked("JxlEncoderFrameSettingsSetOption", settings, number, ctypes.c_int64(1))
+        frame = (c_uint32 * 32)()
+        lib.JxlEncoderInitFrameHeader(frame)
+        if i > 0:
+            # A crop, its place and size, and what it is laid on.
+            frame[4:9] = 1, 5, 7, image.shape[1], image.shape[0]
+            frame[10] = 1
+        frame[13] = int(i + 1 < len(layers))  # Where to keep the result for the next one.
+        checked("JxlEncoderSetFrameHeader", settings, frame)
+        checked("JxlEncoderAddImageFrame", settings, *pixels(image, 3))
+        if extra is not None:
+            checked("JxlEncoderSetExtraChannelBuffer", settings, *pixels(plane, 1), 0)
+    lib.JxlEncoderCloseInput(encoder)
+    out = ctypes.create_string_buffer(1 << 20)
+    end, left = c_void_p(ctypes.addressof(out)), ctypes.c_size_t(len(out))
+    checked("JxlEncoderProcessOutput", encoder, byref(end), byref(left))
+    lib.JxlEncoderDestroy(encoder)
+    return out.raw[: len(out) - left.value]
 
 
 def exr(name, header, channels):
@@ -179,3 +240,15 @@ frames = np.stack([p3, p3[::-1]])
 write("animated.avif", imagecodecs.avif_encode(frames, level=60, speed=9))
 write("animated.jxl", jxl(frames, photometric="rgb", lossless=True))
 write("float.jxl", jxl((p3 / 255).astype(np.float32), lossless=True))
+
+# Layers of a still image; a depth channel (type 1); and shapes that repeat, which libjxl stores
+# as a frame of their own (option 8), as a single image and with a layer on top.
+write("layers.jxl", libjxl([p3, p3[:20, :30].copy()]))
+write("depth.jxl", libjxl([p3], extra=(1, p3[..., 0].copy())))
+shapes = np.random.default_rng(1).random((12, 9, 7)) < 0.5
+text = np.full((128, 192, 3), 255, np.uint8)
+for i in range(8 * 18):
+    y, x = 2 + i // 18 * 16, 4 + i % 18 * 10
+    text[y : y + 9, x : x + 7][shapes[i * 5 % 12]] = 0
+write("patches.jxl", libjxl([text], profile=adobe, options=[8]))
+write("patches_layers.jxl", libjxl([text, text[:40, :60].copy()], profile=adobe, options=[8]))
