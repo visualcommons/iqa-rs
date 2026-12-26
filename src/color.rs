@@ -154,7 +154,7 @@ impl Primaries {
 impl Primaries {
     /// The matrix from linear RGB to CIE XYZ, scaled so that white has `Y = 1`
     /// (SMPTE RP 177). Its middle row is the luminance of each primary.
-    fn to_xyz(self) -> Matrix {
+    pub(crate) fn to_xyz(self) -> Matrix {
         let [r, g, b] = [self.red, self.green, self.blue].map(|(x, y)| [x, y, 1.0 - x - y]);
         let columns = [[r[0], g[0], b[0]], [r[1], g[1], b[1]], [r[2], g[2], b[2]]];
         let amounts = apply(&inverse(&columns), xyz_of(self.white));
@@ -219,7 +219,7 @@ pub(crate) fn apply(m: &Matrix, v: [f64; 3]) -> [f64; 3] {
 }
 
 #[allow(dead_code)]
-fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+pub(crate) fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     a.map(|row| [0, 1, 2].map(|c| row[0] * b[0][c] + row[1] * b[1][c] + row[2] * b[2][c]))
 }
 
@@ -269,6 +269,17 @@ pub(crate) struct Curve {
 
 #[allow(dead_code, reason = "used only by metrics that need light")]
 impl Curve {
+    /// A pure power law.
+    pub(crate) const fn power(exponent: f64) -> Self {
+        Self {
+            threshold: f64::NEG_INFINITY,
+            slope: 1.0,
+            offset: 0.0,
+            scale: 1.0,
+            exponent,
+        }
+    }
+
     /// The light of a sample whose full scale is `1.0`.
     ///
     /// Negative samples mirror positive ones, as in extended sRGB (CSS Color 4).
@@ -296,13 +307,6 @@ impl TransferFunction {
     /// `Bt709` is the inverse of the camera curve the recommendation defines, as
     /// in libjxl. It is not the display curve of BT.1886, which is `Gamma(2.4)`.
     pub(crate) fn sdr_curve(self) -> Option<Curve> {
-        let power = |exponent| Curve {
-            threshold: f64::NEG_INFINITY,
-            slope: 1.0,
-            offset: 0.0,
-            scale: 1.0,
-            exponent,
-        };
         match self {
             // IEC 61966-2-1
             Self::Srgb => Some(Curve {
@@ -320,8 +324,8 @@ impl TransferFunction {
                 scale: 1.099,
                 exponent: 1.0 / 0.45,
             }),
-            Self::Gamma(gamma) => Some(power(gamma)),
-            Self::Linear => Some(power(1.0)),
+            Self::Gamma(gamma) => Some(Curve::power(gamma)),
+            Self::Linear => Some(Curve::power(1.0)),
             Self::Pq | Self::Hlg => None,
         }
     }
@@ -336,7 +340,7 @@ const PQ_C3: f64 = 2392.0 / 4096.0 * 32.0;
 
 /// The light in cd/m² of a PQ signal from 0 to 1: the EOTF of BT.2100-3, table 4.
 #[allow(dead_code, reason = "used only by metrics that need absolute light")]
-fn pq_light(signal: f64) -> f64 {
+pub(crate) fn pq_light(signal: f64) -> f64 {
     let root = signal.powf(1.0 / PQ_M2);
     let ratio = (root - PQ_C1).max(0.0) / (PQ_C2 - PQ_C3 * root);
     f64::from(PQ_PEAK_LUMINANCE) * ratio.powf(1.0 / PQ_M1)
@@ -361,7 +365,7 @@ const HLG_C: f64 = 0.559_910_729_529_562;
 ///
 /// The constants of the table are rounded, so full scale is 1 + 2.7e-8.
 #[allow(dead_code, reason = "used only by metrics that need absolute light")]
-fn hlg_scene_light(signal: f64) -> f64 {
+pub(crate) fn hlg_scene_light(signal: f64) -> f64 {
     if signal <= 0.5 {
         signal * signal / 3.0
     } else {
@@ -513,6 +517,11 @@ impl ColorSpace {
 
     /// ITU-R BT.2100 with HLG, with no stated luminance.
     pub const BT2100_HLG: Self = Self::unchecked(Primaries::BT2020, TransferFunction::Hlg);
+
+    /// Linear light with the primaries of BT.709, with no stated luminance.
+    #[allow(dead_code, reason = "used only by the display models of CVVDP")]
+    pub(crate) const LINEAR_BT709: Self =
+        Self::unchecked(Primaries::BT709, TransferFunction::Linear);
 
     const fn unchecked(primaries: Primaries, transfer: TransferFunction) -> Self {
         Self {

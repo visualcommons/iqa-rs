@@ -77,5 +77,6 @@ mutants-sweep:
     cargo mutants --no-default-features --features ciede2000 -f src/ciede2000.rs
     cargo mutants --no-default-features --features delta-e-itp -f src/delta_e_itp.rs
     cargo mutants --no-default-features --features pu21 -f src/pu21.rs
+    cargo mutants --no-default-features --features cvvdp -f 'src/cvvdp/*.rs'
     cargo mutants --no-default-features --features ssimulacra2,vendored-lcms2 -f src/ssimulacra2/mod.rs -f src/ssimulacra2/ffi.rs
     cargo mutants --no-default-features --features butteraugli,vendored-lcms2 -f src/butteraugli/mod.rs -f src/butteraugli/ffi.rs

@@ -349,7 +349,8 @@ fn one_refusal_does_not_discard_the_other_scores() {
     let files = Files::new("refusal");
     let [reference, distorted] = ["bt2020_ref.png", "bt2020_dist.png"]
         .map(|name| recolor(&shared(name), &cicp([9, 16, 0, 1])));
-    let refused = ["ciede2000", "psnr-hvs-m", "ssimulacra2"];
+    // The default display of CVVDP is for sRGB.
+    let refused = ["ciede2000", "psnr-hvs-m", "cvvdp", "ssimulacra2"];
 
     // Without `--metric`, some refusals are to be expected.
     let all = files.run(&reference, &distorted, &[]);
@@ -359,7 +360,7 @@ fn one_refusal_does_not_discard_the_other_scores() {
         scores.contains_key("psnr-hvs-m"),
         cfg!(feature = "psnr-hvs-m")
     );
-    assert_eq!(scores.len(), 11 + usize::from(cfg!(feature = "psnr-hvs-m")));
+    assert_eq!(scores.len(), 12 + usize::from(cfg!(feature = "psnr-hvs-m")));
     for (metric, score) in scores {
         if refused.contains(&metric.as_str()) {
             let reason = score["error"].as_str().unwrap();
@@ -475,6 +476,32 @@ fn pu21_scores_files_as_the_authors_code_does() {
         let score = output.json[metric].as_f64().unwrap();
         assert!((score - golden).abs() < 1e-9, "{metric}: {score}");
     }
+}
+
+/// The files of the crate's own reference test, with the scores of the authors' code.
+#[test]
+fn cvvdp_scores_files_as_the_authors_code_does_on_each_display() {
+    let files = Files::new("cvvdp");
+    let [reference, distorted] = ["small_ref.ppm", "small_dist.ppm"]
+        .map(|name| read(&Path::new("../../tests/fixtures/cvvdp").join(name)));
+    let args = ["-m", "cvvdp"];
+    let output = files.run(&reference, &distorted, &args);
+    assert!(output.success, "{}", output.stderr);
+    let score = output.json["cvvdp"].as_f64().unwrap();
+    assert!((score - 9.889_903_265_011).abs() < 1e-9, "{score}");
+
+    let phone = ["-m", "cvvdp", "--display", "standard_phone"];
+    let output = files.run(&reference, &distorted, &phone);
+    assert_ne!(output.json["cvvdp"].as_f64().unwrap(), score);
+
+    // The default display is not for PQ.
+    let pq = ["-m", "cvvdp", "--color", "bt2100-pq"];
+    let output = files.run(&reference, &distorted, &pq);
+    assert!(!output.success);
+    let reason = output.json["cvvdp"]["error"].as_str().unwrap();
+    assert!(reason.contains("display model"), "{reason}");
+    let shown = [&pq[..], &["--display", "standard_hdr_pq"]].concat();
+    assert!(files.run(&reference, &distorted, &shown).success);
 }
 
 #[test]

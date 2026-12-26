@@ -24,12 +24,14 @@
 //! | CIEDE2000 | SDR, so not PQ or HLG |
 //! | ΔE ITP | PQ, and SDR and HLG with a known peak luminance |
 //! | PU21-PSNR, PU21-SSIM | PQ, and SDR and HLG with a known peak luminance |
+//! | CVVDP | The color of the display model: SDR, PQ, HLG, or linear with a known peak luminance |
 //! | SSIMULACRA2 | SDR, so not PQ or HLG |
 //! | Butteraugli | SDR, PQ, and HLG with a known peak luminance |
 //!
 //! PSNR and the SSIM family score samples as they are encoded. On PQ or HLG that
 //! compares code values and is not a perceptual HDR score. PU21-PSNR and PU21-SSIM
-//! compare light in a perceptually uniform encoding instead.
+//! compare light in a perceptually uniform encoding instead, and CVVDP the light that a
+//! given display shows.
 //!
 //! SSIMULACRA2 and Butteraugli blend images with alpha on a dark and on a bright
 //! background, as their reference tools do. The other metrics ignore alpha.
@@ -80,6 +82,9 @@
 //! - `pu21` *(default)* — PU21-PSNR and PU21-SSIM (Mantiuk & Azimi 2021), native
 //!   implementations of PSNR and SSIM for HDR and SDR, computed on light in a
 //!   perceptually uniform encoding (and so enables `ssim`).
+//! - `cvvdp` *(default)* — CVVDP (ColorVideoVDP, Mantiuk et al. 2024) for still images,
+//!   a native implementation. It predicts the visible difference on a given display,
+//!   for HDR and SDR, in just-objectionable differences (JOD).
 //! - `ssimulacra2` *(default)* — SSIMULACRA2, bound via FFI to the vendored
 //!   C++ reference. Enabling it requires the `third_party/` git submodules and
 //!   a C++ toolchain; see the project README.
@@ -155,6 +160,11 @@ pub use delta_e_itp::{DeltaEItpOptions, delta_e_itp};
 mod pu21;
 #[cfg(feature = "pu21")]
 pub use pu21::{Pu21PsnrMode, Pu21PsnrOptions, Pu21SsimOptions, pu21_psnr, pu21_ssim};
+
+#[cfg(feature = "cvvdp")]
+mod cvvdp;
+#[cfg(feature = "cvvdp")]
+pub use cvvdp::{CvvdpDisplay, CvvdpOptions, cvvdp};
 
 #[cfg(feature = "ssimulacra2")]
 mod ssimulacra2;

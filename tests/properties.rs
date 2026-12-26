@@ -19,6 +19,7 @@
         feature = "ciede2000",
         feature = "delta-e-itp",
         feature = "pu21",
+        feature = "cvvdp",
         feature = "ssimulacra2",
         feature = "butteraugli"
     )),
@@ -223,6 +224,30 @@ mod pu21_ssim_pq {
 mod pu21_ssim_hlg {
     use super::*;
     property_matrix!(Pu21SsimHlg);
+}
+
+#[cfg(feature = "cvvdp")]
+mod cvvdp_sdr {
+    use super::*;
+    property_matrix!(CvvdpSdr);
+}
+
+#[cfg(feature = "cvvdp")]
+mod cvvdp_pq {
+    use super::*;
+    property_matrix!(CvvdpPq);
+}
+
+#[cfg(feature = "cvvdp")]
+mod cvvdp_hlg {
+    use super::*;
+    property_matrix!(CvvdpHlg);
+}
+
+#[cfg(feature = "cvvdp")]
+mod cvvdp_linear {
+    use super::*;
+    property_matrix!(CvvdpLinear);
 }
 
 #[cfg(feature = "ssimulacra2")]

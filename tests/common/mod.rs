@@ -883,6 +883,70 @@ pu21!(
     |r, d| iqa::pu21_ssim(r, d, iqa::Pu21SsimOptions::default())
 );
 
+/// Defines CVVDP on one display, which decides the color of the images.
+macro_rules! cvvdp {
+    ($token:ident, $name:literal, $display:ident, $color:expr) => {
+        #[doc = concat!($name, ".")]
+        #[cfg(feature = "cvvdp")]
+        pub struct $token;
+
+        #[cfg(feature = "cvvdp")]
+        impl<F: PixelFormat> Metric<F> for $token {
+            const NAME: &'static str = $name;
+            const ERROR_NAME: &'static str = "CVVDP";
+            const IDENTITY_SCORE: f64 = 10.0;
+            const HIGHER_IS_BETTER: bool = true;
+            // The sensitivity to a contrast is that at the luminance of the reference.
+            const SYMMETRIC: bool = false;
+            const MIN_DIM: u32 = 2;
+            fn color() -> ColorSpace {
+                $color
+            }
+            fn supports(color: ColorSpace) -> bool {
+                let display = iqa::CvvdpDisplay::$display;
+                let shown = display.color_space();
+                let same =
+                    (color.primaries(), color.transfer()) == (shown.primaries(), shown.transfer());
+                same && match (color.transfer(), color.peak_luminance()) {
+                    (TransferFunction::Pq, _) => true,
+                    (TransferFunction::Linear, peak) => peak.is_some(),
+                    (_, peak) => peak.is_none_or(|v| f64::from(v) == display.peak_luminance()),
+                }
+            }
+            fn compute_views(
+                reference: ImageView<'_, F>,
+                distorted: ImageView<'_, F>,
+            ) -> iqa::Result<f64> {
+                let options = iqa::CvvdpOptions::new(iqa::CvvdpDisplay::$display);
+                iqa::cvvdp(reference, distorted, options)
+            }
+        }
+    };
+}
+
+cvvdp!(CvvdpSdr, "cvvdp (sdr)", STANDARD_4K, ColorSpace::SRGB);
+cvvdp!(
+    CvvdpPq,
+    "cvvdp (pq)",
+    STANDARD_HDR_PQ,
+    ColorSpace::BT2100_PQ
+);
+cvvdp!(
+    CvvdpHlg,
+    "cvvdp (hlg)",
+    STANDARD_HDR_HLG,
+    ColorSpace::BT2100_HLG
+);
+cvvdp!(
+    CvvdpLinear,
+    "cvvdp (linear)",
+    STANDARD_HDR_LINEAR,
+    lit(
+        ColorSpace::new(Primaries::BT709, TransferFunction::Linear).unwrap(),
+        1000.0
+    )
+);
+
 /// SSIMULACRA2.
 #[cfg(feature = "ssimulacra2")]
 pub struct Ssim2;

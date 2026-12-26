@@ -16,7 +16,7 @@
 //! precision unless `--decimals` is given.
 //!
 //! The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
-//! `delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `ssimulacra2`, and `butteraugli`, and
+//! `delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `cvvdp`, `ssimulacra2`, and `butteraugli`, and
 //! `psnr-hvs-m` if the feature of that name is enabled. It is not by default, because its license restricts commercial use.
 //!
 //! Files keep their bit depth, alpha, and gray or RGB layout, and are scored in
@@ -27,6 +27,9 @@
 //! `"Infinity"`, and an undefined one is `null`. A metric that cannot be
 //! computed has an object with an `error` in place of its score. The exit status is
 //! non-zero if that happens to a metric named with `--metric`, or to all of them.
+//!
+//! `cvvdp` depends on the display that shows the images: `--display` names it, and must
+//! fit the color of the images.
 //!
 //! With no `--metric`, every available metric is computed; `--list-metrics` prints
 //! them and each metric's direction. `--interpret` adds what the source of a metric
@@ -45,9 +48,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use bands::Scale;
 use clap::Parser;
 use iqa::{
-    ButteraugliOptions, Ciede2000Options, ColorSpace, DeltaEItpOptions, DssimOptions, Image,
-    IwssimOptions, MsssimOptions, PixelFormat, PsnrOptions, Pu21PsnrOptions, Pu21SsimOptions,
-    SsimOptions,
+    ButteraugliOptions, Ciede2000Options, ColorSpace, CvvdpDisplay, CvvdpOptions, DeltaEItpOptions,
+    DssimOptions, Image, IwssimOptions, MsssimOptions, PixelFormat, PsnrOptions, Pu21PsnrOptions,
+    Pu21SsimOptions, SsimOptions,
 };
 use load::{Declared, Decoded, FullScale, Pair};
 use serde_json::{Map, Value, json};
@@ -66,12 +69,13 @@ pub enum Metric {
     DeltaEItp,
     Pu21Psnr,
     Pu21Ssim,
+    Cvvdp(CvvdpDisplay),
     Ssimulacra2,
     Butteraugli,
 }
 
 impl Metric {
-    /// Computes the metric, with default options, between a reference and a
+    /// Computes the metric, with default options but for a display, between a reference and a
     /// distorted image.
     pub fn compute<F: PixelFormat>(self, a: &Image<F>, b: &Image<F>) -> iqa::Result<f64> {
         match self {
@@ -86,6 +90,7 @@ impl Metric {
             Self::DeltaEItp => iqa::delta_e_itp(a, b, DeltaEItpOptions::default()),
             Self::Pu21Psnr => iqa::pu21_psnr(a, b, Pu21PsnrOptions::default()),
             Self::Pu21Ssim => iqa::pu21_ssim(a, b, Pu21SsimOptions::default()),
+            Self::Cvvdp(display) => iqa::cvvdp(a, b, CvvdpOptions::new(display)),
             Self::Ssimulacra2 => iqa::ssimulacra2(a, b),
             Self::Butteraugli => iqa::butteraugli(a, b, ButteraugliOptions::default()),
         }
@@ -184,6 +189,14 @@ const METRICS: &[MetricDef] = &[
         scale: &bands::PU21_SSIM,
     },
     MetricDef {
+        name: "cvvdp",
+        // Just-objectionable differences below 10, which is identical.
+        higher_is_better: true,
+        // `--display` replaces it.
+        metric: Ok(Metric::Cvvdp(CvvdpDisplay::STANDARD_4K)),
+        scale: &bands::CVVDP,
+    },
+    MetricDef {
         name: "ssimulacra2",
         higher_is_better: true,
         metric: Ok(Metric::Ssimulacra2),
@@ -249,6 +262,17 @@ struct Args {
     #[arg(long, value_name = "NITS")]
     peak_luminance: Option<f32>,
 
+    /// Display that cvvdp takes the images to be shown on, by the name it has in
+    /// ColorVideoVDP. It must fit the color of the images: standard_4k is for sRGB,
+    /// standard_hdr_pq for bt2100-pq, and standard_hdr_hlg for bt2100-hlg.
+    #[arg(
+        long,
+        value_name = "NAME",
+        default_value = "standard_4k",
+        value_parser = parse_display
+    )]
+    display: CvvdpDisplay,
+
     /// Print each score as an object that also has the description its source gives
     /// it. With `--list-metrics`, list those descriptions and their sources.
     #[arg(long)]
@@ -257,6 +281,14 @@ struct Args {
     /// List the available metrics and their direction, then exit.
     #[arg(short, long)]
     list_metrics: bool,
+}
+
+/// Parses a `--display` name.
+fn parse_display(name: &str) -> Result<CvvdpDisplay, String> {
+    CvvdpDisplay::named(name).ok_or_else(|| {
+        let known: Vec<_> = CvvdpDisplay::names().collect();
+        format!("unknown display (known: {})", known.join(", "))
+    })
 }
 
 /// Parses a `--metric` spec into an order-preserving list, or every
@@ -328,6 +360,7 @@ fn score_value(score: f64, decimals: Option<u8>) -> Value {
 fn compute(
     pair: &dyn Pair,
     metrics: &[&'static MetricDef],
+    display: CvvdpDisplay,
     decimals: Option<u8>,
     interpret: bool,
 ) -> (Value, Vec<&'static str>) {
@@ -335,6 +368,9 @@ fn compute(
     let mut failed = Vec::new();
     for def in metrics {
         let score = match def.metric {
+            Ok(Metric::Cvvdp(_)) => pair
+                .score(Metric::Cvvdp(display))
+                .map_err(|e| e.to_string()),
             Ok(metric) => pair.score(metric).map_err(|e| e.to_string()),
             Err(reason) => Err(reason.to_string()),
         };
@@ -439,7 +475,13 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
     };
     let pair = load::pair(reference, distorted, color)?;
 
-    let (json, failed) = compute(pair.as_ref(), &metrics, args.decimals, args.interpret);
+    let (json, failed) = compute(
+        pair.as_ref(),
+        &metrics,
+        args.display,
+        args.decimals,
+        args.interpret,
+    );
     // Without `--metric`, a metric that cannot score this kind of image is expected.
     let all_failed = !metrics.is_empty() && failed.len() == metrics.len();
     let failure = (!failed.is_empty() && (args.metric.is_some() || all_failed))
@@ -540,6 +582,8 @@ mod tests {
         Image::srgb8(64, 64, bytes).unwrap()
     }
 
+    const DISPLAY: CvvdpDisplay = CvvdpDisplay::STANDARD_4K;
+
     /// `img` with its white at 100 cd/m², which the metrics of light have to know.
     fn lit(img: &Image<Rgb8>) -> Image<Rgb8> {
         let color = ColorSpace::SRGB.with_peak_luminance(100.0).unwrap();
@@ -559,6 +603,7 @@ mod tests {
         assert_eq!(score(Metric::DeltaEItp, &lit(&img), &lit(&img)), 0.0);
         assert_eq!(score(Metric::Pu21Ssim, &lit(&img), &lit(&img)), 1.0);
         assert!(!score(Metric::Pu21Psnr, &lit(&img), &lit(&img)).is_finite()); // +inf
+        assert_eq!(score(Metric::Cvvdp(DISPLAY), &img, &img), 10.0);
         assert!(!score(Metric::Psnr, &img, &img).is_finite()); // +inf
         #[cfg(feature = "psnr-hvs-m")]
         assert!(!score(Metric::PsnrHvsM, &img, &img).is_finite()); // +inf
@@ -574,7 +619,13 @@ mod tests {
             })
         });
         for decimals in [None, Some(0), Some(2)] {
-            let (json, failed) = compute(&pair, &defs("psnr,ssimulacra2,ssim"), decimals, false);
+            let (json, failed) = compute(
+                &pair,
+                &defs("psnr,ssimulacra2,ssim"),
+                DISPLAY,
+                decimals,
+                false,
+            );
             let expected = r#"{"psnr":"Infinity","ssim":null,"ssimulacra2":"-Infinity"}"#;
             assert_eq!(json.to_string(), expected);
             assert!(failed.is_empty());
@@ -587,7 +638,7 @@ mod tests {
             Metric::Ssim => Err(iqa::Error::ImageTooSmall(4, 4, 11)),
             _ => Ok(0.5),
         });
-        let (json, failed) = compute(&pair, &defs("psnr,ssim,dssim"), None, false);
+        let (json, failed) = compute(&pair, &defs("psnr,ssim,dssim"), DISPLAY, None, false);
         let reason = "image too small: 4x4, minimum is 11x11";
         let expected = json!({ "psnr": 0.5, "ssim": { "error": reason }, "dssim": 0.5 });
         assert_eq!(json, expected);
@@ -603,7 +654,7 @@ mod tests {
             _ => Ok(f64::INFINITY),
         });
         let metrics = defs("psnr,ssim,dssim,ssimulacra2");
-        let (json, failed) = compute(&pair, &metrics, Some(0), true);
+        let (json, failed) = compute(&pair, &metrics, DISPLAY, Some(0), true);
         let between = "between medium quality (50) and high quality (70)";
         let expected = json!({
             "psnr": { "score": "Infinity", "interpretation": "no published interpretation" },
@@ -703,10 +754,23 @@ mod tests {
         assert!(score(Metric::DeltaEItp, &lit(&reference), &lit(&distorted)) > 0.0);
         assert!(score(Metric::Pu21Ssim, &lit(&reference), &lit(&distorted)) < 1.0);
         assert!(score(Metric::Pu21Psnr, &lit(&reference), &lit(&distorted)).is_finite());
+        assert!(score(Metric::Cvvdp(DISPLAY), &reference, &distorted) < 10.0);
         assert!(score(Metric::Butteraugli, &reference, &distorted) > 0.0);
         assert!(score(Metric::Psnr, &reference, &distorted).is_finite());
         #[cfg(feature = "psnr-hvs-m")]
         assert!(score(Metric::PsnrHvsM, &reference, &distorted).is_finite());
+    }
+
+    #[test]
+    fn display_flag_takes_the_names_of_the_original() {
+        let parse = |argv: &[&str]| Args::try_parse_from([&["iqa-cli"], argv].concat());
+        assert_eq!(parse(&[]).unwrap().display, DISPLAY);
+        for name in CvvdpDisplay::names() {
+            let display = parse(&["--display", name]).unwrap().display;
+            assert_eq!(Some(display), CvvdpDisplay::named(name));
+        }
+        let error = parse(&["--display", "tv"]).unwrap_err().to_string();
+        assert!(error.contains("standard_hdr_pq"), "{error}");
     }
 
     #[test]

@@ -59,7 +59,7 @@ exclude = [
 # Depend on iqa with `default-features = false` and opt into exactly the metrics
 # you need to keep the build pure-Rust (see the README).
 default = ["full", "vendored-lcms2"]
-full = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "delta-e-itp", "pu21", "ssimulacra2", "butteraugli"]
+full = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli"]
 psnr = []
 ssim = []
 # PSNR-HVS-M (Ponomarenko et al. 2007): DCT-domain PSNR with a contrast-
@@ -78,6 +78,9 @@ delta-e-itp = []
 # light in a perceptually uniform encoding, for HDR and SDR. Pure Rust; SSIM is that of
 # `ssim`, which it therefore enables.
 pu21 = ["ssim"]
+# CVVDP (ColorVideoVDP, Mantiuk et al. 2024) for still images: visible differences on a
+# given display, in JOD, for HDR and SDR. Pure Rust.
+cvvdp = []
 # Structural dissimilarity, `(1 - SSIM) / 2`. Pure Rust; a thin transform over
 # `ssim`, which it therefore enables.
 dssim = ["ssim"]
@@ -129,7 +132,7 @@ gamut-tiff = "2.0"
 
 [[example]]
 name = "compare"
-required-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "delta-e-itp", "pu21", "ssimulacra2", "butteraugli"]
+required-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli"]
 
 # Prints a table of its own, so it does not use the standard harness.
 [[bench]]
@@ -142,7 +145,7 @@ required-features = ["ssim", "ms-ssim", "iw-ssim"]
 # docs.rs, and the conversions from `gamut-core`. `all-features` would select the system lcms2; name the metric set
 # explicitly and pin the vendored backend so docs.rs needs no system library (the
 # vendored C++ ships in the published crate).
-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "delta-e-itp", "pu21", "ssimulacra2", "butteraugli", "vendored-lcms2", "gamut-core-4"]
+features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli", "vendored-lcms2", "gamut-core-4"]
 
 # Line tables only for workspace crates and no debug info for Rust dependencies,
 # so Rust debug info does not pile up in `target/` under fast iteration. (The

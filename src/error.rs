@@ -119,6 +119,18 @@ pub enum Error {
         value: f64,
     },
 
+    /// A metric option is outside its valid range, which is not just that of
+    /// [`InvalidOption`](Self::InvalidOption).
+    #[error("invalid {name}: {value}, must be {rule}")]
+    OptionOutOfRange {
+        /// Name of the rejected option.
+        name: &'static str,
+        /// The rejected value.
+        value: f64,
+        /// The values that are valid.
+        rule: &'static str,
+    },
+
     /// A sample buffer's length does not match the declared dimensions.
     #[error("buffer size mismatch: expected {expected} samples, got {actual}")]
     BufferSize {
@@ -144,6 +156,21 @@ impl Error {
             Ok(())
         } else {
             Err(Self::InvalidOption { name, value })
+        }
+    }
+
+    /// Returns [`Error::OptionOutOfRange`] with `rule` unless `valid`.
+    #[allow(dead_code, reason = "used only by CVVDP")]
+    pub(crate) fn check_range(
+        name: &'static str,
+        value: f64,
+        valid: bool,
+        rule: &'static str,
+    ) -> Result<()> {
+        if valid {
+            Ok(())
+        } else {
+            Err(Self::OptionOutOfRange { name, value, rule })
         }
     }
 }
