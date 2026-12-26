@@ -31,7 +31,9 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Gray8, Gray16, Image, gray8, gray16};
+use common::{
+    Fixture, Gray8, Gray16, Image, color_cases, gray8, gray16, planes_from_gray, score_color_case,
+};
 use image::{DynamicImage, GrayImage, ImageBuffer, Luma};
 use iqa::{IwssimOptions, SsimMode, iwssim};
 
@@ -59,6 +61,18 @@ const GOLDENS: &[(&str, f64)] = &[
     ("sixteen_bit", 0.9683400000),
 ];
 
+/// `(case, Luma mode, RgbAveraged mode)` for [`color_cases`], from
+/// `scripts/gen-iwssim-goldens.py`. The authors' code takes a single 8-bit-range
+/// plane, so the second implementation is the reference for color.
+const COLOR_GOLDENS: &[(&str, f64, f64)] = &[
+    ("p3_10_bit", 0.9708887332, 0.9685283046),
+    ("bt2020_12_bit", 0.9709035959, 0.9684642633),
+    ("adobe_16_bit", 0.9713172548, 0.9684623362),
+    ("prophoto_16_bit", 0.9705227223, 0.9684623362),
+    ("srgb_float", 0.9700324858, 0.9680014896),
+    ("p3_float", 0.9702353239, 0.9680014896),
+];
+
 /// One unit in the last digit the generators print. Rounding alone accounts for
 /// half of it.
 const TOLERANCE: f64 = 1e-10;
@@ -77,6 +91,38 @@ fn matches_reference_iwssim() {
             delta <= TOLERANCE,
             "{label}: ours={ours:.10} reference={golden:.10} (|Δ|={delta:.1e} > {TOLERANCE:e})",
         );
+    }
+}
+
+#[test]
+fn matches_reference_for_every_depth_and_color() {
+    let plane = |name| {
+        let image = open(name).into_luma16();
+        (image.dimensions(), image.into_raw())
+    };
+    let (size, reference) = plane("sixteen_bit_ref.pgm");
+    let (_, distorted) = plane("sixteen_bit_dist.pgm");
+    let [a, b] = [&reference, &distorted].map(|gray| planes_from_gray(size.0, gray));
+
+    let cases = color_cases();
+    assert_eq!(cases.len(), COLOR_GOLDENS.len());
+    for ((case, color, store), &(golden_case, luma, rgb)) in cases.into_iter().zip(COLOR_GOLDENS) {
+        assert_eq!(case, golden_case);
+        for (mode, golden) in [(SsimMode::Luma, luma), (SsimMode::RgbAveraged, rgb)] {
+            let opts = IwssimOptions::new().with_mode(mode);
+            let ours = score_color_case(
+                size,
+                [&a, &b],
+                (color, store),
+                |x, y| iwssim(x, y, opts),
+                |x, y| iwssim(x, y, opts),
+            );
+            let delta = (ours - golden).abs();
+            assert!(
+                delta <= TOLERANCE,
+                "{case} {mode:?}: ours={ours:.10} reference={golden:.10} (|Δ|={delta:.1e})",
+            );
+        }
     }
 }
 

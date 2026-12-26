@@ -1042,6 +1042,32 @@ pub fn score_color_case(
     .unwrap()
 }
 
+/// The luma weights of each of [`color_cases`], for the metrics whose reference is
+/// written in Rust. BT.709 and BT.2020 print theirs; the others are the solution of
+/// `sum(weight * XYZ of primary) = XYZ of white`, computed with NumPy.
+pub fn color_case_weights(case: &str) -> [f64; 3] {
+    match case {
+        "p3_10_bit" | "p3_float" => [0.228974564070, 0.691738521837, 0.079286914094],
+        "bt2020_12_bit" => [0.2627, 0.6780, 0.0593],
+        "adobe_16_bit" => [0.297344975251, 0.627363566255, 0.075291458494],
+        "prophoto_16_bit" => [0.288071128229, 0.711843217810, 0.000085653961],
+        "srgb_float" => [0.2126, 0.7152, 0.0722],
+        _ => panic!("no luma weights for {case}"),
+    }
+}
+
+/// What [`score_color_case`] makes of `samples`, with full scale at `1.0`.
+pub fn color_case_signal(samples: &[u16], store: Store) -> Vec<f64> {
+    let signal = |&s: &u16| match store {
+        Store::Depth(BitDepth::Ten) => f64::from(s >> 6) / 1023.0,
+        Store::Depth(BitDepth::Twelve) => f64::from(s >> 4) / 4095.0,
+        Store::Depth(BitDepth::Sixteen) => f64::from(s) / 65_535.0,
+        Store::Depth(depth) => panic!("no color case is stored as {depth:?}"),
+        Store::Float => f64::from(f32::from(s) / 65_535.0 * 1.25 - 0.125),
+    };
+    samples.iter().map(signal).collect()
+}
+
 /// RGB samples made from one grayscale fixture: red is the plane, green the
 /// plane turned by 180 degrees, blue the plane mirrored left to right.
 pub fn planes_from_gray(width: u32, gray: &[u16]) -> Vec<u16> {

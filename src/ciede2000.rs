@@ -315,6 +315,7 @@ pub fn ciede2000<'a, F: PixelFormat>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::TransferFunction;
     use crate::image::Image;
 
     /// The complete 34-pair Sharma–Wu–Dalal supplemental set (Table I), the
@@ -459,6 +460,40 @@ mod tests {
         let light = Image::gray8(4, 4, vec![160; 16]).unwrap();
         let score = ciede2000(&dark, &light, Ciede2000Options::default()).unwrap();
         assert!(score.is_finite() && score > 0.0, "got {score}");
+    }
+
+    #[test]
+    fn white_of_any_primaries_is_neutral() {
+        let d50 = Primaries::new(
+            (0.7347, 0.2653),
+            (0.1596, 0.8404),
+            (0.0366, 0.0001),
+            (0.3457, 0.3585),
+        )
+        .unwrap();
+        for primaries in [Primaries::DISPLAY_P3, Primaries::BT2020, d50] {
+            let color = ColorSpace::new(primaries, TransferFunction::Gamma(1.8)).unwrap();
+            let white = ToLab::new(color).unwrap().lab([1.0; 3]);
+            assert!(
+                (white.l - 100.0).abs() < 1e-9 && white.a.abs() < 1e-9 && white.b.abs() < 1e-9,
+                "{primaries:?}: {white:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn light_that_overflows_is_an_error() {
+        let color = ColorSpace::new(Primaries::BT709, TransferFunction::Gamma(9.0)).unwrap();
+        let image = |v| Image::<crate::format::GrayF32>::new(1, 1, vec![v], color).unwrap();
+        let score = |a, b| ciede2000(&image(a), &image(b), Ciede2000Options::default());
+        assert!(score(0.5, 2.0).unwrap() > 0.0);
+        assert!(matches!(
+            score(0.5, f32::MAX),
+            Err(Error::UnsupportedColor {
+                metric: "CIEDE2000",
+                ..
+            })
+        ));
     }
 
     #[test]

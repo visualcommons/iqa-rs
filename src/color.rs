@@ -581,6 +581,120 @@ mod tests {
         ));
     }
 
+    fn assert_near(got: [f64; 3], want: [f64; 3], tolerance: f64) {
+        let near = got
+            .iter()
+            .zip(&want)
+            .all(|(g, w)| (g - w).abs() <= tolerance);
+        assert!(near, "got {got:?}, want {want:?}");
+    }
+
+    /// Adobe RGB (1998) and ProPhoto RGB, whose white is D50.
+    fn custom_primaries() -> [Primaries; 2] {
+        [
+            Primaries::new((0.64, 0.33), (0.21, 0.71), (0.15, 0.06), D65),
+            Primaries::new((0.7347, 0.2653), (0.1596, 0.8404), (0.0366, 0.0001), D50),
+        ]
+        .map(Result::unwrap)
+    }
+
+    #[test]
+    fn xyz_matrices_match_published_ones() {
+        // Adobe RGB (1998) Color Image Encoding, section 4.3.5.3.
+        let published = [
+            [0.57667, 0.18556, 0.18823],
+            [0.29734, 0.62736, 0.07529],
+            [0.02703, 0.07069, 0.99134],
+        ];
+        let matrix = custom_primaries()[0].to_xyz();
+        for (got, want) in matrix.into_iter().zip(published) {
+            assert_near(got, want, 1e-5);
+        }
+    }
+
+    #[test]
+    fn white_becomes_d65_for_every_primaries() {
+        let [adobe, prophoto] = custom_primaries();
+        for p in [Primaries::BT2020, adobe, prophoto] {
+            let (matrix, white) = p.to_xyz_d65();
+            assert_near(white, [0.950_456, 1.0, 1.089_058], 1e-6);
+            assert_near(apply(&matrix, [1.0; 3]), white, 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_d65_white_needs_no_adaptation() {
+        let (matrix, _) = Primaries::DISPLAY_P3.to_xyz_d65();
+        for (got, want) in matrix.into_iter().zip(Primaries::DISPLAY_P3.to_xyz()) {
+            assert_near(got, want, 1e-12);
+        }
+    }
+
+    #[test]
+    fn luma_weights_are_the_printed_ones_or_derived() {
+        assert_eq!(Primaries::BT709.luma_weights(), [0.2126, 0.7152, 0.0722]);
+        assert_eq!(Primaries::BT2020.luma_weights(), [0.2627, 0.6780, 0.0593]);
+        // The printed ones are the derived ones, rounded.
+        for p in [Primaries::BT709, Primaries::BT2020] {
+            assert_near(p.luma_weights(), p.to_xyz()[1], 5e-5);
+        }
+        let p3 = Primaries::DISPLAY_P3.luma_weights();
+        assert_near(p3, [0.228_974_6, 0.691_738_5, 0.079_286_9], 1e-7);
+        assert_near([p3.iter().sum(), 0.0, 0.0], [1.0, 0.0, 0.0], 1e-12);
+    }
+
+    #[test]
+    fn curves_decode_to_relative_light() {
+        let decode =
+            |transfer: TransferFunction, value| transfer.sdr_curve().unwrap().decode(value);
+        let curves = [
+            // Below, just above, and well above the end of the linear segment.
+            (
+                TransferFunction::Srgb,
+                [
+                    (0.04, 0.003_095_975),
+                    (0.041, 0.003_174_1),
+                    (0.5, 0.214_041_1),
+                ],
+            ),
+            (
+                TransferFunction::Bt709,
+                [(0.08, 0.017_777_8), (0.082, 0.018_167_3), (0.5, 0.259_589_4)],
+            ),
+            (
+                TransferFunction::Gamma(2.2),
+                [(0.0, 0.0), (0.04, 0.000_840_5), (0.5, 0.217_637_6)],
+            ),
+            (
+                TransferFunction::Linear,
+                [(0.0, 0.0), (0.04, 0.04), (0.5, 0.5)],
+            ),
+        ];
+        for (transfer, points) in curves {
+            assert!((decode(transfer, 1.0) - 1.0).abs() < 1e-12, "{transfer:?}");
+            for (value, light) in points {
+                let got = decode(transfer, value);
+                assert!((got - light).abs() < 1e-6, "{transfer:?} {value}: {got}");
+                // Extended range: negative samples mirror positive ones.
+                assert_eq!(decode(transfer, -value), -got, "{transfer:?} -{value}");
+            }
+        }
+        assert!(TransferFunction::Pq.sdr_curve().is_none());
+        assert!(TransferFunction::Hlg.sdr_curve().is_none());
+    }
+
+    #[test]
+    fn luma709_needs_bt709_primaries() {
+        let linear = ColorSpace::new(Primaries::BT709, TransferFunction::Linear).unwrap();
+        for color in [ColorSpace::SRGB, linear] {
+            assert_eq!(color.luma709_weights("m").unwrap(), LUMA_709);
+        }
+        assert!(matches!(
+            ColorSpace::DISPLAY_P3.luma709_weights("m"),
+            Err(Error::UnsupportedColor { metric: "m", .. })
+        ));
+    }
+
     #[test]
     fn only_srgb_encoding_passes_the_srgb_gate() {
         let bright = ColorSpace::SRGB.with_peak_luminance(80.0).unwrap();

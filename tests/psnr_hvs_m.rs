@@ -192,3 +192,21 @@ fn dimension_mismatch_is_an_error() {
         Err(Error::DimensionMismatch { .. }),
     ));
 }
+
+#[test]
+fn partial_blocks_at_the_right_and_bottom_are_ignored() {
+    // 21x18 holds 2x2 whole blocks. The 5 columns and 2 rows left over do not
+    // count, as in the reference, so even a total change there scores perfect.
+    let reference = gray8(21, 18, |x, y| (x * 7 + y * 5) as u8);
+    let outside = gray8(21, 18, |x, y| {
+        let sample = (x * 7 + y * 5) as u8;
+        if x >= 16 || y >= 16 { !sample } else { sample }
+    });
+    let inside = gray8(21, 18, |x, y| {
+        let sample = (x * 7 + y * 5) as u8;
+        if (x, y) == (15, 15) { !sample } else { sample }
+    });
+    let score = |img| psnr_hvs_m(&reference, img, PsnrHvsOptions::default()).unwrap();
+    assert_eq!(score(&outside), f64::INFINITY);
+    assert!(score(&inside).is_finite());
+}

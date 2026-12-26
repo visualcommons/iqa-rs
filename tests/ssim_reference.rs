@@ -17,8 +17,8 @@
 //! - **A self-contained second implementation**, written independently of
 //!   `src/ssim.rs`: it derives the Gaussian window from `σ = 1.5` and takes
 //!   `K1 = 0.01`, `K2 = 0.03`, and the 11×11 window straight from the spec. It
-//!   covers what the authors' code does not: both color modes, at both bit
-//!   depths, down to a single window (11×11).
+//!   covers what the authors' code does not: the color modes, at every bit depth
+//!   and in several color spaces, down to a single window (11×11).
 //!
 //! The committed fixtures are written by the `#[ignore]`d [`write_ssim_fixtures`]
 //! below; if you regenerate them you must regenerate the goldens too.
@@ -28,7 +28,10 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, Gray16, gray8, gray16};
+use common::{
+    Fixture, Gray16, color_case_signal, color_case_weights, color_cases, gray8, gray16,
+    score_color_case,
+};
 use image::{DynamicImage, GrayImage, ImageBuffer, Luma};
 use iqa::{Gray8, Image, Rgb8, Rgb16, SsimMode, SsimOptions, ssim};
 
@@ -288,6 +291,50 @@ fn sixteen_bit_matches_independent_reference() {
         .sum::<f64>()
         / 3.0;
     assert_close(got, want, "rgb-averaged 16-bit 13x15");
+}
+
+/// Structured 16-bit content whose low bits carry detail.
+fn sample16(f: impl Fn(u32, u32, usize) -> u8, width: u32, height: u32) -> Vec<u16> {
+    let mut data = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            data.extend((0..3).map(|c| u16::from(f(x, y, c)) * 257 + (x * 31 + y * 17) as u16));
+        }
+    }
+    data
+}
+
+#[test]
+fn every_depth_and_color_matches_independent_reference() {
+    let (w, h) = (16, 18);
+    let [a, b] = [sample16(ref_sample, w, h), sample16(dist_sample, w, h)];
+    for (case, color, store) in color_cases() {
+        let score = |mode| {
+            let opts = SsimOptions::new().with_mode(mode);
+            score_color_case(
+                (w, h),
+                [&a, &b],
+                (color, store),
+                |x, y| ssim(x, y, opts),
+                |x, y| ssim(x, y, opts),
+            )
+        };
+        // The reference scores the signal of each weighted sum of channels.
+        let [a, b] = [&a, &b].map(|samples| color_case_signal(samples, store));
+        let reference = |weights: [f64; 3]| {
+            let plane = |signal: &[f64]| -> Vec<f64> {
+                let mix = |p: &[f64]| (0..3).map(|c| weights[c] * p[c]).sum();
+                signal.chunks_exact(3).map(mix).collect()
+            };
+            mean_ssim(w as usize, h as usize, &plane(&a), &plane(&b), 1.0)
+        };
+
+        let luma = reference(color_case_weights(case));
+        assert_close(score(SsimMode::Luma), luma, &format!("{case} luma"));
+        let channels = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let rgb = channels.map(reference).iter().sum::<f64>() / 3.0;
+        assert_close(score(SsimMode::RgbAveraged), rgb, &format!("{case} rgb"));
+    }
 }
 
 // --- The authors' code ------------------------------------------------------

@@ -147,6 +147,53 @@ fn luma_weights_each_channel_exactly() {
 }
 
 #[test]
+fn every_depth_and_color_matches_the_definition() {
+    let (w, h) = (9, 7);
+    let sample = |seed: usize| -> Vec<u16> {
+        let value = |i: usize| (i * 7919 + i % 3 * 12_345 + seed * (i % 11) * 97) % 65_536;
+        (0..(w * h * 3) as usize).map(|i| value(i) as u16).collect()
+    };
+    let [a, b] = [sample(0), sample(5)];
+    for (case, color, store) in color_cases() {
+        let score = |mode| {
+            let opts = PsnrOptions::new().with_mode(mode);
+            score_color_case(
+                (w, h),
+                [&a, &b],
+                (color, store),
+                |x, y| psnr(x, y, opts),
+                |x, y| psnr(x, y, opts),
+            )
+        };
+        // Full scale is 1.0 here, so PSNR is `-10 * log10(MSE)`.
+        let [sa, sb] = [&a, &b].map(|samples| color_case_signal(samples, store));
+        let errors: Vec<f64> = sa.iter().zip(&sb).map(|(x, y)| x - y).collect();
+        let decibels = |squares: Vec<f64>| {
+            -10.0 * (squares.iter().sum::<f64>() / squares.len() as f64).log10()
+        };
+        let rgb = errors.iter().map(|e| e * e).collect();
+        assert_close(score(PsnrMode::RgbAveraged), decibels(rgb), case);
+        let [r, g, b] = color_case_weights(case);
+        let luma = |e: &[f64]| (r * e[0] + g * e[1] + b * e[2]).powi(2);
+        let luma = errors.chunks_exact(3).map(luma).collect();
+        assert_close(score(PsnrMode::Luma), decibels(luma), case);
+    }
+}
+
+#[test]
+fn luma_is_luma709_for_bt709_primaries() {
+    let reference = Rgb8::base(8, 8);
+    let distorted = Rgb8::distort(&reference, 20.0);
+    let luma = psnr(
+        &reference,
+        &distorted,
+        PsnrOptions::new().with_mode(PsnrMode::Luma),
+    );
+    let luma709 = psnr(&reference, &distorted, LUMA709);
+    assert_eq!(luma.unwrap().to_bits(), luma709.unwrap().to_bits());
+}
+
+#[test]
 fn luma_and_rgb_agree_on_grayscale() {
     // For a grayscale image luma equals the single channel, so both modes
     // must yield bit-identical results.
