@@ -124,6 +124,26 @@ def libjxl(layers, profile=None, extra=None, options=()):
     return out.raw[: len(out) - left.value]
 
 
+def larger(profile, data):
+    """The ICC profile with one more tag, of a type that readers ignore."""
+    count = int.from_bytes(profile[128:132], "big")
+    table, rest = profile[132 : 132 + 12 * count], profile[132 + 12 * count :]
+    table = b"".join(
+        table[i : i + 4] + (int.from_bytes(table[i + 4 : i + 8], "big") + 12).to_bytes(4, "big")
+        + table[i + 8 : i + 12]
+        for i in range(0, len(table), 12)
+    )
+    rest += bytes(-len(rest) % 4)
+    start = 132 + len(table) + 12 + len(rest)
+    data = b"data" + bytes(4) + data
+    table += b"priv" + start.to_bytes(4, "big") + len(data).to_bytes(4, "big")
+    data += bytes(-len(data) % 4)
+    size = (start + len(data)).to_bytes(4, "big")
+    # The hash of the content, at 84, may be zero.
+    header = size + profile[4:84] + bytes(16) + profile[100:128]
+    return header + (count + 1).to_bytes(4, "big") + table + rest + data
+
+
 def exr(name, header, channels):
     header = {"type": OpenEXR.scanlineimage, **header}
     OpenEXR.File(header, channels).write(str(HERE / name))
@@ -252,6 +272,16 @@ for i in range(8 * 18):
     text[y : y + 9, x : x + 7][shapes[i * 5 % 12]] = 0
 write("patches.jxl", libjxl([text], profile=adobe, options=[8]))
 write("patches_layers.jxl", libjxl([text, text[:40, :60].copy()], profile=adobe, options=[8]))
+
+# One frame, and layers, with ICC profiles that take little and much space in the file.
+for name, profile in [
+    ("icc", ICC),
+    ("icc_1000_zeros", larger(ICC, bytes(1000))),
+    ("icc_250000_zeros", larger(ICC, bytes(250_000))),
+    ("icc_6000_random", larger(ICC, np.random.default_rng(2).bytes(6000))),
+]:
+    write(f"{name}_single.jxl", libjxl([p3], profile))
+    write(f"{name}_layers.jxl", libjxl([p3, p3[:20, :30].copy()], profile))
 
 # One color, but too large for a process whose memory is limited.
 flat = np.full((6000, 6000, 3), 128, np.uint8)

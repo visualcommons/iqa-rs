@@ -247,8 +247,9 @@ pairs of depths are compared in floating point.
 - TIFF files with floating-point samples, CMYK, or JPEG compression are refused, and so
   are EXR files with deep data, subsampled channels, or HTJ2K compression.
 - Animated AVIF and JPEG XL files are refused, and so are still JPEG XL files that consist of
-  several frames, such as layers. If a frame precedes the image and the color profile takes
-  more than about 2 kB, `iqa-cli` cannot tell what the frame is for, and refuses the file.
+  several frames, such as layers. That includes some files that hold a single image: encoders
+  may store repeated shapes, such as letters, or a smaller version as a frame of its own, and
+  the decoder does not tell these from layers. Decode such files to PNG first.
 - AVIF files that use a part of AV1 or HEIF that the decoder lacks, such as film grain, YCgCo
   color, or overlays, are refused, and so are JPEG XL files with floating-point samples, more
   than 16 bits, CMYK, or color multiplied by alpha.
