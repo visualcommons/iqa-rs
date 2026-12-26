@@ -5,6 +5,11 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  # release-plz.yml calls this workflow and publishes only if it succeeds.
+  workflow_call:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,7 +19,7 @@ jobs:
     name: Format, Lint & Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Install the pinned Rust toolchain
@@ -48,34 +53,132 @@ jobs:
       - name: Test iqa-cli
         run: cargo test -p iqa-cli
 
-  minimal:
-    name: Test (pure-Rust subset)
+  # Each metric enabled alone. Add every new metric feature here.
+  features:
+    name: Test (${{ matrix.feature }} alone)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [psnr, ssim, dssim, ms-ssim, iw-ssim, psnr-hvs-m, ciede2000]
+        # The C++ metrics also need an lcms2 backend and the vendored sources.
+        # The pure-Rust ones run without submodules, which proves they need none.
+        include:
+          - feature: ssimulacra2
+            backend: ",vendored-lcms2"
+          - feature: butteraugli
+            backend: ",vendored-lcms2"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: ${{ matrix.backend && 'recursive' || 'false' }}
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - name: Test
-        run: cargo test --no-default-features --features psnr
+        run: cargo test --no-default-features --features ${{ matrix.feature }}${{ matrix.backend }}
+
+  msrv:
+    name: Test (minimum Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+      - name: Install the declared minimum Rust toolchain
+        # RUSTUP_TOOLCHAIN overrides the pin in rust-toolchain.toml.
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$msrv" ]; then
+            echo "::error::no rust-version found in Cargo.toml"
+            exit 1
+          fi
+          rustup toolchain install "$msrv" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+      - name: Test
+        run: cargo test --workspace
+
+  platform:
+    name: Test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS aarch64
+            runner: macos-latest
+          - name: Windows x86_64
+            runner: windows-latest
+          - name: Linux aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Test
+        run: cargo test --workspace
+
+  wasm:
+    name: Build (wasm32, pure-Rust metrics)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Add the wasm32 target
+        run: rustup target add wasm32-unknown-unknown
+      - name: Build
+        run: cargo build --lib --target wasm32-unknown-unknown --no-default-features --features psnr,ssim,dssim,ms-ssim,iw-ssim,psnr-hvs-m,ciede2000
+
+  deny:
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        with:
+          tool: cargo-deny
+      - name: Check advisories, licences, bans and sources
+        run: cargo deny check
 
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        with:
+          tool: cargo-llvm-cov
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
       - name: Generate coverage report
-        run: cargo llvm-cov --no-default-features --features psnr,ssim,dssim,ms-ssim,psnr-hvs-m,ssimulacra2,butteraugli,vendored-lcms2 --lcov --output-path lcov.info
+        run: cargo llvm-cov --no-default-features --features full,vendored-lcms2 --lcov --output-path lcov.info
       - name: Generate coverage summary
-        run: cargo llvm-cov --no-default-features --features psnr,ssim,dssim,ms-ssim,psnr-hvs-m,ssimulacra2,butteraugli,vendored-lcms2 report --summary-only
+        run: cargo llvm-cov report --summary-only
       - name: Upload coverage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage-report
           path: lcov.info
+
+  # The one check to require on `master`: its name stays the same when the jobs
+  # above change. Every job in this file must be listed in `needs`.
+  summary:
+    name: CI passed
+    if: always()
+    needs: [check, features, msrv, platform, wasm, deny, coverage]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
