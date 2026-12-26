@@ -121,6 +121,31 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  # The C++ metrics pick their instruction set at run time, and GitHub has no
+  # runner with SVE vectors wider than 128 bits, so QEMU supplies the CPU.
+  sve:
+    name: Test (Linux aarch64, emulated wide SVE)
+    runs-on: ubuntu-24.04-arm
+    env:
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64
+      TEST: cargo test --no-default-features --features ssimulacra2,butteraugli,vendored-lcms2 --test ssimulacra2 --test ssimulacra2_reference --test butteraugli --test butteraugli_reference
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Install QEMU
+        run: sudo apt-get update && sudo apt-get install -y qemu-user
+      - name: Test (256-bit SVE)
+        run: $TEST
+        env:
+          QEMU_CPU: max,sve128=on,sve256=on,sve512=off
+      - name: Test (512-bit SVE)
+        run: $TEST
+        env:
+          QEMU_CPU: max,sve512=on
+
   wasm:
     name: Build (wasm32, pure-Rust metrics)
     runs-on: ubuntu-latest
@@ -175,7 +200,7 @@ jobs:
   summary:
     name: CI passed
     if: always()
-    needs: [check, features, msrv, platform, wasm, deny, coverage]
+    needs: [check, features, msrv, platform, sve, wasm, deny, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every job succeeded
