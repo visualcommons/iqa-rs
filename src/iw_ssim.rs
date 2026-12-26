@@ -37,12 +37,20 @@
 //! single-scale evaluation reduces to plain [`ssim`]. At 176x176 and larger all
 //! five scales run, matching the reference.
 //!
+//! # Memory
+//!
+//! The images are read a row at a time, twice: the weights depend on the
+//! covariance of the whole reference band, so a first pass over the reference
+//! collects it, and a second pass over both images computes and pools the maps.
+//! The working memory grows with the width of the images and not with their
+//! height.
+//!
 //! [`ssim`]: crate::ssim
 
 use crate::error::Result;
 use crate::format::PixelFormat;
 use crate::image::{BitDepth, ImageView};
-use crate::ssim::{K1, K2, SsimMode, WINDOW, gaussian_window, ssim_cs_maps};
+use crate::ssim::{K1, K2, Mean, Signal, SsimMode, SsimRows, Sum, Term, WINDOW, average_signals};
 
 /// Maximum number of pyramid scales (the canonical IW-SSIM uses five).
 const MAX_SCALES: usize = 5;
@@ -177,125 +185,192 @@ pub fn iwssim<'a, F: PixelFormat>(
     let c2 = (K2 * l).powi(2);
     let sigma_nsq = SIGMA_NSQ_8BIT * (l / 255.0).powi(2);
 
-    let score = match luma {
-        None => {
-            let channels = reference.color_channels();
-            let total: f64 = (0..channels)
-                .map(|c| {
-                    let r = channel_plane(&reference, c, scale);
-                    let d = channel_plane(&distorted, c, scale);
-                    iwssim_of_signal(&r, &d, c1, c2, sigma_nsq)
-                })
-                .sum();
-            total / channels as f64
-        }
-        Some(weights) => {
-            let r = luma_plane(&reference, weights, scale);
-            let d = luma_plane(&distorted, weights, scale);
-            iwssim_of_signal(&r, &d, c1, c2, sigma_nsq)
+    Ok(average_signals(reference, distorted, luma, |r, d| {
+        iwssim_of_signal(r, d, scale, c1, c2, sigma_nsq)
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Core: IW-SSIM of a single signal.
+// ---------------------------------------------------------------------------
+
+/// IW-SSIM of one signal of each image, multiplied by `scale`, given the SSIM
+/// stabilizing constants plus the (bit-depth-scaled) GSM noise term.
+fn iwssim_of_signal<F: PixelFormat>(
+    reference: Signal<'_, F>,
+    distorted: Signal<'_, F>,
+    scale: f64,
+    c1: f64,
+    c2: f64,
+    sigma_nsq: f64,
+) -> f64 {
+    let (width, height) = reference.dimensions();
+    let nsc = num_scales(width, height);
+    let read_row = |signal: &Signal<'_, F>, y, row: &mut [f64]| {
+        signal.read_row(y, row);
+        for value in row {
+            *value *= scale;
         }
     };
+    let mut row = vec![0.0; width];
 
-    Ok(score)
-}
-
-// ---------------------------------------------------------------------------
-// A simple owned, row-major plane of `f64` samples.
-// ---------------------------------------------------------------------------
-
-/// A row-major plane of `f64` samples (`data[y * w + x]`).
-struct Plane {
-    w: usize,
-    h: usize,
-    data: Vec<f64>,
-}
-
-impl Plane {
-    fn new(w: usize, h: usize) -> Self {
-        Plane {
-            w,
-            h,
-            data: vec![0.0; w * h],
+    // First pass: the covariance of each band-pass scale of the reference.
+    let mut pyr_ref = Pyramid::new(width, height, nsc);
+    let mut covariances: Vec<Covariance> = (0..nsc - 1)
+        .map(|s| Covariance::new(pyr_ref.band(s), pyr_ref.parent(s)))
+        .collect();
+    if !covariances.is_empty() {
+        for y in 0..height {
+            read_row(&reference, y, &mut row);
+            pyr_ref.push(&row);
+            for (s, covariance) in covariances.iter_mut().enumerate() {
+                covariance.advance(pyr_ref.band(s), pyr_ref.parent(s));
+            }
         }
     }
 
-    #[inline]
-    fn at(&self, x: usize, y: usize) -> f64 {
-        self.data[y * self.w + x]
-    }
-}
-
-/// Extracts channel `c` of `img` into a [`Plane`], multiplied by `scale`.
-fn channel_plane<F: PixelFormat>(img: &ImageView<'_, F>, c: usize, scale: f64) -> Plane {
-    let (width, height) = img.dimensions();
-    let (w, h) = (width as usize, height as usize);
-    let mut p = Plane::new(w, h);
+    // Second pass: the similarity maps, and their pooling.
+    let mut pyr_ref = Pyramid::new(width, height, nsc);
+    let mut pyr_dist = Pyramid::new(width, height, nsc);
+    let mut pools: Vec<BandPool> = covariances
+        .iter()
+        .enumerate()
+        .map(|(s, covariance)| {
+            let model = GsmModel::new(covariance, sigma_nsq);
+            BandPool::new(pyr_ref.band(s), pyr_ref.parent(s), model, c1, c2)
+        })
+        .collect();
+    let mut residual = ResidualPool::new(pyr_ref.band(nsc - 1), c1, c2);
     for y in 0..height {
-        for x in 0..width {
-            p.data[y as usize * w + x as usize] = img.sample_at(x, y, c) * scale;
+        read_row(&reference, y, &mut row);
+        pyr_ref.push(&row);
+        read_row(&distorted, y, &mut row);
+        pyr_dist.push(&row);
+        for (s, pool) in pools.iter_mut().enumerate() {
+            pool.advance(pyr_ref.band(s), pyr_dist.band(s), pyr_ref.parent(s));
         }
+        residual.advance(pyr_ref.band(nsc - 1), pyr_dist.band(nsc - 1));
     }
-    p
+
+    let pooled = pools.iter().map(|pool| pool.mean.get());
+    pooled
+        .chain([residual.mean.get()])
+        .zip(scale_weights(nsc))
+        .map(|(pooled, weight)| pooled.max(TERM_FLOOR).powf(weight))
+        .product()
 }
 
-/// Extracts the luma of `img` into a [`Plane`], multiplied by `scale`.
-fn luma_plane<F: PixelFormat>(img: &ImageView<'_, F>, weights: [f64; 3], scale: f64) -> Plane {
-    let (width, height) = img.dimensions();
-    let (w, h) = (width as usize, height as usize);
-    let mut p = Plane::new(w, h);
-    for y in 0..height {
-        for x in 0..width {
-            p.data[y as usize * w + x as usize] = img.luma_at(x, y, weights) * scale;
-        }
-    }
-    p
+/// Pools one band-pass scale: its contrast-structure map, weighted by
+/// information content.
+struct BandPool {
+    model: GsmModel,
+    parent: ParentRow,
+    map: SsimRows,
+    /// Height of the map, and how many of its rows are pooled.
+    map_height: usize,
+    pooled: usize,
+    weights: Vec<f64>,
+    mean: WeightedMean,
 }
 
-// ---------------------------------------------------------------------------
-// Core: IW-SSIM of a single signal plane.
-// ---------------------------------------------------------------------------
+/// Distance from the first row or column of an 11x11 window to its center.
+const CENTER: usize = WINDOW / 2;
 
-/// IW-SSIM of one signal (a single channel, or luma), given as a [`Plane`] and
-/// the SSIM stabilizing constants plus the (bit-depth-scaled) GSM noise term.
-fn iwssim_of_signal(reference: &Plane, distorted: &Plane, c1: f64, c2: f64, sigma_nsq: f64) -> f64 {
-    let nsc = num_scales(reference.w, reference.h);
-    let weights = scale_weights(nsc);
-    let window = gaussian_window();
+impl BandPool {
+    fn new(band: &Rows, parent: Option<&Rows>, model: GsmModel, c1: f64, c2: f64) -> Self {
+        Self {
+            model,
+            parent: ParentRow::new(band.width, parent),
+            map: SsimRows::new(band.width, Term::ContrastStructure, c1, c2),
+            map_height: band.height - WINDOW + 1,
+            pooled: 0,
+            weights: vec![0.0; band.width - WINDOW + 1],
+            mean: WeightedMean::default(),
+        }
+    }
 
-    let pyr_ref = build_lpyr(reference, nsc);
-    let pyr_dist = build_lpyr(distorted, nsc);
+    /// Pools every row of the map whose inputs are there.
+    ///
+    /// The weight of a window is that of the block at its center. The reference
+    /// computes the weights of all blocks and then crops them to these.
+    fn advance(&mut self, band_r: &Rows, band_d: &Rows, parent: Option<&Rows>) {
+        while self.pooled < self.map_height {
+            let last = self.pooled + WINDOW - 1;
+            let center = self.pooled + CENTER;
+            if last >= band_r.end || !self.parent.load(center, parent) {
+                return;
+            }
+            let rows = Neighborhoods::new(band_r, center, &self.parent);
+            let distorted = band_d.around(center);
+            for (x, weight) in (CENTER..).zip(&mut self.weights) {
+                *weight = self.model.weight(&rows, &distorted, x);
+            }
+            // The first row of the map needs 11 rows of the bands, and each one
+            // after it needs one more.
+            for y in self.map.pushed()..last {
+                self.map.push(band_r.row(y), band_d.row(y));
+            }
+            let similarity = self.map.push(band_r.row(last), band_d.row(last));
+            let similarity =
+                similarity.expect("11 rows are there from the first row of the map on");
+            self.mean.add_row(similarity, &self.weights);
+            self.pooled += 1;
+        }
+    }
+}
 
-    let mut product = 1.0;
-    for (s, &weight) in weights.iter().enumerate() {
-        let band_r = &pyr_ref[s];
-        let band_d = &pyr_dist[s];
-        let (full, cs, map_w, map_h) = ssim_cs_maps(
-            band_r.w as u32,
-            band_r.h as u32,
-            &window,
-            c1,
-            c2,
-            |x, y| band_r.at(x as usize, y as usize),
-            |x, y| band_d.at(x as usize, y as usize),
-        );
+/// Pools the coarsest scale, the low-pass residual: the full SSIM, which folds in
+/// luminance, with equal weights.
+struct ResidualPool {
+    map: SsimRows,
+    mean: Mean,
+}
 
-        // The coarsest scale (the low-pass residual) contributes the full SSIM
-        // (which folds in luminance) pooled uniformly; the finer (band-pass)
-        // scales contribute the contrast-structure term pooled by information
-        // content.
-        let pooled = if s == nsc - 1 {
-            let term = &full;
-            term.iter().sum::<f64>() / (map_w * map_h) as f64
+impl ResidualPool {
+    fn new(residual: &Rows, c1: f64, c2: f64) -> Self {
+        Self {
+            map: SsimRows::new(residual.width, Term::Full, c1, c2),
+            mean: Mean::default(),
+        }
+    }
+
+    fn advance(&mut self, residual_r: &Rows, residual_d: &Rows) {
+        for y in self.map.pushed()..residual_r.end {
+            if let Some(values) = self.map.push(residual_r.row(y), residual_d.row(y)) {
+                self.mean.add_row(values);
+            }
+        }
+    }
+}
+
+/// The information-weighted mean `Σ(term · weight) / Σ(weight)` of a map.
+#[derive(Default)]
+struct WeightedMean {
+    weighted: Sum,
+    weight: Sum,
+    plain: Mean,
+}
+
+impl WeightedMean {
+    fn add_row(&mut self, terms: &[f64], weights: &[f64]) {
+        for (&term, &weight) in terms.iter().zip(weights) {
+            self.weighted.add(term * weight);
+            self.weight.add(weight);
+        }
+        self.plain.add_row(terms);
+    }
+
+    /// If the weights sum to zero (e.g. a flat band whose information content is
+    /// everywhere zero), this is the uniform mean so the result stays finite — the
+    /// reference would divide by zero there.
+    fn get(&self) -> f64 {
+        let weight = self.weight.get();
+        if weight > 0.0 {
+            self.weighted.get() / weight
         } else {
-            let term = &cs;
-            let parent = parent_scale(s, nsc).map(|p| &pyr_ref[p]);
-            let iw = info_content_weight_map(band_r, band_d, parent, sigma_nsq);
-            pool_weighted(term, map_w, map_h, &iw)
-        };
-
-        product *= pooled.max(TERM_FLOOR).powf(weight);
+            self.plain.get()
+        }
     }
-    product
 }
 
 /// Number of pyramid scales to use for a `w`×`h` signal: up to [`MAX_SCALES`],
@@ -329,38 +404,6 @@ fn scale_weights(scales: usize) -> Vec<f64> {
     used.iter().map(|w| w / sum).collect()
 }
 
-/// Pools `term` (a row-major `map_w`×`map_h` map) by the information-content map
-/// `iw`, after cropping `iw` to the same region: `Σ(term · iw) / Σ(iw)`.
-///
-/// `iw` is the `(band_h - 2)`×`(band_w - 2)` block grid; the `cs` map is the
-/// `(band_h - 10)`×`(band_w - 10)` valid-window region. They are aligned by
-/// trimming `bound1 = 4` rows/columns from each edge of `iw` (the reference's
-/// `iw(bound1+1:end-bound1, ...)`), which lines its centers up with the window
-/// centers. If the weights sum to zero (e.g. a flat band whose information
-/// content is everywhere zero), this falls back to the uniform mean so the
-/// result stays finite — the reference would divide by zero there.
-fn pool_weighted(term: &[f64], map_w: usize, map_h: usize, iw: &Plane) -> f64 {
-    // The iw block grid is wider/taller than the map by exactly `2 * bound1`.
-    let bound1 = (iw.w - map_w) / 2;
-    debug_assert_eq!(iw.w - map_w, iw.h - map_h);
-    debug_assert_eq!(iw.w - 2 * bound1, map_w);
-
-    let mut num = 0.0;
-    let mut den = 0.0;
-    for j in 0..map_h {
-        for i in 0..map_w {
-            let w = iw.at(i + bound1, j + bound1);
-            num += term[j * map_w + i] * w;
-            den += w;
-        }
-    }
-    if den > 0.0 {
-        num / den
-    } else {
-        term.iter().sum::<f64>() / (map_w * map_h) as f64
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Laplacian pyramid (port of matlabPyrTools `buildLpyr`, default `binom5`
 // filter and `reflect1` edges).
@@ -390,375 +433,499 @@ fn reflect1(i: i64, n: i64) -> usize {
     k as usize
 }
 
-/// Builds a Laplacian pyramid of `nsc` levels, finest band first. Bands `0..nsc-1`
-/// are the band-pass detail levels; band `nsc-1` is the low-pass residual.
-fn build_lpyr(img: &Plane, nsc: usize) -> Vec<Plane> {
-    let filt = binom5();
-    let mut bands = Vec::with_capacity(nsc);
-    let mut current = clone_plane(img);
-    for _ in 0..nsc - 1 {
-        // Reduce: low-pass and decimate by two (columns, then rows).
-        let lo = down_w(&current, &filt);
-        let lo2 = down_h(&lo, &filt);
-        // Expand the residual back to the current size (rows, then columns) and
-        // subtract to form the band-pass detail.
-        let hi = up_h(&lo2, &filt, lo.h);
-        let hi2 = up_w(&hi, &filt, current.w);
-        let mut band = Plane::new(current.w, current.h);
-        for k in 0..band.data.len() {
-            band.data[k] = current.data[k] - hi2.data[k];
-        }
-        bands.push(band);
-        current = lo2;
-    }
-    bands.push(current);
-    bands
+/// The last rows of a plane that is computed from top to bottom.
+struct Rows {
+    width: usize,
+    /// Height of the whole plane.
+    height: usize,
+    /// How many rows are computed. The last `capacity` of them are kept.
+    end: usize,
+    capacity: usize,
+    data: Vec<f64>,
 }
 
-fn clone_plane(p: &Plane) -> Plane {
-    Plane {
-        w: p.w,
-        h: p.h,
-        data: p.data.clone(),
+impl Rows {
+    fn new(width: usize, height: usize, capacity: usize) -> Self {
+        Self {
+            width,
+            height,
+            end: 0,
+            capacity,
+            data: vec![0.0; width * capacity],
+        }
+    }
+
+    /// The buffer for the next row, in place of the oldest one.
+    fn next(&mut self) -> &mut [f64] {
+        let start = self.end % self.capacity * self.width;
+        self.end += 1;
+        &mut self.data[start..start + self.width]
+    }
+
+    /// Row `y` of the plane.
+    fn row(&self, y: usize) -> &[f64] {
+        assert!(
+            y < self.end && self.end <= y + self.capacity,
+            "row {y} is not among the last {} of {}",
+            self.capacity,
+            self.end
+        );
+        let start = y % self.capacity * self.width;
+        &self.data[start..start + self.width]
+    }
+
+    /// Row `y` between the rows above and below it.
+    fn around(&self, y: usize) -> [&[f64]; BLK] {
+        [y - 1, y, y + 1].map(|y| self.row(y))
     }
 }
 
-/// Correlate with `filt` along the width and decimate by two (`corrDn` with a
-/// row filter and step `[1 2]`). Output width is `ceil(w / 2)`.
-fn down_w(p: &Plane, filt: &[f64; 5]) -> Plane {
-    let nw = p.w.div_ceil(2);
-    let mut out = Plane::new(nw, p.h);
-    for y in 0..p.h {
-        for k in 0..nw {
-            let center = 2 * k;
-            let mut sum = 0.0;
-            for (t, &f) in filt.iter().enumerate() {
-                let x = reflect1(center as i64 + t as i64 - 2, p.w as i64);
-                sum += f * p.at(x, y);
-            }
-            out.data[y * nw + k] = sum;
-        }
-    }
-    out
-}
-
-/// Correlate with `filt` along the height and decimate by two (`corrDn` with a
-/// column filter and step `[2 1]`). Output height is `ceil(h / 2)`.
-fn down_h(p: &Plane, filt: &[f64; 5]) -> Plane {
-    let nh = p.h.div_ceil(2);
-    let mut out = Plane::new(p.w, nh);
-    for k in 0..nh {
-        let center = 2 * k;
-        for x in 0..p.w {
-            let mut sum = 0.0;
-            for (t, &f) in filt.iter().enumerate() {
-                let y = reflect1(center as i64 + t as i64 - 2, p.h as i64);
-                sum += f * p.at(x, y);
-            }
-            out.data[k * p.w + x] = sum;
-        }
-    }
-    out
-}
-
-/// Upsample by two along the width to `target_w`, then convolve with `filt`
-/// (`upConv` with a row filter and step `[1 2]`).
-fn up_w(p: &Plane, filt: &[f64; 5], target_w: usize) -> Plane {
-    // Zero-interleave the samples into a row of width `target_w`.
-    let mut tmp = Plane::new(target_w, p.h);
-    for y in 0..p.h {
-        for k in 0..p.w {
-            tmp.data[y * target_w + 2 * k] = p.at(k, y);
-        }
-    }
-    let mut out = Plane::new(target_w, p.h);
-    for y in 0..p.h {
-        for x in 0..target_w {
-            let mut sum = 0.0;
-            for (t, &f) in filt.iter().enumerate() {
-                let xx = reflect1(x as i64 + t as i64 - 2, target_w as i64);
-                sum += f * tmp.at(xx, y);
-            }
-            out.data[y * target_w + x] = sum;
-        }
-    }
-    out
-}
-
-/// Upsample by two along the height to `target_h`, then convolve with `filt`
-/// (`upConv` with a column filter and step `[2 1]`).
-fn up_h(p: &Plane, filt: &[f64; 5], target_h: usize) -> Plane {
-    let mut tmp = Plane::new(p.w, target_h);
-    for k in 0..p.h {
-        for x in 0..p.w {
-            tmp.data[2 * k * p.w + x] = p.at(x, k);
-        }
-    }
-    let mut out = Plane::new(p.w, target_h);
-    for y in 0..target_h {
-        for x in 0..p.w {
-            let mut sum = 0.0;
-            for (t, &f) in filt.iter().enumerate() {
-                let yy = reflect1(y as i64 + t as i64 - 2, target_h as i64);
-                sum += f * tmp.at(x, yy);
-            }
-            out.data[y * p.w + x] = sum;
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Information-content weight map (port of `info_content_weight_map.m`).
-// ---------------------------------------------------------------------------
-
-/// Information-content weight map for one band-pass scale, returned as the
-/// `(band_h - 2)`×`(band_w - 2)` block grid.
+/// How many rows of a band are kept.
 ///
-/// `parent`, if present, is the next-coarser *reference* band; it is upsampled
-/// (via [`imenlarge2`]) and appended to the spatial neighborhood, exactly as the
-/// reference does when the parent is available.
-fn info_content_weight_map(
-    band_r: &Plane,
-    band_d: &Plane,
-    parent: Option<&Plane>,
-    sigma_nsq: f64,
-) -> Plane {
-    let (bw, bh) = (band_r.w, band_r.h);
+/// The enlarged parent row `c` needs row `c / 2 + 1` of the parent, which is there
+/// once the scale itself has about 13 rows more than `c`. By then its band has about
+/// 10 rows more than `c`, and the window centered on `c` starts 5 rows above it. The
+/// rest is a margin, as the last row of an image completes several rows at once.
+const BAND_ROWS: usize = 24;
 
-    // Local 3x3 gain (g) and estimation-error variance (vv) of the distorted
-    // band given the reference band.
-    let mean_x = box3_mean(band_r);
-    let mean_y = box3_mean(band_d);
-    let mut g = vec![0.0; bw * bh];
-    let mut vv = vec![0.0; bw * bh];
-    let prod_rd = mul_planes(band_r, band_d);
-    let sq_r = mul_planes(band_r, band_r);
-    let sq_d = mul_planes(band_d, band_d);
-    let mean_xy = box3_mean(&prod_rd);
-    let mean_xx = box3_mean(&sq_r);
-    let mean_yy = box3_mean(&sq_d);
-    for k in 0..bw * bh {
-        let cov_xy = mean_xy.data[k] - mean_x.data[k] * mean_y.data[k];
-        let mut ss_x = (mean_xx.data[k] - mean_x.data[k] * mean_x.data[k]).max(0.0);
-        let ss_y = (mean_yy.data[k] - mean_y.data[k] * mean_y.data[k]).max(0.0);
-        let mut gk = cov_xy / (ss_x + TOL);
-        let mut vvk = ss_y - gk * cov_xy;
-        if ss_x < TOL {
-            gk = 0.0;
-            vvk = ss_y;
-            ss_x = 0.0;
-        }
-        if ss_y < TOL {
-            gk = 0.0;
-            vvk = 0.0;
-        }
-        g[k] = gk;
-        vv[k] = vvk;
-    }
-
-    // Build the neighborhood matrix Y over every interior 3x3 block of the
-    // reference band (plus the parent coefficient, if any). Column order is
-    // irrelevant: the covariance and the quadratic form it feeds are invariant
-    // to a consistent permutation of the neighbors.
-    let nblv = bh - (BLK - 1); // number of block rows (band_h - 2)
-    let nblh = bw - (BLK - 1); // number of block cols (band_w - 2)
-    let nexp = nblv * nblh;
-    let parent_up = parent.map(|p| {
-        let e = imenlarge2(p);
-        crop(&e, bw, bh)
-    });
-    let n = BLK * BLK + usize::from(parent_up.is_some());
-
-    let mut ymat = vec![0.0; nexp * n];
-    for a in 0..nblv {
-        for b in 0..nblh {
-            let row = a * nblh + b;
-            let mut col = 0;
-            for dy in 0..BLK {
-                for dx in 0..BLK {
-                    ymat[row * n + col] = band_r.at(b + dx, a + dy);
-                    col += 1;
-                }
-            }
-            if let Some(pu) = &parent_up {
-                // Parent coefficient at the block center (a+1, b+1).
-                ymat[row * n + col] = pu.at(b + 1, a + 1);
-            }
-        }
-    }
-
-    // C_u = Y' * Y / nexp, then eigen-correct (zero negative eigenvalues,
-    // rescale to preserve total variance).
-    let mut cu = vec![0.0; n * n];
-    for row in 0..nexp {
-        for i in 0..n {
-            let yi = ymat[row * n + i];
-            for j in i..n {
-                cu[i * n + j] += yi * ymat[row * n + j];
-            }
-        }
-    }
-    for i in 0..n {
-        for j in i..n {
-            let v = cu[i * n + j] / nexp as f64;
-            cu[i * n + j] = v;
-            cu[j * n + i] = v;
-        }
-    }
-    let (eig, evec) = jacobi_symmetric(&cu, n);
-    let sum_all: f64 = eig.iter().sum();
-    let sum_pos: f64 = eig.iter().map(|&l| l.max(0.0)).sum();
-    let scale = sum_all / if sum_pos > 0.0 { sum_pos } else { 1.0 };
-    let lam: Vec<f64> = eig.iter().map(|&l| l.max(0.0) * scale).collect();
-
-    // Per-block signal strength ss = (y' inv(C_u) y) / N, using the eigen form
-    // inv(C_u) = Σ_j v_j v_j' / λ_j.
-    let inv_lam: Vec<f64> = lam
-        .iter()
-        .map(|&l| if l > 0.0 { 1.0 / l } else { 0.0 })
-        .collect();
-
-    let mut infow = Plane::new(nblh, nblv);
-    let sigma_sq = sigma_nsq * sigma_nsq;
-    for a in 0..nblv {
-        for b in 0..nblh {
-            let row = a * nblh + b;
-            let yb = &ymat[row * n..row * n + n];
-            // ss = (1/N) Σ_j (v_j · y)² / λ_j
-            let mut ss = 0.0;
-            for j in 0..n {
-                let mut proj = 0.0;
-                for k in 0..n {
-                    proj += evec[k * n + j] * yb[k];
-                }
-                ss += proj * proj * inv_lam[j];
-            }
-            ss /= n as f64;
-
-            // g, vv at the block center (a+1, b+1) of the band.
-            let gc = g[(a + 1) * bw + (b + 1)];
-            let vvc = vv[(a + 1) * bw + (b + 1)];
-
-            let mut info = 0.0;
-            for &lj in &lam {
-                let numer = (vvc + (1.0 + gc * gc) * sigma_nsq) * ss * lj + sigma_nsq * vvc;
-                info += (1.0 + numer / sigma_sq).log2();
-            }
-            if info < TOL {
-                info = 0.0;
-            }
-            infow.data[a * nblh + b] = info;
-        }
-    }
-    infow
+/// A Laplacian pyramid, finest band first, computed from top to bottom while the
+/// rows of the image arrive.
+struct Pyramid {
+    levels: Vec<Level>,
+    /// The low-pass residual, which is the coarsest band.
+    residual: Rows,
 }
 
-/// Element-wise product of two equally sized planes.
-fn mul_planes(a: &Plane, b: &Plane) -> Plane {
-    let mut out = Plane::new(a.w, a.h);
-    for k in 0..a.data.len() {
-        out.data[k] = a.data[k] * b.data[k];
-    }
-    out
+/// One band-pass scale of a [`Pyramid`].
+struct Level {
+    filt: [f64; 5],
+    /// The image at this scale.
+    current: Rows,
+    /// `current` at half the width.
+    narrow: Rows,
+    /// `current` at half the width and height, which is the next scale's image.
+    low: Rows,
+    /// `current` less what `low` retains of it.
+    band: Rows,
+    /// A row of `low` at the full height, and a filter's input row with the
+    /// samples it needs beyond both ends.
+    tall: Vec<f64>,
+    padded: Vec<f64>,
 }
 
-/// 3x3 box mean with zero padding outside the plane (`filter2(ones(3)/9, ., 'same')`).
-fn box3_mean(p: &Plane) -> Plane {
-    let mut out = Plane::new(p.w, p.h);
-    for y in 0..p.h as i64 {
-        for x in 0..p.w as i64 {
-            let mut sum = 0.0;
-            for dy in -1..=1i64 {
-                for dx in -1..=1i64 {
-                    let yy = y + dy;
-                    let xx = x + dx;
-                    if yy >= 0 && yy < p.h as i64 && xx >= 0 && xx < p.w as i64 {
-                        sum += p.at(xx as usize, yy as usize);
+impl Pyramid {
+    /// Prepares a pyramid of `nsc` scales, `nsc - 1` of them band-pass.
+    fn new(width: usize, height: usize, nsc: usize) -> Self {
+        let (mut w, mut h) = (width, height);
+        let levels = (0..nsc - 1)
+            .map(|_| {
+                let level = Level::new(w, h);
+                (w, h) = (w.div_ceil(2), h.div_ceil(2));
+                level
+            })
+            .collect();
+        Self {
+            levels,
+            residual: Rows::new(w, h, BAND_ROWS),
+        }
+    }
+
+    /// Band `s`; the last one is the low-pass residual.
+    fn band(&self, s: usize) -> &Rows {
+        self.levels
+            .get(s)
+            .map_or(&self.residual, |level| &level.band)
+    }
+
+    /// The band to fold into the neighborhoods of band-pass scale `s`, if any.
+    fn parent(&self, s: usize) -> Option<&Rows> {
+        parent_scale(s, self.levels.len() + 1).map(|parent| self.band(parent))
+    }
+
+    /// Takes the next row of the image, and computes every row of the bands that
+    /// it completes.
+    fn push(&mut self, row: &[f64]) {
+        push_row(&mut self.levels, &mut self.residual, row);
+    }
+}
+
+fn push_row(levels: &mut [Level], residual: &mut Rows, row: &[f64]) {
+    let Some((level, coarser)) = levels.split_first_mut() else {
+        residual.next().copy_from_slice(row);
+        return;
+    };
+    level.current.next().copy_from_slice(row);
+    down_w(row, &level.filt, &mut level.padded, level.narrow.next());
+    // Row `k` at half the height is centered on row `2k` and reaches two rows
+    // further, or to the last one.
+    let input = level.current.end;
+    while level.low.end < level.low.height
+        && (2 * level.low.end + 2 < input || input == level.current.height)
+    {
+        down_h(&level.narrow, &level.filt, level.low.end, level.low.next());
+        push_row(coarser, residual, level.low.row(level.low.end - 1));
+        level.compute_band();
+    }
+}
+
+impl Level {
+    fn new(width: usize, height: usize) -> Self {
+        let (low_w, low_h) = (width.div_ceil(2), height.div_ceil(2));
+        Self {
+            filt: binom5(),
+            // The filters span five rows, or three at half the height.
+            current: Rows::new(width, height, 5),
+            narrow: Rows::new(low_w, height, 5),
+            low: Rows::new(low_w, low_h, 3),
+            band: Rows::new(width, height, BAND_ROWS),
+            tall: vec![0.0; low_w],
+            padded: vec![0.0; width + 4],
+        }
+    }
+
+    /// Computes the rows of the band that the rows of `low` suffice for: expands
+    /// `low` back to the size of `current` (rows, then columns), and subtracts it.
+    fn compute_band(&mut self) {
+        while self.band.end < self.band.height
+            && (self.band.end / 2 + 1 < self.low.end || self.low.end == self.low.height)
+        {
+            let y = self.band.end;
+            up_h(&self.low, &self.filt, y, self.band.height, &mut self.tall);
+            let band = self.band.next();
+            up_w(&self.tall, &self.filt, &mut self.padded, band);
+            for (band, current) in band.iter_mut().zip(self.current.row(y)) {
+                *band = current - *band;
+            }
+        }
+    }
+}
+
+/// Correlate a row with `filt` and decimate by two (`corrDn` with a row filter
+/// and step `[1 2]`). The output is `ceil(w / 2)` long. `padded` is scratch space
+/// for `w + 4` samples.
+fn down_w(row: &[f64], filt: &[f64; 5], padded: &mut [f64], out: &mut [f64]) {
+    let w = row.len();
+    padded[2..w + 2].copy_from_slice(row);
+    for (at, x) in [(0, -2), (1, -1), (w + 2, w as i64), (w + 3, w as i64 + 1)] {
+        padded[at] = row[reflect1(x, w as i64)];
+    }
+    for (value, samples) in out.iter_mut().zip(padded.windows(5).step_by(2)) {
+        *value = filt.iter().zip(samples).map(|(f, v)| f * v).sum();
+    }
+}
+
+/// Correlate a plane with `filt` along the height and decimate by two (`corrDn`
+/// with a column filter and step `[2 1]`): computes row `k` of the result, which
+/// is `ceil(h / 2)` high.
+fn down_h(plane: &Rows, filt: &[f64; 5], k: usize, out: &mut [f64]) {
+    out.fill(0.0);
+    for (t, &f) in filt.iter().enumerate() {
+        let y = reflect1((2 * k + t) as i64 - 2, plane.height as i64);
+        for (value, &v) in out.iter_mut().zip(plane.row(y)) {
+            *value += f * v;
+        }
+    }
+}
+
+/// Upsample a row by two to the length of `out`, then convolve with `filt`
+/// (`upConv` with a row filter and step `[1 2]`). `padded` is scratch space.
+///
+/// Upsampling puts a zero after each sample, so the samples meet every other
+/// weight of the filter.
+fn up_w(row: &[f64], filt: &[f64; 5], padded: &mut [f64], out: &mut [f64]) {
+    let (n, w) = (row.len(), out.len() as i64);
+    let padded = &mut padded[..n + 2];
+    padded[1..=n].copy_from_slice(row);
+    padded[0] = row[reflect1(-2, w) / 2];
+    padded[n + 1] = row[reflect1(2 * n as i64, w) / 2];
+    for (pair, v) in out.chunks_mut(2).zip(padded.windows(3)) {
+        pair[0] = filt[0] * v[0] + filt[2] * v[1] + filt[4] * v[2];
+        if let Some(odd) = pair.get_mut(1) {
+            *odd = filt[1] * v[1] + filt[3] * v[2];
+        }
+    }
+}
+
+/// Upsample a plane by two along the height to `target_h`, then convolve with
+/// `filt` (`upConv` with a column filter and step `[2 1]`): computes row `y`.
+fn up_h(plane: &Rows, filt: &[f64; 5], y: usize, target_h: usize, out: &mut [f64]) {
+    out.fill(0.0);
+    for (t, &f) in filt.iter().enumerate() {
+        let yy = reflect1((y + t) as i64 - 2, target_h as i64);
+        // The odd rows are the zeros that upsampling put in.
+        if yy % 2 == 0 {
+            for (value, &v) in out.iter_mut().zip(plane.row(yy / 2)) {
+                *value += f * v;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Information-content weights (port of `info_content_weight_map.m`).
+// ---------------------------------------------------------------------------
+
+/// Most coefficients in a neighborhood: a 3x3 block and one of the parent band.
+const MAX_NEIGHBORS: usize = BLK * BLK + 1;
+
+/// One row of 3x3 blocks of the reference band, each with the parent coefficient
+/// at its center, if there is a parent.
+struct Neighborhoods<'a> {
+    rows: [&'a [f64]; BLK],
+    parent: Option<&'a [f64]>,
+}
+
+impl<'a> Neighborhoods<'a> {
+    /// The blocks centered on row `y`, which `parent` must have loaded.
+    fn new(band: &'a Rows, y: usize, parent: &'a ParentRow) -> Self {
+        Self {
+            rows: band.around(y),
+            parent: parent.size.map(|_| &parent.row[..]),
+        }
+    }
+
+    /// The coefficients of the block centered on column `x`. Without a parent the
+    /// last one is zero.
+    ///
+    /// Their order is irrelevant: the covariance and the quadratic form it feeds
+    /// are invariant to a consistent permutation of the neighbors.
+    #[inline]
+    fn at(&self, x: usize) -> [f64; MAX_NEIGHBORS] {
+        let mut coefficients = [0.0; MAX_NEIGHBORS];
+        let (blocks, _) = coefficients.as_chunks_mut::<BLK>();
+        for (out, row) in blocks.iter_mut().zip(self.rows) {
+            out.copy_from_slice(&row[x - 1..=x + 1]);
+        }
+        if let Some(parent) = self.parent {
+            coefficients[BLK * BLK] = parent[x];
+        }
+        coefficients
+    }
+}
+
+/// A row of the parent band, enlarged to the size of the band below it.
+///
+/// `imenlarge2.m` resizes an `M`x`N` band to `(4M-3)`x`(4N-3)`, adds a border, and
+/// keeps every other sample. The border only reaches the first row and column of
+/// the result, and the last ones where the band has an even size, and no 3x3
+/// block has its center there. It is therefore left out.
+struct ParentRow {
+    /// Width and height of the parent, or `None` if there is none.
+    size: Option<(usize, usize)>,
+    /// Where column `x + 1` of the enlarged band lies in the parent.
+    columns: Vec<(usize, f64)>,
+    row: Vec<f64>,
+}
+
+impl ParentRow {
+    /// `width` is that of the band below the parent.
+    fn new(width: usize, parent: Option<&Rows>) -> Self {
+        let size = parent.map(|parent| (parent.width, parent.height));
+        let columns = size.map_or_else(Vec::new, |(parent_width, _)| {
+            (1..width - 1)
+                .map(|x| enlarged_position(x, parent_width))
+                .collect()
+        });
+        Self {
+            size,
+            columns,
+            row: vec![0.0; width],
+        }
+    }
+
+    /// Computes row `y`, except for its first and last sample. Returns `false` if
+    /// the parent's rows are not there yet, and `true` if there is no parent.
+    fn load(&mut self, y: usize, parent: Option<&Rows>) -> bool {
+        let Some(parent) = parent else {
+            return true;
+        };
+        let (y0, fy) = enlarged_position(y, parent.height);
+        let y1 = (y0 + 1).min(parent.height - 1);
+        if y1 >= parent.end {
+            return false;
+        }
+        let (upper, lower) = (parent.row(y0), parent.row(y1));
+        for (value, &(x0, fx)) in self.row[1..].iter_mut().zip(&self.columns) {
+            let x1 = (x0 + 1).min(parent.width - 1);
+            *value = (1.0 - fy) * (1.0 - fx) * upper[x0]
+                + (1.0 - fy) * fx * upper[x1]
+                + fy * (1.0 - fx) * lower[x0]
+                + fy * fx * lower[x1];
+        }
+        true
+    }
+}
+
+/// Where row or column `child` of an enlarged band lies in the parent, which has
+/// `size` of them: the one before it, and how far it is toward the next.
+///
+/// Without the border, `child` is sample `2 * child - 1` of the resized band. The
+/// position follows the MATLAB/Octave `imresize` coordinate convention
+/// `in = (out - 0.5) * (in_size / out_size) + 0.5`, with edge clamping.
+fn enlarged_position(child: usize, size: usize) -> (usize, f64) {
+    let ratio = size as f64 / (4 * size - 3) as f64;
+    let position = ((2 * child - 1) as f64 + 0.5) * ratio + 0.5;
+    let position = position.clamp(1.0, size as f64);
+    let before = position.floor();
+    (before as usize - 1, position - before)
+}
+
+/// The covariance `C_u = Y' * Y / nexp` of the neighborhoods of a band, where the
+/// rows of `Y` are the neighborhoods of all its 3x3 blocks.
+struct Covariance {
+    /// The sums of products, before the division by `nexp`. The upper triangle is
+    /// enough, but all of it is quicker to compute.
+    sums: [[Sum; MAX_NEIGHBORS]; MAX_NEIGHBORS],
+    /// The next row of the band whose blocks are to be added.
+    center: usize,
+    /// Number of blocks added.
+    blocks: usize,
+    parent: ParentRow,
+}
+
+/// How many products are added up plainly before their total goes to a [`Sum`].
+const SUM_BLOCKS: usize = 1024;
+
+impl Covariance {
+    fn new(band: &Rows, parent: Option<&Rows>) -> Self {
+        Self {
+            sums: Default::default(),
+            center: 1,
+            blocks: 0,
+            parent: ParentRow::new(band.width, parent),
+        }
+    }
+
+    /// Adds every row of blocks whose inputs are there.
+    fn advance(&mut self, band: &Rows, parent: Option<&Rows>) {
+        while self.center + 1 < band.end && self.parent.load(self.center, parent) {
+            let rows = Neighborhoods::new(band, self.center, &self.parent);
+            let last = band.width - 1;
+            for start in (1..last).step_by(SUM_BLOCKS) {
+                let mut products = [[0.0; MAX_NEIGHBORS]; MAX_NEIGHBORS];
+                for x in start..(start + SUM_BLOCKS).min(last) {
+                    let y = rows.at(x);
+                    for (products, yi) in products.iter_mut().zip(y) {
+                        for (product, yj) in products.iter_mut().zip(y) {
+                            *product += yi * yj;
+                        }
                     }
                 }
+                let sums = self.sums.as_flattened_mut();
+                for (sum, &product) in sums.iter_mut().zip(products.as_flattened()) {
+                    sum.add(product);
+                }
             }
-            out.data[y as usize * p.w + x as usize] = sum / 9.0;
+            self.blocks += last - 1;
+            self.center += 1;
         }
     }
-    out
 }
 
-/// Crops the top-left `w`×`h` corner of `p` (`p(1:h, 1:w)`).
-fn crop(p: &Plane, w: usize, h: usize) -> Plane {
-    let mut out = Plane::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            out.data[y * w + x] = p.at(x, y);
-        }
-    }
-    out
+/// The Gaussian Scale Mixture model of a band, which turns a neighborhood into
+/// its information content.
+struct GsmModel {
+    /// Number of coefficients in a neighborhood.
+    n: usize,
+    /// The eigenvalues of `C_u`, and their inverses, or zero where there is none.
+    lam: [f64; MAX_NEIGHBORS],
+    inv_lam: [f64; MAX_NEIGHBORS],
+    /// Row `k` has coefficient `k` of every eigenvector.
+    evec: [[f64; MAX_NEIGHBORS]; MAX_NEIGHBORS],
+    sigma_nsq: f64,
 }
 
-/// Doubles the resolution of a band (`imenlarge2.m`): a bilinear resize to
-/// `(4M-3)×(4N-3)`, a one-pixel linearly-extrapolated border, then decimation by
-/// two — yielding a `2M`×`2N` plane.
-fn imenlarge2(p: &Plane) -> Plane {
-    let (n_in, m_in) = (p.w, p.h); // N = cols (width), M = rows (height)
-    let rw = 4 * n_in - 3;
-    let rh = 4 * m_in - 3;
-    let t1 = imresize_bilinear(p, rw, rh);
+impl GsmModel {
+    fn new(covariance: &Covariance, sigma_nsq: f64) -> Self {
+        let n = BLK * BLK + usize::from(covariance.parent.size.is_some());
+        let cu: Vec<f64> = covariance.sums[..n]
+            .iter()
+            .flat_map(|sums| &sums[..n])
+            .map(|sum| sum.get() / covariance.blocks as f64)
+            .collect();
 
-    // Place t1 in the interior of a (4M-1)×(4N-1) plane and fill the 1-pixel
-    // border by linear extrapolation (rows first, then columns, matching the
-    // reference's overwrite order at the corners).
-    let (tw, th) = (4 * n_in - 1, 4 * m_in - 1);
-    let mut t2 = Plane::new(tw, th);
-    for y in 0..rh {
-        for x in 0..rw {
-            t2.data[(y + 1) * tw + (x + 1)] = t1.at(x, y);
+        // Eigen-correct: zero negative eigenvalues, and rescale the others to
+        // preserve the total variance.
+        let (eig, vectors) = jacobi_symmetric(&cu, n);
+        let sum_all: f64 = eig.iter().sum();
+        let sum_pos: f64 = eig.iter().map(|&l| l.max(0.0)).sum();
+        let scale = sum_all / if sum_pos > 0.0 { sum_pos } else { 1.0 };
+
+        let mut model = Self {
+            n,
+            lam: [0.0; MAX_NEIGHBORS],
+            inv_lam: [0.0; MAX_NEIGHBORS],
+            evec: [[0.0; MAX_NEIGHBORS]; MAX_NEIGHBORS],
+            sigma_nsq,
+        };
+        for (j, &l) in eig.iter().enumerate() {
+            let l = l.max(0.0) * scale;
+            model.lam[j] = l;
+            model.inv_lam[j] = if l > 0.0 { 1.0 / l } else { 0.0 };
         }
-    }
-    for x in 0..tw {
-        t2.data[x] = 2.0 * t2.at(x, 1) - t2.at(x, 2);
-        t2.data[(th - 1) * tw + x] = 2.0 * t2.at(x, th - 2) - t2.at(x, th - 3);
-    }
-    for y in 0..th {
-        t2.data[y * tw] = 2.0 * t2.at(1, y) - t2.at(2, y);
-        t2.data[y * tw + (tw - 1)] = 2.0 * t2.at(tw - 2, y) - t2.at(tw - 3, y);
+        for (row, vectors) in model.evec.iter_mut().zip(vectors.chunks(n)) {
+            row[..n].copy_from_slice(vectors);
+        }
+        model
     }
 
-    // Decimate by two: t2(1:2:end, 1:2:end) → 2M x 2N.
-    let (ow, oh) = (2 * n_in, 2 * m_in);
-    let mut out = Plane::new(ow, oh);
-    for y in 0..oh {
-        for x in 0..ow {
-            out.data[y * ow + x] = t2.at(2 * x, 2 * y);
+    /// Information content of the 3x3 block centered on column `x` of `reference`,
+    /// given the same three rows of the distorted band.
+    fn weight(&self, reference: &Neighborhoods, distorted: &[&[f64]; BLK], x: usize) -> f64 {
+        let y = reference.at(x);
+        let (g, vv) = gain(&y[..BLK * BLK], distorted.map(|row| &row[x - 1..=x + 1]));
+
+        // Signal strength ss = (y' inv(C_u) y) / N, using the eigen form
+        // inv(C_u) = Σ_j v_j v_j' / λ_j, so ss = (1/N) Σ_j (v_j · y)² / λ_j.
+        let mut proj = [0.0; MAX_NEIGHBORS];
+        for (evec, yk) in self.evec.iter().zip(y) {
+            for (proj, v) in proj.iter_mut().zip(evec) {
+                *proj += v * yk;
+            }
         }
+        let ss: f64 = proj.iter().zip(&self.inv_lam).map(|(p, l)| p * p * l).sum();
+        let ss = ss / self.n as f64;
+
+        let sigma_nsq = self.sigma_nsq;
+        let sigma_sq = sigma_nsq * sigma_nsq;
+        let info: f64 = self.lam[..self.n]
+            .iter()
+            .map(|lj| {
+                let numer = (vv + (1.0 + g * g) * sigma_nsq) * ss * lj + sigma_nsq * vv;
+                (1.0 + numer / sigma_sq).log2()
+            })
+            .sum();
+        if info < TOL { 0.0 } else { info }
     }
-    out
 }
 
-/// Bilinear resize to `out_w`×`out_h` using the MATLAB/Octave `imresize`
-/// coordinate convention `in = (out - 0.5) * (in_size / out_size) + 0.5`, with
-/// edge clamping. Only used for enlargement, so no anti-aliasing applies.
-fn imresize_bilinear(p: &Plane, out_w: usize, out_h: usize) -> Plane {
-    let mut out = Plane::new(out_w, out_h);
-    let sx = p.w as f64 / out_w as f64;
-    let sy = p.h as f64 / out_h as f64;
-    for oy in 0..out_h {
-        let yin = ((oy as f64 + 0.5) * sy + 0.5).clamp(1.0, p.h as f64);
-        let y0 = (yin.floor() as usize).min(p.h) - 1; // 0-based, in [0, h-1]
-        let y1 = (y0 + 1).min(p.h - 1);
-        let fy = yin - (y0 + 1) as f64;
-        for ox in 0..out_w {
-            let xin = ((ox as f64 + 0.5) * sx + 0.5).clamp(1.0, p.w as f64);
-            let x0 = (xin.floor() as usize).min(p.w) - 1;
-            let x1 = (x0 + 1).min(p.w - 1);
-            let fx = xin - (x0 + 1) as f64;
-            let v = (1.0 - fy) * (1.0 - fx) * p.at(x0, y0)
-                + (1.0 - fy) * fx * p.at(x1, y0)
-                + fy * (1.0 - fx) * p.at(x0, y1)
-                + fy * fx * p.at(x1, y1);
-            out.data[oy * out_w + ox] = v;
-        }
+/// Local gain `g` and estimation-error variance `vv` of a 3x3 block of the
+/// distorted band given that of the reference band.
+///
+/// The reference computes these for the whole band and pads it with zeros, but no
+/// block has its center on the edge.
+fn gain(reference: &[f64], distorted: [&[f64]; BLK]) -> (f64, f64) {
+    let (mut x, mut y, mut xy, mut xx, mut yy) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for (&r, &d) in reference.iter().zip(distorted.into_iter().flatten()) {
+        x += r;
+        y += d;
+        xy += r * d;
+        xx += r * r;
+        yy += d * d;
     }
-    out
+    let size = (BLK * BLK) as f64;
+    let (mean_x, mean_y) = (x / size, y / size);
+    let cov_xy = xy / size - mean_x * mean_y;
+    let ss_x = (xx / size - mean_x * mean_x).max(0.0);
+    let ss_y = (yy / size - mean_y * mean_y).max(0.0);
+    if ss_y < TOL {
+        (0.0, 0.0)
+    } else if ss_x < TOL {
+        (0.0, ss_y)
+    } else {
+        let g = cov_xy / (ss_x + TOL);
+        (g, ss_y - g * cov_xy)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -944,58 +1111,101 @@ mod tests {
     }
 
     #[test]
-    fn pool_weighted_is_the_information_weighted_mean() {
-        // `iw` is the (band-2) block grid; the cs `term` is the (band-10) valid
-        // region, so `pool_weighted` reads `iw` offset by `bound1 = (w-map_w)/2`.
-        // Here map = 2x2 and iw = 4x4, so bound1 = 1: only the inner 2x2 of `iw`
-        // is read, and the border must be ignored. Expected value is the
-        // information-weighted mean computed by hand, with a different index
-        // expression than the function uses, so an index slip is caught.
-        let term = [10.0, 20.0, 30.0, 40.0]; // map 2x2, row-major
-        let mut iw = Plane::new(4, 4);
-        iw.data = vec![999.0; 16]; // sentinel: the border must NOT be read
-        let weights = [[2.0, 5.0], [3.0, 7.0]]; // [j][i] at the inner 2x2
-        for (j, row) in weights.iter().enumerate() {
-            for (i, &wgt) in row.iter().enumerate() {
-                iw.data[(j + 1) * 4 + (i + 1)] = wgt;
-            }
-        }
-        let got = pool_weighted(&term, 2, 2, &iw);
+    fn weighted_mean_is_the_information_weighted_mean() {
+        let mut mean = WeightedMean::default();
+        mean.add_row(&[10.0, 20.0], &[2.0, 5.0]);
+        mean.add_row(&[30.0, 40.0], &[3.0, 7.0]);
         let num = 10.0 * 2.0 + 20.0 * 5.0 + 30.0 * 3.0 + 40.0 * 7.0;
-        let den = 2.0 + 5.0 + 3.0 + 7.0;
-        assert!(
-            (got - num / den).abs() < 1e-12,
-            "weighted mean: got {got}, want {}",
-            num / den
-        );
+        assert_eq!(mean.get(), num / (2.0 + 5.0 + 3.0 + 7.0));
     }
 
     #[test]
-    fn pool_weighted_falls_back_to_uniform_mean_when_weights_vanish() {
+    fn weighted_mean_falls_back_to_uniform_mean_when_weights_vanish() {
         // A flat band carries zero information everywhere; rather than divide by
         // zero (as the reference would), the pool falls back to the plain mean.
-        let term = [2.0, 4.0, 6.0, 8.0];
-        let mut iw = Plane::new(2, 2);
-        iw.data = vec![0.0; 4];
-        let got = pool_weighted(&term, 2, 2, &iw);
-        assert!(
-            (got - 5.0).abs() < 1e-12,
-            "uniform-mean fallback: got {got}"
-        );
+        let mut mean = WeightedMean::default();
+        mean.add_row(&[2.0, 4.0], &[0.0; 2]);
+        mean.add_row(&[6.0, 8.0], &[0.0; 2]);
+        assert_eq!(mean.get(), 5.0);
+    }
+
+    #[test]
+    fn every_height_scores_like_the_same_image_on_its_side() {
+        // The rows of an image go through buffers that hold only a few of them,
+        // and its columns do not. Swapping the two must change nothing but the
+        // rounding, whatever the height leaves over when it is halved.
+        let wave = |x: u32, y: u32| {
+            let (x, y) = (f64::from(x), f64::from(y));
+            128.0 + 60.0 * (0.31 * x + 0.05 * y).sin() + 50.0 * (0.23 * y - 0.002 * x * y).cos()
+        };
+        let noise = |x: u32, y: u32| f64::from((x * 7919 + y * 104_729) % 31) - 15.0;
+        let image = |width: u32, height: u32, sample: &dyn Fn(u32, u32) -> f64| {
+            let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+            Image::gray8(
+                width,
+                height,
+                pixels.map(|(x, y)| sample(x, y) as u8).collect(),
+            )
+            .unwrap()
+        };
+        let score = |width, height, transpose: bool| {
+            let at = |f: &dyn Fn(u32, u32) -> f64, x, y| if transpose { f(y, x) } else { f(x, y) };
+            let reference = image(width, height, &|x, y| at(&wave, x, y));
+            let distorted = image(width, height, &|x, y| {
+                at(&|x, y| wave(x, y) + noise(x, y), x, y)
+            });
+            iwssim(&reference, &distorted, IwssimOptions::new()).unwrap()
+        };
+        // From one scale to five, and at five every remainder of the height.
+        for height in (11..=26).chain(43..=46).chain(87..=89).chain(175..=191) {
+            let width = height.max(178);
+            let (upright, sideways) = (score(width, height, false), score(height, width, true));
+            assert!(
+                (upright - sideways).abs() < 1e-11,
+                "{width}x{height}: {upright} and {sideways}"
+            );
+        }
+    }
+
+    /// A band whose rows are all kept.
+    fn whole_band(width: usize, height: usize, sample: impl Fn(usize, usize) -> f64) -> Rows {
+        let mut band = Rows::new(width, height, height);
+        for y in 0..height {
+            for (x, value) in band.next().iter_mut().enumerate() {
+                *value = sample(x, y);
+            }
+        }
+        band
+    }
+
+    /// The information content of every 3x3 block of a band, row by row.
+    fn info_content_weight_map(
+        band_r: &Rows,
+        band_d: &Rows,
+        parent: Option<&Rows>,
+        sigma_nsq: f64,
+    ) -> Vec<f64> {
+        let mut covariance = Covariance::new(band_r, parent);
+        covariance.advance(band_r, parent);
+        let model = GsmModel::new(&covariance, sigma_nsq);
+        let mut parent_row = ParentRow::new(band_r.width, parent);
+        let mut weights = Vec::new();
+        for y in 1..band_r.height - 1 {
+            assert!(parent_row.load(y, parent));
+            let rows = Neighborhoods::new(band_r, y, &parent_row);
+            let distorted = band_d.around(y);
+            weights.extend((1..band_r.width - 1).map(|x| model.weight(&rows, &distorted, x)));
+        }
+        weights
     }
 
     /// A deterministic synthetic band `a·sin(b·x+0.3y)·cos(c·y−0.2x) +
     /// d·sin(0.17·(x²−y))`, matching `synth_band` in `scripts/gen-iwssim-goldens.py`.
-    fn synth_band(w: usize, h: usize, a: f64, b: f64, c: f64, d: f64) -> Plane {
-        let mut p = Plane::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let (xf, yf) = (x as f64, y as f64);
-                p.data[y * w + x] = a * (b * xf + 0.3 * yf).sin() * (c * yf - 0.2 * xf).cos()
-                    + d * (0.17 * (xf * xf - yf)).sin();
-            }
+    fn synth_band(a: f64, b: f64, c: f64, d: f64) -> impl Fn(usize, usize) -> f64 {
+        move |x, y| {
+            let (x, y) = (x as f64, y as f64);
+            a * (b * x + 0.3 * y).sin() * (c * y - 0.2 * x).cos() + d * (0.17 * (x * x - y)).sin()
         }
-        p
     }
 
     #[test]
@@ -1216,13 +1426,11 @@ mod tests {
             79.108117206,
         ];
 
-        let band_r = synth_band(12, 12, 30.0, 0.40, 0.30, 9.0);
-        let delta = synth_band(12, 12, 5.0, 0.70, 0.50, 2.0);
-        let mut band_d = Plane::new(12, 12);
-        for k in 0..band_d.data.len() {
-            band_d.data[k] = band_r.data[k] + 0.6 * delta.data[k];
-        }
-        let parent = synth_band(6, 6, 22.0, 0.55, 0.25, 6.0);
+        let reference = synth_band(30.0, 0.40, 0.30, 9.0);
+        let delta = synth_band(5.0, 0.70, 0.50, 2.0);
+        let band_d = whole_band(12, 12, |x, y| reference(x, y) + 0.6 * delta(x, y));
+        let band_r = whole_band(12, 12, reference);
+        let parent = whole_band(6, 6, synth_band(22.0, 0.55, 0.25, 6.0));
         let sigma_nsq = 0.4;
 
         let mut worst = 0.0_f64;
@@ -1231,8 +1439,8 @@ mod tests {
             (&IW_WITH_PARENT[..], Some(&parent)),
         ] {
             let iw = info_content_weight_map(&band_r, &band_d, parent, sigma_nsq);
-            assert_eq!(iw.data.len(), golden.len(), "map size");
-            for (k, (&got, &want)) in iw.data.iter().zip(golden).enumerate() {
+            assert_eq!(iw.len(), golden.len(), "map size");
+            for (k, (&got, &want)) in iw.iter().zip(golden).enumerate() {
                 worst = worst.max((got - want).abs());
                 assert!(
                     (got - want).abs() <= 1e-4,
