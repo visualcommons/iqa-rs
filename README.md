@@ -161,7 +161,7 @@ How closely each metric is held to its reference, as the tests enforce it:
 
 | IQA         | Largest difference the tests allow | Compared with                                   | Fixtures                       |
 | ----------- | ---------------------------------- | ----------------------------------------------- | ------------------------------ |
-| SSIMULACRA2 | 0.01                               | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
+| SSIMULACRA2 | 0.01; 0.02 on Windows (MSVC)       | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
 | Butteraugli | 0.00005                            | libjxl v0.8.2 `butteraugli_main`                | 8 and 16-bit, odd sizes        |
 | DSSIM       | none, bit for bit                  | `(1 - SSIM) / 2` of `iqa::ssim`                 | 8 and 16-bit                   |
 | PSNR        | 0.000000001 dB                     | `10·log10(MAX²/MSE)`                            | 8 and 16-bit                   |
@@ -182,7 +182,9 @@ built from the exact cloudinary source we vendor (SSIMULACRA **2.1**) — produc
 on the same pixels, including deliberately non-vector-aligned fixtures that
 exercise the SIMD row-padding handling. `iqa` converts samples to floating point
 with slightly different rounding from the tool, which moves scores by up to 0.006
-([#80](https://github.com/visualcommons/iqa-rs/issues/80)). `scripts/gen-ssimulacra2-goldens.sh`
+([#80](https://github.com/visualcommons/iqa-rs/issues/80)). Built with MSVC, scores
+differ from the tool by up to 0.0143, because one constant is rounded differently
+([#83](https://github.com/visualcommons/iqa-rs/issues/83)). `scripts/gen-ssimulacra2-goldens.sh`
 rebuilds those reference values from source. (The oracle must be 2.1: the metric
 was retuned from 2.0 in April 2023, so an older self-contained libjxl build would
 score the same pixels very differently.)
@@ -240,9 +242,9 @@ one plane, so a second implementation, derived from the textbook definition,
 covers the two color modes at both bit depths, down to a single window. `just
 mutants-ssim` confirms every mutant of `src/ssim.rs` is caught.
 
-The generators download their references at a pinned checksum or commit and refuse
-anything else. They run by hand, not in CI, which only compares with the
-committed scores.
+The generators take their references at a pinned checksum or commit, check it on
+every run, and refuse anything else. They run by hand, not in CI, which only
+compares with the committed scores.
 
 ## Cargo features
 

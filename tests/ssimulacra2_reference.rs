@@ -79,7 +79,26 @@ const GOLDENS: &[(&str, f64)] = &[
 /// | x86-64 SSE4                          | 0.0050 | -         |
 /// | x86-64 SSE2                          | 0.0050 | 0.0050    |
 /// | aarch64 NEON, SVE2-128 (emulated)    | 0.0059 | 0.0059    |
-const TOLERANCE: f64 = 0.01;
+const TOLERANCE: f64 = if cfg!(target_env = "msvc") {
+    MSVC_TOLERANCE
+} else {
+    0.01
+};
+
+/// MSVC's `cbrtf` returns libjxl's one `cbrtf` constant (in `enc_xyb.cc`) one unit
+/// in the last place above the correctly rounded value, which shifts every
+/// converted sample (#83). Applying that one change on Linux gives all six scores
+/// of the Windows CI job to 9 decimals. Largest |ours - golden|, and the case:
+///
+/// | Target                     | -O0                  | optimized            |
+/// |----------------------------|----------------------|----------------------|
+/// | Windows CI                 | 0.0143 `gradient_lo` | -                    |
+/// | x86-64 AVX2, as described  | 0.0143 `gradient_lo` | 0.0143 `gradient_lo` |
+/// | x86-64 SSE4, as described  | 0.0088 `gradient_lo` | -                    |
+/// | x86-64 SSE2, as described  | 0.0088 `gradient_lo` | -                    |
+///
+/// The margin is smaller than above because this compiler is measured.
+const MSVC_TOLERANCE: f64 = 0.02;
 
 #[test]
 fn matches_cloudinary_ssimulacra2() {
