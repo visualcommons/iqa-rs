@@ -2,14 +2,19 @@
 //
 // `ComputeSSIMULACRA2` takes `jxl::ImageBundle`s, not raw buffers, so this
 // shim builds an sRGB-tagged bundle from the caller's packed RGB float data.
-// libjxl is compiled with `-fno-exceptions` and aborts on `JXL_CHECK`
-// failures, so all input validation happens here, before the reference code
-// is ever entered.
+//
+// The vendored C++ fails in two ways. An exception, such as `std::bad_alloc`
+// from a container, is caught at the C boundary below and reported as `ok = 0`;
+// letting it unwind into Rust would be undefined behaviour. A failed `JXL_CHECK`
+// traps and cannot be caught, so Rust validates everything it can before
+// calling. What remains, chiefly a failed image allocation, still ends the
+// process.
 
 #include "ssimulacra2_shim.h"
 
 #include <cmath>
 #include <cstddef>
+#include <new>
 #include <utility>
 
 #include "lib/jxl/color_encoding_internal.h"
@@ -58,11 +63,13 @@ jxl::ImageBundle MakeBundle(const jxl::ImageMetadata* metadata,
   return bundle;
 }
 
-}  // namespace
+#ifdef IQA_SHIM_FAULTS
+thread_local bool throw_next = false;
+#endif
 
-extern "C" S2Result iqa_ssimulacra2_rgb_f32(const float* orig_rgb,
-                                            const float* dist_rgb,
-                                            unsigned width, unsigned height) {
+// The computation itself. May throw.
+S2Result Compute(const float* orig_rgb, const float* dist_rgb, unsigned width,
+                 unsigned height) {
   S2Result result = {0.0, 0};
   if (orig_rgb == nullptr || dist_rgb == nullptr) return result;
   // The reference algorithm requires at least 8x8; smaller inputs would hit a
@@ -73,6 +80,14 @@ extern "C" S2Result iqa_ssimulacra2_rgb_f32(const float* orig_rgb,
   jxl::ImageBundle orig = MakeBundle(&metadata, orig_rgb, width, height);
   jxl::ImageBundle dist = MakeBundle(&metadata, dist_rgb, width, height);
 
+#ifdef IQA_SHIM_FAULTS
+  // After the bundles exist, so that unwinding has destructors to run.
+  if (throw_next) {
+    throw_next = false;
+    throw std::bad_alloc();
+  }
+#endif
+
   Msssim msssim = ComputeSSIMULACRA2(orig, dist);
   double score = msssim.Score();
   if (std::isnan(score) || std::isinf(score)) return result;
@@ -81,3 +96,19 @@ extern "C" S2Result iqa_ssimulacra2_rgb_f32(const float* orig_rgb,
   result.ok = 1;
   return result;
 }
+
+}  // namespace
+
+extern "C" S2Result iqa_ssimulacra2_rgb_f32(const float* orig_rgb,
+                                            const float* dist_rgb,
+                                            unsigned width, unsigned height) {
+  try {
+    return Compute(orig_rgb, dist_rgb, width, height);
+  } catch (...) {
+    return S2Result{0.0, 0};
+  }
+}
+
+#ifdef IQA_SHIM_FAULTS
+extern "C" void iqa_ssimulacra2_throw_next(void) { throw_next = true; }
+#endif

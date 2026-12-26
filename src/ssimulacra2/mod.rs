@@ -44,7 +44,23 @@ impl Ssimulacra2Input for Rgba16 {}
 ///
 /// - [`Error::DimensionMismatch`] if the images differ in size.
 /// - [`Error::ImageTooSmall`] if either dimension is below 8 pixels.
-/// - [`Error::Ssimulacra2Failed`] if the native implementation reports failure.
+/// - [`Error::ImageTooLarge`] if the native implementation cannot address an
+///   image of this size.
+/// - [`Error::Ssimulacra2Failed`] if the native implementation reports failure,
+///   which includes a C++ exception such as a failed `new`.
+///
+/// # Aborts
+///
+/// Some native failures terminate the process and cannot be returned as an
+/// error, chiefly because libjxl traps when one of its internal checks fails:
+///
+/// - Memory for an image plane cannot be allocated. The metric needs many times
+///   the memory of the input, so limit the dimensions of untrusted images, or
+///   score them in a separate process.
+/// - The sRGB color transform cannot be set up, which in practice also means
+///   that memory ran out.
+///
+/// As elsewhere in Rust, a failed allocation on the Rust side aborts too.
 ///
 /// # Examples
 ///
@@ -80,6 +96,8 @@ pub fn ssimulacra2<F: Ssimulacra2Input>(reference: &Image<F>, distorted: &Image<
     if width < MIN_DIMENSION || height < MIN_DIMENSION {
         return Err(Error::ImageTooSmall(width, height, MIN_DIMENSION));
     }
+
+    ffi::check_size(width, height)?;
 
     let orig = reference.to_rgb_f32_normalized();
     let dist = distorted.to_rgb_f32_normalized();

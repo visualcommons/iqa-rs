@@ -142,6 +142,70 @@ fn images_below_8x8_are_rejected() {
     ));
 }
 
+/// Asserts that `opts` is rejected with an error naming `option`, whatever the
+/// images hold.
+fn assert_option_rejected(option: &str, opts: ButteraugliOptions) {
+    let base = Srgb8::base(32, 32);
+    let dist = Srgb8::distort(&base, 30.0);
+    let result = butteraugli(&base, &dist, opts);
+    assert!(
+        matches!(result, Err(Error::InvalidOption { name, .. }) if name == option),
+        "{opts:?}: expected {option} to be rejected, got {result:?}",
+    );
+}
+
+#[test]
+fn invalid_intensity_target_is_rejected() {
+    for intensity_target in [0.0, -0.0, -80.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_option_rejected(
+            "intensity_target",
+            ButteraugliOptions {
+                intensity_target,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn invalid_hf_asymmetry_is_rejected() {
+    for hf_asymmetry in [0.0, -0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_option_rejected(
+            "hf_asymmetry",
+            ButteraugliOptions {
+                hf_asymmetry,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn invalid_pnorm_is_rejected() {
+    for pnorm in [0.0, -0.0, -3.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_option_rejected(
+            "pnorm",
+            ButteraugliOptions {
+                pnorm,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn invalid_option_error_reports_the_value() {
+    let img = Srgb8::base(16, 16);
+    let opts = ButteraugliOptions {
+        hf_asymmetry: -1.5,
+        ..Default::default()
+    };
+    assert_eq!(
+        butteraugli(&img, &img, opts).unwrap_err().to_string(),
+        "invalid hf_asymmetry: -1.5, must be finite and greater than zero",
+    );
+}
+
 #[test]
 fn hf_asymmetry_changes_the_distance() {
     // `hf_asymmetry` is the one tuning parameter the reference cross-validation

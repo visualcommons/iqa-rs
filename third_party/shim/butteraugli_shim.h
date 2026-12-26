@@ -27,11 +27,20 @@ typedef struct BaResult {
  * (libjxl default 80.0); `hf_asymmetry` weights new high-frequency artifacts
  * over blurred-away features (libjxl default 1.0); `pnorm` is the exponent used
  * to pool the per-pixel diffmap into a scalar (Butteraugli's canonical p is
- * 3.0). Both images must be at least 8x8. Returns `ok = 0` on invalid input. */
+ * 3.0). All three must be finite and greater than zero, which the caller checks.
+ * Both images must be at least 8x8. Returns `ok = 0` on invalid input or if the
+ * C++ code throws; no exception leaves this function. A failed `JXL_CHECK`, such
+ * as an image plane that cannot be allocated, ends the process instead. */
 BaResult iqa_butteraugli_rgb_f32(const float* orig_rgb, const float* dist_rgb,
                                  unsigned width, unsigned height,
                                  float intensity_target, float hf_asymmetry,
                                  double pnorm);
+
+#ifdef IQA_SHIM_FAULTS
+/* Test hook, absent from release builds: makes this thread's next call to
+ * `iqa_butteraugli_rgb_f32` throw inside the C++ code. */
+void iqa_butteraugli_throw_next(void);
+#endif
 
 #ifdef __cplusplus
 }
