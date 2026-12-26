@@ -145,7 +145,9 @@ impl CvvdpOptions {
 ///   color space that the original calls `BT.709` has the sRGB curve instead: state `Srgb`
 ///   for its scores. HLG has the system gamma of the original, which depends on the ambient
 ///   light, and is applied to the luminance of the primaries of BT.2020 whatever those of
-///   the images are, as in the original.
+///   the images are, as in the original. A black HLG pixel is shown as black. If the gamma
+///   is below 1, which takes a peak above 1000 cd/m² in a bright room, the original
+///   multiplies zero by infinity for it and fails.
 /// - **Value range:** 0 to 1 of full scale for PQ and HLG. A display cannot show less than
 ///   its black or more than its peak, so other samples outside that range are clamped, and
 ///   so are PQ and linear samples that ask for more light than the peak or less than
