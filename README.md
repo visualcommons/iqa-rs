@@ -107,7 +107,7 @@ released in lockstep with `iqa`.
 
 ```sh
 cargo install iqa-cli
-iqa-cli --reference ref.png --distorted out.png --metric ssimulacra2,psnr,ssim,butteraugli
+iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 # -> {"butteraugli":0.83,"psnr":38.114,"ssim":0.992,"ssimulacra2":87.421}
 ```
 
@@ -116,6 +116,17 @@ Every metric in the `iqa` crate is exposed: `psnr`, `ssim`, `dssim`, `ms-ssim`,
 every available metric is computed; `--list-metrics` prints the full set and each
 metric's direction. Non-finite scores (the PSNR of two pixel-identical images is
 `+inf`) are emitted as JSON `null`.
+
+| Flag                 | Short | Meaning                                                            |
+| -------------------- | ----- | ------------------------------------------------------------------ |
+| `--reference <PATH>` | `-r`  | Reference (original) image                                         |
+| `--distorted <PATH>` | `-d`  | Distorted image to compare against the reference                   |
+| `--metric <LIST>`    | `-m`  | Comma-separated metrics to compute; defaults to all                |
+| `--format <FORMAT>`  | `-f`  | Output format; only `json` is supported                            |
+| `--list-metrics`     | `-l`  | List the available metrics and their direction                     |
+| `--decimals <N>`     |       | Round finite scores to at most `N` decimals; unrounded by default  |
+| `--help`             | `-h`  | Print help                                                         |
+| `--version`          | `-V`  | Print version                                                      |
 
 ## Metrics
 

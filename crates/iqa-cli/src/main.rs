@@ -7,9 +7,13 @@
 //! to the caller — and serializes the results.
 //!
 //! ```text
-//! iqa-cli --reference ref.png --distorted out.png --metric ssimulacra2,psnr,ssim,butteraugli
+//! iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 //! # -> {"butteraugli":0.83,"psnr":38.114,"ssim":0.992,"ssimulacra2":87.421}
 //! ```
+//!
+//! `-r`, `-d`, `-m`, `-f`, and `-l` are short for `--reference`, `--distorted`,
+//! `--metric`, `--format`, and `--list-metrics`. Scores are printed at full
+//! precision unless `--decimals` is given.
 //!
 //! Every metric in the `iqa` crate is available: `psnr`, `ssim`, `dssim`,
 //! `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `ssimulacra2`, and
@@ -139,24 +143,29 @@ fn available_metrics() -> String {
 #[command(author, version, about = "Image-quality metrics via the iqa crate", long_about = None)]
 struct Args {
     /// Reference (original) image. PNG/JPEG/PPM.
-    #[arg(long)]
+    #[arg(short, long)]
     reference: Option<PathBuf>,
 
     /// Distorted image to compare against the reference. PNG/JPEG/PPM.
-    #[arg(long)]
+    #[arg(short, long)]
     distorted: Option<PathBuf>,
 
     /// Comma-separated metrics to compute. Defaults to every available metric;
     /// see `--list-metrics`.
-    #[arg(long)]
+    #[arg(short, long)]
     metric: Option<String>,
 
     /// Output format. Only `json` is currently supported.
-    #[arg(long, default_value = "json")]
+    #[arg(short, long, default_value = "json")]
     format: String,
 
+    /// Round finite scores to at most N decimal places (0-255). Without it,
+    /// scores are printed at full precision.
+    #[arg(long, value_name = "N")]
+    decimals: Option<u8>,
+
     /// List the available metrics and their direction, then exit.
-    #[arg(long)]
+    #[arg(short, long)]
     list_metrics: bool,
 }
 
@@ -183,9 +192,30 @@ fn requested_metrics(spec: Option<&str>) -> Vec<&str> {
     }
 }
 
-/// Computes the named metrics and returns them as a JSON object. Non-finite
-/// scores serialize as `null` (`serde_json` maps non-finite floats to null).
-fn compute(reference: &Image<Srgb8>, distorted: &Image<Srgb8>, metrics: &[&str]) -> Result<Value> {
+/// Rounds `score` to `decimals` decimal places. Non-finite scores are returned
+/// unchanged.
+fn round_score(score: f64, decimals: u8) -> f64 {
+    if !score.is_finite() {
+        return score;
+    }
+    // Going through the decimal representation gives the `f64` nearest to the
+    // rounded value, where scaling by a power of ten can add error or overflow.
+    let rounded: f64 = format!("{score:.prec$}", prec = usize::from(decimals))
+        .parse()
+        .expect("a formatted finite f64 parses back");
+    // Adding zero turns `-0.0` into `0.0`.
+    rounded + 0.0
+}
+
+/// Computes the named metrics and returns them as a JSON object, with finite
+/// scores rounded when `decimals` is given. Non-finite scores serialize as
+/// `null` (`serde_json` maps non-finite floats to null).
+fn compute(
+    reference: &Image<Srgb8>,
+    distorted: &Image<Srgb8>,
+    metrics: &[&str],
+    decimals: Option<u8>,
+) -> Result<Value> {
     let mut out = Map::new();
     for &name in metrics {
         let def = lookup(name).with_context(|| {
@@ -196,6 +226,7 @@ fn compute(reference: &Image<Srgb8>, distorted: &Image<Srgb8>, metrics: &[&str])
         })?;
         let score =
             (def.compute)(reference, distorted).with_context(|| format!("{name} failed"))?;
+        let score = decimals.map_or(score, |n| round_score(score, n));
         out.insert(def.name.to_string(), Value::from(score));
     }
     Ok(Value::Object(out))
@@ -211,7 +242,7 @@ fn run(args: &Args) -> Result<String> {
     let reference = load(reference)?;
     let distorted = load(distorted)?;
     let metrics = requested_metrics(args.metric.as_deref());
-    let value = compute(&reference, &distorted, &metrics)?;
+    let value = compute(&reference, &distorted, &metrics, args.decimals)?;
     Ok(serde_json::to_string(&value)?)
 }
 
@@ -239,6 +270,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     /// A deterministic gradient, large enough for SSIMULACRA2's and
     /// Butteraugli's multi-scale downsampling.
@@ -283,8 +315,10 @@ mod tests {
     #[test]
     fn non_finite_scores_serialize_as_null() {
         let img = sample();
-        let v = compute(&img, &img, &["psnr"]).unwrap();
-        assert!(v.get("psnr").unwrap().is_null());
+        for decimals in [None, Some(2)] {
+            let v = compute(&img, &img, &["psnr"], decimals).unwrap();
+            assert!(v.get("psnr").unwrap().is_null());
+        }
     }
 
     #[test]
@@ -308,12 +342,106 @@ mod tests {
     #[test]
     fn unknown_metric_errors() {
         let img = sample();
-        assert!(compute(&img, &img, &["bogus"]).is_err());
+        assert!(compute(&img, &img, &["bogus"], None).is_err());
     }
 
     #[test]
     fn default_metric_set_is_all() {
         assert_eq!(requested_metrics(None).len(), METRICS.len());
         assert_eq!(requested_metrics(Some("psnr, ssim")), vec!["psnr", "ssim"]);
+    }
+
+    #[test]
+    fn short_and_long_flags_parse_alike() {
+        let short = [
+            "iqa-cli", "-r", "a.png", "-d", "b.png", "-m", "psnr", "-f", "json", "-l",
+        ];
+        let long = [
+            "iqa-cli",
+            "--reference",
+            "a.png",
+            "--distorted",
+            "b.png",
+            "--metric",
+            "psnr",
+            "--format",
+            "json",
+            "--list-metrics",
+        ];
+        for argv in [&short, &long] {
+            let args = Args::try_parse_from(argv).unwrap();
+            assert_eq!(args.reference.as_deref(), Some(Path::new("a.png")));
+            assert_eq!(args.distorted.as_deref(), Some(Path::new("b.png")));
+            assert_eq!(args.metric.as_deref(), Some("psnr"));
+            assert_eq!(args.format, "json");
+            assert!(args.list_metrics);
+            assert_eq!(args.decimals, None);
+        }
+    }
+
+    #[test]
+    fn help_shows_short_flags_and_keeps_the_builtin_ones() {
+        // Also asserts that no two flags share a short form.
+        Args::command().debug_assert();
+        let help = Args::command().render_help().to_string();
+        for flag in [
+            "-r, --reference",
+            "-d, --distorted",
+            "-m, --metric",
+            "-f, --format",
+            "-l, --list-metrics",
+            "--decimals <N>",
+            "-h, --help",
+            "-V, --version",
+        ] {
+            assert!(help.contains(flag), "{flag} missing from:\n{help}");
+        }
+    }
+
+    #[test]
+    fn decimals_must_be_a_small_non_negative_integer() {
+        let parse = |n: &str| Args::try_parse_from(["iqa-cli", "--decimals", n]);
+        assert_eq!(parse("0").unwrap().decimals, Some(0));
+        assert_eq!(parse("255").unwrap().decimals, Some(255));
+        for bad in ["-1", "256", "1.5", "x"] {
+            assert!(parse(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
+    #[test]
+    fn round_score_rounds_finite_scores_only() {
+        assert_eq!(round_score(38.11449, 3), 38.114);
+        assert_eq!(round_score(38.1146, 3), 38.115);
+        assert_eq!(round_score(-12.3456, 2), -12.35);
+        assert_eq!(round_score(87.6, 0), 88.0);
+        assert_eq!(round_score(0.1, 255), 0.1);
+        assert_eq!(round_score(f64::MAX, 2), f64::MAX);
+        assert!(round_score(-0.0001, 2).is_sign_positive());
+        assert_eq!(round_score(f64::INFINITY, 2), f64::INFINITY);
+        assert_eq!(round_score(f64::NEG_INFINITY, 2), f64::NEG_INFINITY);
+        assert!(round_score(f64::NAN, 2).is_nan());
+    }
+
+    #[test]
+    fn decimals_flag_rounds_the_printed_scores() {
+        let dir = std::env::temp_dir().join(format!("iqa-cli-decimals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (r, d) = (dir.join("r.png"), dir.join("d.png"));
+        for (path, img) in [(&r, sample()), (&d, distorted())] {
+            image::save_buffer(path, img.samples(), 64, 64, image::ColorType::Rgb8).unwrap();
+        }
+        let output = |extra: &[&str]| {
+            let mut argv = vec!["iqa-cli", "-r", r.to_str().unwrap(), "-d"];
+            argv.extend([d.to_str().unwrap(), "-m", "psnr"]);
+            argv.extend(extra);
+            run(&Args::try_parse_from(argv).unwrap()).unwrap()
+        };
+        let (full, rounded) = (output(&[]), output(&["--decimals", "2"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let score = compute_psnr(&sample(), &distorted()).unwrap();
+        assert_eq!(full, format!("{{\"psnr\":{score}}}"));
+        assert_eq!(rounded, format!("{{\"psnr\":{}}}", round_score(score, 2)));
+        assert_ne!(full, rounded);
     }
 }
