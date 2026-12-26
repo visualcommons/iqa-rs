@@ -43,8 +43,12 @@ const SCALE: f64 = 720.0;
 /// defined from zero to this.
 const MAX_LIGHT: f64 = 10_000.0;
 
-/// How far rounding may carry light past the ends of that range, in cd/m².
+/// How far rounding may carry light below that range, in cd/m².
 const ROUNDING: f64 = 1e-6;
+
+/// How far rounding may carry light above that range, in cd/m². The rounded constants
+/// of HLG put white 4.6e-4 above a peak of 10,000.
+const ROUNDING_ABOVE: f64 = 1e-3;
 
 /// I, T, and P of display light in cd/m², given as linear R, G, and B of BT.2100
 /// (BT.2124, annex 1, steps 1 to 4). `None` if L, M, or S is outside the range for
@@ -53,7 +57,7 @@ fn itp(rgb: [f64; 3]) -> Option<[f64; 3]> {
     let lms = apply(&RGB_TO_LMS, rgb).map(|v| v / 4096.0);
     if !lms
         .iter()
-        .all(|v| (-ROUNDING..=MAX_LIGHT + ROUNDING).contains(v))
+        .all(|v| (-ROUNDING..=MAX_LIGHT + ROUNDING_ABOVE).contains(v))
     {
         return None;
     }
@@ -118,9 +122,12 @@ impl DeltaEItpOptions {
 ///       conversion 5), and not with the inverse of the camera curve, as
 ///       [`TransferFunction::Bt709`] is elsewhere in this crate.
 ///     - sRGB, `Gamma`, and `Linear` as they are declared.
-/// - **Value range:** 0 to 1 of full scale for PQ and HLG. Other floating-point samples
-///   may leave it, and negative ones are decoded as mirrored positive ones (CSS
-///   Color 4). The light of every pixel must then be one PQ can encode: L, M, and S
+/// - **Value range:** 0 to 1 of full scale for PQ and HLG. PQ is defined only there
+///   (BT.2100-3, table 4). HLG signals may leave the range during production (note 5h),
+///   but this metric refuses them: with zero black, the EOTF shows every negative
+///   signal as black, which would hide differences between them, and a signal above 1
+///   asks for more light than the stated peak. Other floating-point samples may leave
+///   the range, and negative ones are decoded as mirrored positive ones (CSS Color 4). The light of every pixel must then be one PQ can encode: L, M, and S
 ///   from 0 to 10,000 cd/m². Colors outside the BT.2100 gamut are not clipped to it
 ///   (annex 4, clause 2).
 /// - **Color:** any primaries, converted to those of BT.2100. A white other than D65 is
@@ -191,7 +198,7 @@ pub fn delta_e_itp<'a, F: PixelFormat>(
     Ok(sum / (f64::from(reference.width()) * f64::from(reference.height())))
 }
 
-/// Whether samples of `color` are defined only from 0 to 1.
+/// Whether samples of `color` must be from 0 to 1. [`delta_e_itp`] says why.
 fn is_bounded(color: ColorSpace) -> bool {
     matches!(
         color.transfer(),
@@ -339,6 +346,45 @@ mod tests {
     }
 
     #[test]
+    fn hlg_of_negative_luminance_is_an_error() {
+        // ACES AP0, whose blue has a negative y.
+        let ap0 = Primaries::new(
+            (0.7347, 0.2653),
+            (0.0, 1.0),
+            (0.0001, -0.0770),
+            (0.32168, 0.33767),
+        );
+        let color = ColorSpace::new(ap0.unwrap(), TransferFunction::Hlg)
+            .and_then(|color| color.with_peak_luminance(1000.0))
+            .unwrap();
+        let pixel = |blue| Image::<RgbF32>::new(1, 1, vec![0.0, 0.0, blue], color).unwrap();
+        let (blue, black) = (pixel(1.0), pixel(0.0));
+        assert_eq!(score(&black, &black).unwrap(), 0.0);
+        for (a, b) in [(&blue, &black), (&black, &blue)] {
+            let result = score(a, b);
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::UnsupportedColor { reason, .. }) if reason.contains("negative")
+                ),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hlg_white_may_be_as_bright_as_pq_can_encode() {
+        for primaries in [Primaries::BT2020, Primaries::BT709] {
+            let color = ColorSpace::new(primaries, TransferFunction::Hlg)
+                .and_then(|color| color.with_peak_luminance(10_000.0))
+                .unwrap();
+            // From PQ 0 to PQ 1.
+            let got = score(&gray(1.0, color), &gray(0.0, color)).unwrap();
+            assert!((got - 720.0).abs() < 1e-2, "{primaries:?}: {got}");
+        }
+    }
+
+    #[test]
     fn colors_outside_the_gamut_are_not_clipped() {
         // Negative red, but positive L, M, and S.
         let color = linear(Primaries::BT2020, 100.0);
@@ -360,7 +406,7 @@ mod tests {
         assert_eq!(itp([-1e-9; 3]), itp([0.0; 3]));
         assert!(itp([10_000.0 + 1e-9; 3]).is_some());
         assert_eq!(itp([-1e-3; 3]), None);
-        assert_eq!(itp([10_000.001; 3]), None);
+        assert_eq!(itp([10_000.01; 3]), None);
         assert_eq!(itp([f64::NAN; 3]), None);
     }
 }

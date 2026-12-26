@@ -358,6 +358,8 @@ const HLG_C: f64 = 0.559_910_729_529_562;
 
 /// The scene light, relative to its maximum, of an HLG signal from 0 to 1: the
 /// inverse OETF of BT.2100-3, table 5.
+///
+/// The constants of the table are rounded, so full scale is 1 + 2.7e-8.
 #[allow(dead_code, reason = "used only by metrics that need absolute light")]
 fn hlg_scene_light(signal: f64) -> f64 {
     if signal <= 0.5 {
@@ -425,7 +427,9 @@ impl DisplayLight {
     /// The light of an RGB sample triple whose full scale is `1.0`, as linear R, G, and
     /// B in cd/m² with the primaries of BT.2100.
     ///
-    /// The light can be negative, for colors outside the gamut of these primaries.
+    /// The light can be negative, for colors outside the gamut of these primaries. It
+    /// is NaN for an HLG color other than black whose luminance is not positive, to
+    /// which the system gamma cannot be applied.
     pub(crate) fn light(&self, rgb: [f64; 3]) -> [f64; 3] {
         let convert = |linear| apply(&self.to_bt2020, linear);
         match self.eotf {
@@ -435,10 +439,13 @@ impl DisplayLight {
             Eotf::Pq => convert(rgb.map(pq_light)),
             Eotf::Hlg { peak, gamma } => {
                 let scene = convert(rgb.map(hlg_scene_light));
+                if scene == [0.0; 3] {
+                    // The gamma of a dim display is below 1, and the factor infinite.
+                    return scene;
+                }
                 let luminance: f64 = (0..3).map(|i| LUMA_2020[i] * scene[i]).sum();
                 if luminance <= 0.0 {
-                    // The gamma of a dim display is below 1, and the factor infinite.
-                    return [0.0; 3];
+                    return [f64::NAN; 3];
                 }
                 let factor = peak * luminance.powf(gamma - 1.0);
                 scene.map(|v| v * factor)
@@ -595,8 +602,9 @@ impl ColorSpace {
     /// Their arithmetic is single-precision and filters whole rows and columns, so
     /// one sample with too much light ruins the score of the entire image.
     ///
-    /// - PQ and HLG are defined from 0 to 1 (ITU-R BT.2100, tables 4 and 5). Above
-    ///   that, PQ has a pole at 1.99 and HLG grows exponentially.
+    /// - PQ is defined from 0 to 1 (ITU-R BT.2100, table 4), and HLG reaches the peak
+    ///   of the display at 1 (table 5). Above that, PQ has a pole at 1.99 and HLG grows
+    ///   exponentially.
     /// - sRGB takes samples up to the largest finite 16-bit float. libjxl decodes
     ///   it with an approximation that levels off far below that.
     /// - The rest are decoded exactly, so there the light is what ends at that
@@ -973,6 +981,19 @@ mod tests {
         // Black stays black where the gamma is below 1.
         assert!(hlg_system_gamma(100.0) < 1.0);
         assert_eq!(hlg(100.0, [0.0; 3]), [0.0; 3]);
+        // Luminance that is negative has no power, on a bright display or a dim one.
+        let ap0 = Primaries::new(
+            (0.7347, 0.2653),
+            (0.0, 1.0),
+            (0.0001, -0.0770),
+            (0.32168, 0.33767),
+        );
+        let ap0 = ColorSpace::new(ap0.unwrap(), TransferFunction::Hlg).unwrap();
+        for peak in [100.0, 1000.0] {
+            let blue = light(ap0, Some(peak), [0.0, 0.0, 1.0]);
+            assert!(blue.iter().all(|v| v.is_nan()), "{peak}: {blue:?}");
+            assert_eq!(light(ap0, Some(peak), [0.0; 3]), [0.0; 3]);
+        }
 
         assert!(DisplayLight::new(ColorSpace::SRGB).is_none());
         assert!(DisplayLight::new(ColorSpace::BT2100_HLG).is_none());
