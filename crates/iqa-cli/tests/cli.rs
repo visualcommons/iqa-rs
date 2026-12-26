@@ -705,6 +705,25 @@ fn lossy_files_have_the_samples_of_the_reference_decoders() {
     }
 }
 
+/// The decoder needs more than the RGBA pixels, which take 144 MB here, and would abort where it
+/// does not get it.
+#[test]
+#[cfg(all(target_os = "linux", feature = "avif"))]
+fn an_avif_file_that_does_not_fit_in_memory_is_an_error() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/large.avif");
+    for kilobytes in ["200000", "300000", "400000"] {
+        let output = Command::new("sh")
+            .args(["-c", "ulimit -v $0 && exec \"$@\"", kilobytes])
+            .args([env!("CARGO_BIN_EXE_iqa-cli"), "-m", "psnr"])
+            .args(["-r", file, "-d", file])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{kilobytes}: {error}");
+        assert!(error.contains("not enough memory"), "{kilobytes}: {error}");
+    }
+}
+
 /// The files have the samples of `p3_ref.png`, and say to turn them clockwise.
 #[test]
 #[cfg(any(feature = "avif", feature = "jxl"))]

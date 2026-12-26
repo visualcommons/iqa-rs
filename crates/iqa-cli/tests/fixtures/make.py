@@ -252,3 +252,7 @@ for i in range(8 * 18):
     text[y : y + 9, x : x + 7][shapes[i * 5 % 12]] = 0
 write("patches.jxl", libjxl([text], profile=adobe, options=[8]))
 write("patches_layers.jxl", libjxl([text, text[:40, :60].copy()], profile=adobe, options=[8]))
+
+# One color, but too large for a process whose memory is limited.
+flat = np.full((6000, 6000, 3), 128, np.uint8)
+write("large.avif", imagecodecs.avif_encode(flat, level=50, pixelformat="yuv420", speed=9))

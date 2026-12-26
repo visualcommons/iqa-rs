@@ -26,7 +26,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         bail!("animated AVIF files are not supported");
     }
     let image = container.image();
-    let lineage = lineage(image)?;
+    let lineage = lineage(image, image.primary_item())?;
     let coded = lineage[lineage.len() - 1];
     let header = container.av1_sequence_header(coded.id())?;
     let nclx = lineage.iter().find_map(nclx);
@@ -37,21 +37,19 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         bail!("AVIF files with limited-range RGB samples are not supported");
     }
 
-    // The decoder allocates each frame at the size its header claims, and would abort where
-    // there is no memory for it. The largest buffer is that of the RGBA pixels.
-    let headers = image
-        .items()
-        .filter_map(|item| container.av1_sequence_header(item.id()).ok());
-    let pixels = headers.map(|h| u64::from(h.max_frame_width) * u64::from(h.max_frame_height));
-    let most = pixels.max().unwrap_or(0);
-    check_memory::<[u16; 4]>(usize::try_from(most).ok())?;
-
     let alphas = image
         .items()
         .filter(|item| item.auxiliary_type().is_some_and(|t| ALPHA.contains(&t)));
-    let alpha_depths = alphas
-        .map(|alpha| Ok(container.av1_sequence_header(alpha.id())?.color.bit_depth))
-        .collect::<Result<Vec<_>>>()?;
+    let mut pixels = canvas(&lineage, &header);
+    let mut alpha_depths = Vec::new();
+    for alpha in alphas {
+        // The alpha of a grid may itself be one.
+        let lineage = self::lineage(image, alpha)?;
+        let coded = lineage[lineage.len() - 1];
+        let header = container.av1_sequence_header(coded.id())?;
+        alpha_depths.push(header.color.bit_depth);
+        pixels = pixels.max(canvas(&lineage, &header));
+    }
     let channels = match (gray, !alpha_depths.is_empty()) {
         (true, false) => Channels::Gray,
         (true, true) => Channels::GrayAlpha,
@@ -64,6 +62,11 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         // Holds both.
         BitDepth::Sixteen
     };
+
+    // The decoder would abort where there is no memory for what the headers claim.
+    let wide = depth != BitDepth::Eight || is_premultiplied(image);
+    let bytes = pixels.saturating_mul(bytes_per_pixel(header.color.subsampling, wide));
+    check_memory::<u8>(usize::try_from(bytes).ok())?;
 
     let id = image.primary_item().id();
     let stated = lineage.iter().find(|item| item.colour().is_some());
@@ -111,26 +114,51 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
     })
 }
 
-/// The primary image, what it is made from, and so on, up to the first with AV1 data. The
-/// tiles of a grid are alike, so the first stands for all.
-fn lineage(image: &HeifImage) -> Result<Vec<HeifItem<'_>>> {
+/// This item, what it is made from, and so on, up to the first with AV1 data. The tiles of a
+/// grid are alike, so the first stands for all.
+fn lineage<'a>(image: &'a HeifImage, mut item: HeifItem<'a>) -> Result<Vec<HeifItem<'a>>> {
     /// As many as the decoder follows.
     const MOST: usize = 8;
 
-    let mut item = image.primary_item();
     let mut lineage = vec![item];
     while !matches!(item.kind(), ItemKind::CodedImage { .. }) {
         if !matches!(item.kind(), ItemKind::Grid | ItemKind::Identity) {
-            bail!("the main image of the AVIF file is of a kind that is not supported");
+            bail!("an image in the AVIF file is of a kind that is not supported");
         }
         let source = item.derivation_target_ids().first();
         item = source
             .and_then(|&id| image.item(id))
             .filter(|_| lineage.len() < MOST)
-            .context("the main image of the AVIF file is made from others that are not there")?;
+            .context("an image in the AVIF file is made from others that are not there")?;
         lineage.push(item);
     }
     Ok(lineage)
+}
+
+/// The number of pixels that the decoder takes this image for, whose tiles have this header.
+fn canvas(lineage: &[HeifItem], tile: &SequenceHeader) -> u64 {
+    let sources = lineage
+        .iter()
+        .map(|item| item.derivation_target_ids().len());
+    let tiles = sources.fold(1, |tiles: u64, n| tiles.saturating_mul(n.max(1) as u64));
+    let pixels = u64::from(tile.max_frame_width) * u64::from(tile.max_frame_height);
+    // It refuses larger ones itself.
+    tiles.saturating_mul(pixels).min(1 << 28)
+}
+
+/// How much memory the decoder uses at most for each pixel, rounded up. `wide` is for RGBA
+/// pixels of 16 bits.
+fn bytes_per_pixel(subsampling: ChromaSubsampling, wide: bool) -> u64 {
+    // Up to three copies of the planes, in 16 bits, and what it notes for each block.
+    let decoding = 3 + match subsampling {
+        ChromaSubsampling::Cs400 => 6,
+        ChromaSubsampling::Cs420 => 9,
+        ChromaSubsampling::Cs422 => 12,
+        _ => 18,
+    };
+    // Alpha, which is gray, is decoded next to the RGBA pixels. Without it, they are copied.
+    let rgba = if wide { 8 } else { 4 };
+    decoding.max(rgba + 9)
 }
 
 fn nclx(item: &HeifItem) -> Option<Cicp> {
@@ -372,6 +400,60 @@ mod tests {
         let row = |y: u16| (0..32).map(move |x| (y * 16 + x % 16) * 4);
         let expected = (0..16).flat_map(row).collect();
         assert_eq!(grid.samples, Samples::U16(expected, BitDepth::Ten));
+    }
+
+    /// As libavif writes grids: the alpha of a grid is one as well.
+    #[test]
+    fn the_alpha_of_a_grid_may_be_a_grid() {
+        let whole = decode(&fixture("alpha_ref.avif")).unwrap();
+        let (width, height) = (whole.width, whole.height);
+        let payload = |columns| {
+            let grid = ImageGrid {
+                rows: 1,
+                columns,
+                output_width: u32::from(columns) * width,
+                output_height: height,
+            };
+            grid.to_bytes().unwrap()
+        };
+        let grid = decode(&edited("alpha_ref.avif", |image| {
+            let color = image.primary_item_id;
+            let is_alpha =
+                |item: &&mut Item| item.references.iter().any(|r| r.reference_type == *b"auxl");
+            let alpha = image.items.iter_mut().find(is_alpha).unwrap();
+            // The grid takes over that it is alpha.
+            let (is_auxiliary, others) = std::mem::take(&mut alpha.properties)
+                .into_iter()
+                .partition(|p| matches!(&*p.kind, PropertyKind::AuxiliaryType { .. }));
+            alpha.properties = others;
+            alpha.references.clear();
+            image.primary_item_id = alpha.id;
+            derive(image, *b"grid", payload(2), 2);
+            let alpha = image.primary_item_id;
+            image.primary_item_id = color;
+            derive(image, *b"grid", payload(2), 2);
+            let grid = image.primary_item_id;
+            let alpha = image
+                .items
+                .iter_mut()
+                .find(|item| item.id == alpha)
+                .unwrap();
+            alpha.properties = is_auxiliary;
+            alpha
+                .references
+                .push(ItemReference::new(*b"auxl", vec![grid]));
+        }))
+        .unwrap();
+        assert_eq!((grid.width, grid.height), (2 * width, height));
+        assert_eq!(grid.channels, Channels::Rgba);
+        let (Samples::U8(grid), Samples::U8(whole)) = (grid.samples, whole.samples) else {
+            panic!("the samples have 8 bits");
+        };
+        let rows = whole.chunks_exact(4 * width as usize);
+        assert_eq!(
+            grid,
+            rows.flat_map(|row| [row, row].concat()).collect::<Vec<_>>()
+        );
     }
 
     #[test]
