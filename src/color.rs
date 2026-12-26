@@ -271,6 +271,11 @@ impl Curve {
         };
         light.copysign(value)
     }
+
+    /// The sample that decodes to `light`, which must be on the power law.
+    fn encode(&self, light: f64) -> f64 {
+        light.powf(1.0 / self.exponent) * self.scale - self.offset
+    }
 }
 
 #[allow(dead_code, reason = "used only by metrics that need light")]
@@ -454,18 +459,64 @@ impl ColorSpace {
         })
     }
 
-    /// Fails unless the encoding is sRGB, the only one the C++ metrics handle so
-    /// far. A stated luminance is accepted: it does not change the encoding.
+    /// The largest sample the C++ metrics are given, where `1.0` is full scale.
+    ///
+    /// Their arithmetic is single-precision and filters whole rows and columns, so
+    /// one sample with too much light ruins the score of the entire image.
+    ///
+    /// - PQ and HLG are defined from 0 to 1 (ITU-R BT.2100, tables 4 and 5). Above
+    ///   that, PQ has a pole at 1.99 and HLG grows exponentially.
+    /// - sRGB takes samples up to the largest finite 16-bit float. libjxl decodes
+    ///   it with an approximation that levels off far below that.
+    /// - The rest are decoded exactly, so there the light is what ends at that
+    ///   number. In Display P3, a sample of 1,000 (1.4e7 times white) already
+    ///   turns a SSIMULACRA2 score of -10 into one of -27,000.
     #[allow(dead_code, reason = "unused when no C++ metric is enabled")]
-    pub(crate) fn require_srgb(&self, metric: &'static str) -> Result<()> {
+    pub(crate) fn max_native_sample(&self) -> f64 {
+        const LARGEST_F16: f64 = 65_504.0;
         if self.primaries == Primaries::BT709 && self.transfer == TransferFunction::Srgb {
-            return Ok(());
+            return LARGEST_F16;
         }
-        Err(Error::UnsupportedColor {
-            metric,
-            reason: "only sRGB primaries and transfer function are supported",
-        })
+        self.transfer
+            .sdr_curve()
+            .map_or(1.0, |curve| curve.encode(LARGEST_F16).min(LARGEST_F16))
     }
+
+    /// The form in which the C++ metrics take this color. They ignore a stated
+    /// luminance here, because it does not change the encoding.
+    #[allow(dead_code, reason = "unused when no C++ metric is enabled")]
+    pub(crate) fn to_native(self) -> NativeColor {
+        let pair = |(x, y)| [x, y];
+        let (transfer, gamma) = match self.transfer {
+            TransferFunction::Srgb => (0, 1.0),
+            TransferFunction::Bt709 => (1, 1.0),
+            TransferFunction::Gamma(gamma) => (2, gamma),
+            TransferFunction::Linear => (3, 1.0),
+            TransferFunction::Pq => (4, 1.0),
+            TransferFunction::Hlg => (5, 1.0),
+        };
+        NativeColor {
+            red: pair(self.primaries.red),
+            green: pair(self.primaries.green),
+            blue: pair(self.primaries.blue),
+            white: pair(self.primaries.white),
+            gamma,
+            transfer,
+        }
+    }
+}
+
+/// Mirror of the C `IqaColor` struct from `third_party/shim/shim_color.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code, reason = "read by the C++ shims")]
+pub(crate) struct NativeColor {
+    red: [f64; 2],
+    green: [f64; 2],
+    blue: [f64; 2],
+    white: [f64; 2],
+    gamma: f64,
+    transfer: std::os::raw::c_int,
 }
 
 #[cfg(test)]
@@ -720,16 +771,63 @@ mod tests {
     }
 
     #[test]
-    fn only_srgb_encoding_passes_the_srgb_gate() {
-        let bright = ColorSpace::SRGB.with_peak_luminance(80.0).unwrap();
-        assert!(ColorSpace::SRGB.require_srgb("m").is_ok());
-        assert!(bright.require_srgb("m").is_ok());
-        let linear = ColorSpace::new(Primaries::BT709, TransferFunction::Linear).unwrap();
-        for color in [ColorSpace::DISPLAY_P3, ColorSpace::BT2100_PQ, linear] {
-            assert!(matches!(
-                color.require_srgb("m"),
-                Err(Error::UnsupportedColor { metric: "m", .. })
-            ));
+    fn native_color_carries_the_declaration() {
+        let native = custom_colors().map(ColorSpace::to_native);
+        let expected = |gamma, transfer| NativeColor {
+            red: [0.7347, 0.2653],
+            green: [0.1596, 0.8404],
+            blue: [0.0366, 0.0001],
+            white: [0.3457, 0.3585],
+            gamma,
+            transfer,
+        };
+        // The numbers of the enum in `third_party/shim/shim_color.h`.
+        assert_eq!(
+            native,
+            [
+                expected(1.0, 0),
+                expected(1.0, 1),
+                expected(1.8, 2),
+                expected(1.0, 3),
+                expected(1.0, 4),
+                expected(1.0, 5),
+            ]
+        );
+        let stated = ColorSpace::SRGB.with_peak_luminance(80.0).unwrap();
+        assert_eq!(stated.to_native(), ColorSpace::SRGB.to_native());
+    }
+
+    /// ProPhoto primaries with each transfer function.
+    fn custom_colors() -> [ColorSpace; 6] {
+        [
+            TransferFunction::Srgb,
+            TransferFunction::Bt709,
+            TransferFunction::Gamma(1.8),
+            TransferFunction::Linear,
+            TransferFunction::Pq,
+            TransferFunction::Hlg,
+        ]
+        .map(|transfer| ColorSpace::new(custom_primaries()[1], transfer).unwrap())
+    }
+
+    #[test]
+    fn native_samples_are_limited_by_the_light_they_give() {
+        for color in custom_colors() {
+            let max = color.max_native_sample();
+            match color.transfer().sdr_curve() {
+                Some(curve) => {
+                    let light = curve.decode(max);
+                    assert!((light - 65_504.0).abs() < 1e-6, "{color:?}: {light}");
+                }
+                None => assert_eq!(max, 1.0, "{color:?}"),
+            }
         }
+        // Encoded sRGB keeps the range of the samples, but only with its primaries.
+        assert_eq!(ColorSpace::SRGB.max_native_sample(), 65_504.0);
+        let p3 = ColorSpace::DISPLAY_P3.max_native_sample();
+        assert!((107.0..107.2).contains(&p3), "{p3}");
+        // A gamma below 1 does not raise the limit.
+        let flat = ColorSpace::new(Primaries::BT709, TransferFunction::Gamma(0.5)).unwrap();
+        assert_eq!(flat.max_native_sample(), 65_504.0);
     }
 }

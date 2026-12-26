@@ -2,27 +2,38 @@
 //!
 //! The shim (`third_party/shim/ssimulacra2_shim.{h,cc}`) exposes a clean C ABI
 //! around the vendored C++ reference; it is compiled by `build.rs` when the
-//! `ssimulacra2` feature is enabled. The FFI surface is a single struct and a
+//! `ssimulacra2` feature is enabled. The FFI surface is two structs and a
 //! single function, so it is declared by hand rather than generated.
 
 use std::os::raw::{c_int, c_uint};
+use std::ptr;
 
+use crate::color::{ColorSpace, NativeColor};
 use crate::error::{Error, Result};
+use crate::image::NativeSamples;
 
 /// Mirror of the C `S2Result` struct from `ssimulacra2_shim.h`.
 #[repr(C)]
 struct S2Result {
     score: f64,
-    ok: c_int,
+    status: c_int,
 }
+
+/// `IQA_STATUS_OK` in `shim_color.h`.
+const STATUS_OK: c_int = 1;
+/// `IQA_STATUS_UNSUPPORTED_COLOR` in `shim_color.h`.
+const STATUS_UNSUPPORTED_COLOR: c_int = 2;
 
 unsafe extern "C" {
     /// See `iqa_ssimulacra2_rgb_f32` in `ssimulacra2_shim.h`.
     fn iqa_ssimulacra2_rgb_f32(
         orig_rgb: *const f32,
         dist_rgb: *const f32,
+        orig_alpha: *const f32,
+        dist_alpha: *const f32,
         width: c_uint,
         height: c_uint,
+        color: *const NativeColor,
     ) -> S2Result;
 
     /// See `iqa_ssimulacra2_throw_next` in `ssimulacra2_shim.h`.
@@ -43,7 +54,7 @@ const MAX_ROW_PADDING: u128 = 1024;
 /// Rejects dimensions whose buffers cannot be addressed, before anything is
 /// allocated for them.
 ///
-/// This covers the packed RGB buffers [`compute`] takes and every plane libjxl
+/// This covers the packed buffers [`compute`] takes and every plane libjxl
 /// derives from them. It does not promise that the memory is available.
 pub(super) fn check_size(width: u32, height: u32) -> Result<()> {
     let (w, h) = (u128::from(width), u128::from(height));
@@ -61,24 +72,52 @@ pub(super) fn check_size(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-/// Computes SSIMULACRA2 over two packed RGB `f32` buffers (samples in `0..=1`).
+/// Computes SSIMULACRA2 over two images whose samples are encoded as `color` says.
 ///
-/// `orig` and `dist` must each contain exactly `width * height * 3` samples,
-/// and the dimensions must have passed [`check_size`].
-pub(super) fn compute(orig: &[f32], dist: &[f32], width: u32, height: u32) -> Result<f64> {
-    let expected = width as usize * height as usize * 3;
-    assert_eq!(orig.len(), expected, "orig buffer length");
-    assert_eq!(dist.len(), expected, "dist buffer length");
+/// Both must hold exactly `width * height` pixels, and either both or neither
+/// alpha. The dimensions must have passed [`check_size`].
+pub(super) fn compute(
+    orig: &NativeSamples,
+    dist: &NativeSamples,
+    (width, height): (u32, u32),
+    color: ColorSpace,
+) -> Result<f64> {
+    let pixels = width as usize * height as usize;
+    assert_eq!(orig.rgb.len(), pixels * 3, "orig buffer length");
+    assert_eq!(dist.rgb.len(), pixels * 3, "dist buffer length");
+    let [orig_alpha, dist_alpha] = match (&orig.alpha, &dist.alpha) {
+        (Some(orig), Some(dist)) => {
+            assert_eq!(orig.len(), pixels, "orig alpha length");
+            assert_eq!(dist.len(), pixels, "dist alpha length");
+            [orig.as_ptr(), dist.as_ptr()]
+        }
+        (None, None) => [ptr::null(); 2],
+        _ => panic!("only one image has alpha"),
+    };
 
-    // SAFETY: both pointers reference `expected` initialized `f32`s, matching
-    // the `width`/`height` passed alongside them; the shim only reads them
-    // and lets no C++ exception out.
-    let result = unsafe { iqa_ssimulacra2_rgb_f32(orig.as_ptr(), dist.as_ptr(), width, height) };
+    // SAFETY: the RGB pointers reference `pixels * 3` initialized `f32`s and the
+    // alpha ones, unless null, `pixels`, matching the `width`/`height` passed
+    // alongside them. `NativeColor` has the layout of `IqaColor` and outlives the
+    // call. The shim only reads them and lets no C++ exception out.
+    let result = unsafe {
+        iqa_ssimulacra2_rgb_f32(
+            orig.rgb.as_ptr(),
+            dist.rgb.as_ptr(),
+            orig_alpha,
+            dist_alpha,
+            width,
+            height,
+            &color.to_native(),
+        )
+    };
 
-    if result.ok != 0 {
-        Ok(result.score)
-    } else {
-        Err(Error::Ssimulacra2Failed)
+    match result.status {
+        STATUS_OK => Ok(result.score),
+        STATUS_UNSUPPORTED_COLOR => Err(Error::UnsupportedColor {
+            metric: "SSIMULACRA2",
+            reason: "libjxl cannot convert these primaries or this gamma to linear sRGB",
+        }),
+        _ => Err(Error::Ssimulacra2Failed),
     }
 }
 
@@ -123,14 +162,15 @@ mod tests {
     #[cfg(iqa_shim_faults)]
     #[test]
     fn cpp_exception_becomes_an_error() {
-        let image = vec![0.5; 8 * 8 * 3];
+        let image = NativeSamples {
+            rgb: vec![0.5; 8 * 8 * 3],
+            alpha: None,
+        };
+        let score = || compute(&image, &image, (8, 8), ColorSpace::SRGB);
         // SAFETY: the hook only sets a flag local to this thread.
         unsafe { iqa_ssimulacra2_throw_next() };
-        assert!(matches!(
-            compute(&image, &image, 8, 8),
-            Err(Error::Ssimulacra2Failed),
-        ));
+        assert!(matches!(score(), Err(Error::Ssimulacra2Failed),));
         // The failure is confined to that one call.
-        assert_eq!(compute(&image, &image, 8, 8).unwrap(), 100.0);
+        assert_eq!(score().unwrap(), 100.0);
     }
 }

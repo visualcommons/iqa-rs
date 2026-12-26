@@ -5,10 +5,10 @@
 #
 # It builds the `ssimulacra2` reference tool from the EXACT cloudinary source we
 # vendor (third_party/ssimulacra2/src — SSIMULACRA 2.1), runs it over the
-# committed PPM fixtures, and prints the Rust `GOLDENS` table to paste into
+# committed fixtures, and prints the Rust `GOLDENS` table to paste into
 # tests/ssimulacra2_reference.rs. The fixtures are the single source of truth:
-# this tool and the Rust test read the identical `.ppm` files, so the comparison
-# isolates exactly what our FFI wrapper adds (sRGB tagging, normalization, planar
+# this tool and the Rust test read the identical files, so the comparison
+# isolates exactly what our FFI wrapper adds (color tagging, normalization, planar
 # packing, the SIMD row-padding fill).
 #
 # Why build the vendored submodule and not a libjxl release: SSIMULACRA2 changed
@@ -32,8 +32,8 @@
 # Build cache: $SSIMULACRA2_REF_DIR (default target/ssimulacra2-ref, gitignored),
 # one directory per submodule commit. Delete it to force a clean rebuild.
 #
-# System dependencies (the vendored src links them; only the PNM decoder is
-# exercised, but the tool links the full extras codec set):
+# System dependencies (the vendored src links them; only the PNM and PNG
+# decoders are exercised, but the tool links the full extras codec set):
 #   macOS:  brew install cmake ninja highway little-cms2 jpeg-turbo libpng
 #   Debian: sudo apt install cmake ninja-build libhwy-dev liblcms2-dev \
 #                            libjpeg-dev libpng-dev
@@ -49,7 +49,8 @@ FIXTURES="$REPO_ROOT/tests/fixtures/ssimulacra2"
 REF_DIR="${SSIMULACRA2_REF_DIR:-$REPO_ROOT/target/ssimulacra2-ref}"
 
 # (case label, reference fixture, distorted fixture) — keep in lockstep with the
-# CASES table in tests/ssimulacra2_reference.rs. SSIMULACRA2 is asymmetric, so
+# CASES and COLOR_CASES tables in tests/ssimulacra2_reference.rs. The PNG files
+# declare their own color. SSIMULACRA2 is asymmetric, so
 # the reference must come first.
 CASES=(
   "gradient_lo   gradient_ref.ppm gradient_lo.ppm"
@@ -58,13 +59,20 @@ CASES=(
   "oddwidth_dist oddwidth_ref.ppm oddwidth_dist.ppm"
   "odd_rect      odd_rect_ref.ppm odd_rect_dist.ppm"
   "sixteen_bit   sixteen_bit_ref.ppm sixteen_bit_dist.ppm"
+  "p3            p3_ref.png p3_dist.png"
+  "adobe         adobe_ref.png adobe_dist.png"
+  "bt2020        bt2020_ref.png bt2020_dist.png"
+  "prophoto      prophoto_ref.png prophoto_dist.png"
+  "linear        linear_ref.png linear_dist.png"
+  "alpha         alpha_ref.png alpha_dist.png"
+  "p3_alpha      p3_alpha_ref.png p3_alpha_dist.png"
 )
 
 # Non-aligned-width cases whose reference value we only trust if the tool prints
 # the same score across repeated runs — i.e. the reference's own image loader
 # must initialize its SIMD row padding deterministically for the golden to be
 # admissible. (It does, as of the pinned submodule; this gate guards regressions.)
-ODD_CASES="oddwidth_dist odd_rect sixteen_bit"
+ODD_CASES="oddwidth_dist odd_rect sixteen_bit p3 adobe bt2020 prophoto linear alpha p3_alpha"
 
 # Stops unless the submodule is a clean checkout of the commit this repository
 # records, which pins the reference by hash.

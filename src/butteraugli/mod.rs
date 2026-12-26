@@ -8,6 +8,7 @@
 
 mod ffi;
 
+use crate::color::{ColorSpace, TransferFunction};
 use crate::error::{Error, Result};
 use crate::format::PixelFormat;
 use crate::image::ImageView;
@@ -15,21 +16,33 @@ use crate::image::ImageView;
 /// Minimum width and height the reference implementation accepts.
 const MIN_DIMENSION: u32 = 8;
 
+/// The metric's name in errors.
+const METRIC: &str = "Butteraugli";
+
+/// libjxl's default intensity target, in nits.
+const DEFAULT_INTENSITY_TARGET: f32 = 80.0;
+
 /// Tuning parameters for [`butteraugli`].
 ///
-/// The defaults match libjxl's own (`intensity_target = 80`,
-/// `hf_asymmetry = 1.0`) together with Butteraugli's canonical `pnorm = 3.0`,
-/// so [`ButteraugliOptions::default`] reproduces a standard Butteraugli score.
+/// The defaults match libjxl's own (80 nits for SDR, `hf_asymmetry = 1.0`)
+/// together with Butteraugli's canonical `pnorm = 3.0`, so
+/// [`ButteraugliOptions::default`] reproduces a standard Butteraugli score.
 ///
-/// Every field must be finite and greater than zero; [`butteraugli`] returns
+/// Every number must be finite and greater than zero; [`butteraugli`] returns
 /// [`Error::InvalidOption`] otherwise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct ButteraugliOptions {
-    /// Display luminance, in nits, that an input value of `1.0` maps to. libjxl
-    /// uses `80.0`; raising it models a brighter viewing environment and makes
-    /// the metric more sensitive to differences in dark regions.
-    pub intensity_target: f32,
+    /// Display luminance, in nits, of a full-scale sample. Raising it models a
+    /// brighter display and makes the metric more sensitive to differences in dark
+    /// regions.
+    ///
+    /// With `None`, the default, it is the luminance the images state, which PQ
+    /// fixes at 10,000. SDR images that state none get libjxl's default of 80. HLG
+    /// images that state none are refused: how they look depends on it.
+    ///
+    /// If the images state a luminance too, the two must be equal.
+    pub intensity_target: Option<f32>,
 
     /// Multiplier penalizing newly introduced high-frequency artifacts over
     /// blurred-away detail. `1.0` is neutral (symmetric).
@@ -53,7 +66,7 @@ impl ButteraugliOptions {
     /// The default options.
     pub const fn new() -> Self {
         Self {
-            intensity_target: 80.0,
+            intensity_target: None,
             hf_asymmetry: 1.0,
             pnorm: 3.0,
         }
@@ -61,7 +74,7 @@ impl ButteraugliOptions {
 
     /// Sets [`intensity_target`](Self::intensity_target), in nits.
     pub const fn with_intensity_target(mut self, intensity_target: f32) -> Self {
-        self.intensity_target = intensity_target;
+        self.intensity_target = Some(intensity_target);
         self
     }
 
@@ -80,9 +93,32 @@ impl ButteraugliOptions {
     /// Rejects values the metric is not defined for: it multiplies by
     /// `intensity_target` and divides by `hf_asymmetry` and `pnorm`.
     fn validate(&self) -> Result<()> {
-        Error::check_positive("intensity_target", self.intensity_target.into())?;
+        if let Some(target) = self.intensity_target {
+            Error::check_positive("intensity_target", target.into())?;
+        }
         Error::check_positive("hf_asymmetry", self.hf_asymmetry.into())?;
         Error::check_positive("pnorm", self.pnorm)
+    }
+
+    /// The one intensity target of the images and the metric.
+    fn resolve_intensity_target(&self, color: ColorSpace) -> Result<f32> {
+        let refuse = |reason| {
+            Err(Error::UnsupportedColor {
+                metric: METRIC,
+                reason,
+            })
+        };
+        match (color.peak_luminance(), self.intensity_target) {
+            (Some(stated), Some(target)) if stated != target => {
+                refuse("the stated peak luminance differs from the `intensity_target` option")
+            }
+            (Some(target), _) | (None, Some(target)) => Ok(target),
+            (None, None) if color.transfer() == TransferFunction::Hlg => refuse(
+                "HLG needs the peak luminance of the display, from the color space or the \
+                 `intensity_target` option",
+            ),
+            (None, None) => Ok(DEFAULT_INTENSITY_TARGET),
+        }
     }
 }
 
@@ -92,21 +128,48 @@ impl ButteraugliOptions {
 /// difference (**lower is better**); a value near `1.0` corresponds roughly to
 /// a just-noticeable difference. Each image is an `&Image` or an [`ImageView`].
 /// Both share the pixel format `F`, so a difference in channel layout or sample
-/// type is rejected by the compiler rather than at run time. An alpha channel,
-/// if present, is ignored. Each image must be at least 8x8. See
-/// [`ButteraugliOptions`] for tuning.
+/// type is rejected by the compiler rather than at run time. Each image must be at
+/// least 8x8. See [`ButteraugliOptions`] for tuning.
+///
+/// # Assumed input
+///
+/// - **Value range:** full scale is
+///   [`intensity_target`](ButteraugliOptions::intensity_target) nits. The images and
+///   the metric share that one value.
+/// - **Encoding:** SDR, PQ, or HLG. PQ is absolute (SMPTE ST 2084). HLG is shown on
+///   a display of the intensity target, with the extended system gamma of ITU-R
+///   BT.2390 that libjxl uses: `1.2 · 1.111^log2(target / 1000)`. `Bt709` is decoded
+///   with the inverse of its camera curve.
+/// - **Color:** any primaries libjxl can convert. As the reference tool does, it
+///   converts the image to linear sRGB, adapts a white other than D65 with the
+///   linear Bradford transform, and keeps colors outside the sRGB gamut as
+///   negative light.
+/// - **Alpha:** images with a pixel that is not opaque are blended with black and
+///   with white, and each pixel counts with the larger of its two differences.
+///   That is what the reference tool does (`enc_comparator.cc`). libjxl blends in
+///   sRGB and clips partly transparent pixels to its gamut and to full scale.
+/// - **Viewing conditions:** a display as bright as the intensity target. libjxl
+///   states no viewing distance.
 ///
 /// # Errors
 ///
 /// - [`Error::DimensionMismatch`], [`Error::BitDepthMismatch`], or
 ///   [`Error::ColorMismatch`] if the images differ in size, bit depth, or color
 ///   space.
-/// - [`Error::UnsupportedColor`] if they are not sRGB, or if they state a peak
-///   luminance other than [`ButteraugliOptions::intensity_target`].
+/// - [`Error::UnsupportedColor`] if they state a peak luminance other than
+///   [`ButteraugliOptions::intensity_target`], for HLG when neither states one, and
+///   for color libjxl cannot convert: a chromaticity coordinate of exactly zero,
+///   which the green of ACES AP0 has, or one beyond about ±2.097; a white with a
+///   coordinate below 0 or above 1; or a gamma below 1 or above 8192. A few colors
+///   close to these limits are refused too, and for those libjxl also prints
+///   messages to standard error.
 /// - [`Error::SampleOutOfRange`] if a floating-point color sample is negative or
-///   above 65,504, the largest 16-bit float. A single such sample can ruin the
-///   score of the whole image. Clamp small undershoots, such as those of a
-///   sharpening resize filter, to zero.
+///   above the limit: 1 for PQ and HLG, 65,504 (the largest 16-bit float) for sRGB,
+///   and otherwise the sample that decodes to 65,504 times full scale, for example
+///   107 in Display P3. A single such sample can ruin the score of the whole image.
+///   Clamp small undershoots, such as those of a sharpening resize filter, to zero.
+///   Convert extended sRGB, whose negative samples stand for colors outside its
+///   gamut, to primaries that contain them.
 /// - [`Error::ImageTooSmall`] if either dimension is below 8 pixels.
 /// - [`Error::ImageTooLarge`] if the native implementation cannot address an
 ///   image of this size.
@@ -122,7 +185,7 @@ impl ButteraugliOptions {
 /// - Memory for an image plane cannot be allocated. The metric needs many times
 ///   the memory of the input, so limit the dimensions of untrusted images, or
 ///   score them in a separate process.
-/// - The sRGB color transform cannot be set up, which in practice also means
+/// - The color transform cannot be set up, which in practice also means
 ///   that memory ran out.
 ///
 /// As elsewhere in Rust, a failed allocation on the Rust side aborts too.
@@ -155,30 +218,23 @@ pub fn butteraugli<'a, F: PixelFormat>(
     opts: ButteraugliOptions,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
-    reference.check_pair(&distorted, "Butteraugli")?;
+    reference.check_same_kind(&distorted)?;
     reference.check_min_size(MIN_DIMENSION)?;
     let (width, height) = reference.dimensions();
     ffi::check_size(width, height)?;
     opts.validate()?;
-    // Both state how bright a full-scale sample is, so they must agree.
-    let peak = reference.color_space().peak_luminance();
-    if peak.is_some_and(|peak| peak != opts.intensity_target) {
-        return Err(Error::UnsupportedColor {
-            metric: "Butteraugli",
-            reason: "the stated peak luminance differs from the `intensity_target` option",
-        });
-    }
-    reference.check_native_range("Butteraugli")?;
-    distorted.check_native_range("Butteraugli")?;
+    let color = reference.color_space();
+    let intensity_target = opts.resolve_intensity_target(color)?;
+    reference.check_native_range(METRIC)?;
+    distorted.check_native_range(METRIC)?;
 
-    let orig = reference.to_rgb_f32_normalized();
-    let dist = distorted.to_rgb_f32_normalized();
+    let [orig, dist] = reference.to_native_pair(distorted);
     ffi::compute(
         &orig,
         &dist,
-        width,
-        height,
-        opts.intensity_target,
+        (width, height),
+        color,
+        intensity_target,
         opts.hf_asymmetry,
         opts.pnorm,
     )

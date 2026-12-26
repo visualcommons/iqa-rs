@@ -9,7 +9,7 @@
 mod common;
 
 use common::*;
-use iqa::{Error, ssimulacra2};
+use iqa::{ColorSpace, Error, Primaries, TransferFunction, ssimulacra2};
 
 #[test]
 fn identical_image_scores_exactly_100() {
@@ -19,7 +19,62 @@ fn identical_image_scores_exactly_100() {
 
 #[test]
 fn extreme_float_samples_are_refused() {
-    check_extreme_samples::<Ssim2>();
+    let new = |primaries, transfer| ColorSpace::new(primaries, transfer).unwrap();
+    check_extreme_samples::<Ssim2>(&[
+        (ColorSpace::SRGB, 65_504.0),
+        (ColorSpace::DISPLAY_P3, 107.1),
+        (new(Primaries::BT709, TransferFunction::Bt709), 161.4),
+        (new(Primaries::BT2020, TransferFunction::Linear), 65_504.0),
+        (new(Primaries::BT709, TransferFunction::Gamma(4.0)), 15.99),
+        (prophoto_rgb(), 473.9),
+    ]);
+}
+
+#[test]
+fn hdr_is_refused() {
+    let hlg = ColorSpace::BT2100_HLG;
+    for color in [
+        ColorSpace::BT2100_PQ,
+        hlg,
+        hlg.with_peak_luminance(1000.0).unwrap(),
+    ] {
+        let img = declared_as(&Rgb8::base(16, 16), color);
+        assert!(matches!(
+            ssimulacra2(&img, &img),
+            Err(Error::UnsupportedColor { metric: "SSIMULACRA2", reason })
+                if reason.contains("PQ and HLG")
+        ));
+    }
+}
+
+#[test]
+fn stated_luminance_does_not_change_the_score() {
+    let reference = Rgb8::base(35, 33);
+    let distorted = Rgb8::distort(&reference, 20.0);
+    let bright = ColorSpace::SRGB.with_peak_luminance(1000.0).unwrap();
+    assert_eq!(
+        ssimulacra2(&reference, &distorted).unwrap(),
+        ssimulacra2(
+            &declared_as(&reference, bright),
+            &declared_as(&distorted, bright)
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn colors_libjxl_cannot_convert_are_refused() {
+    check_unconvertible_colors::<Ssim2>();
+}
+
+#[test]
+fn refusing_a_color_prints_nothing() {
+    check_silent("colors_libjxl_cannot_convert_are_refused");
+}
+
+#[test]
+fn converted_scores_ignore_row_padding() {
+    check_row_padding::<Ssim2>();
 }
 
 #[test]

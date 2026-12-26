@@ -10,7 +10,7 @@
 mod common;
 
 use common::*;
-use iqa::{ButteraugliOptions, ColorSpace, Error, butteraugli};
+use iqa::{ButteraugliOptions, ColorSpace, Error, Primaries, TransferFunction, butteraugli};
 
 #[test]
 fn identical_image_scores_zero() {
@@ -23,7 +23,18 @@ fn identical_image_scores_zero() {
 
 #[test]
 fn extreme_float_samples_are_refused() {
-    check_extreme_samples::<Butteraugli>();
+    let new = |primaries, transfer| ColorSpace::new(primaries, transfer).unwrap();
+    let hlg = ColorSpace::BT2100_HLG.with_peak_luminance(1000.0).unwrap();
+    check_extreme_samples::<Butteraugli>(&[
+        (ColorSpace::SRGB, 65_504.0),
+        (ColorSpace::DISPLAY_P3, 107.1),
+        (new(Primaries::BT709, TransferFunction::Bt709), 161.4),
+        (new(Primaries::BT2020, TransferFunction::Linear), 65_504.0),
+        (new(Primaries::BT709, TransferFunction::Gamma(4.0)), 15.99),
+        (prophoto_rgb(), 473.9),
+        (ColorSpace::BT2100_PQ, 1.0),
+        (hlg, 1.0),
+    ]);
 }
 
 #[test]
@@ -191,6 +202,74 @@ fn stated_peak_luminance_must_equal_the_intensity_target() {
     };
     assert_eq!(at(255.0).unwrap(), 0.0);
     assert!(matches!(at(80.0), Err(Error::UnsupportedColor { .. })));
+}
+
+/// The distance of one distorted pair declared as `color`.
+fn distance_in(color: ColorSpace, opts: ButteraugliOptions) -> iqa::Result<f64> {
+    let reference = Rgb8::base(35, 33);
+    let distorted = Rgb8::distort(&reference, 30.0);
+    butteraugli(
+        &declared_as(&reference, color),
+        &declared_as(&distorted, color),
+        opts,
+    )
+}
+
+#[test]
+fn intensity_target_defaults_to_the_stated_luminance() {
+    let default = ButteraugliOptions::default();
+    assert_eq!(default.intensity_target, None);
+    let set = |target| default.with_intensity_target(target);
+    let hlg = ColorSpace::BT2100_HLG;
+    for (plain, luminance) in [(ColorSpace::SRGB, 200.0), (hlg, 1000.0)] {
+        let stated = plain.with_peak_luminance(luminance).unwrap();
+        let score = distance_in(stated, default).unwrap();
+        // The option means the same as the statement.
+        assert_eq!(score, distance_in(plain, set(luminance)).unwrap());
+        assert_eq!(score, distance_in(stated, set(luminance)).unwrap());
+        assert_ne!(score, distance_in(plain, set(luminance / 2.0)).unwrap());
+    }
+    // SDR has libjxl's default, and PQ a luminance of its own.
+    for (color, target) in [(ColorSpace::SRGB, 80.0), (ColorSpace::BT2100_PQ, 10_000.0)] {
+        assert_eq!(
+            distance_in(color, default).unwrap(),
+            distance_in(color, set(target)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn hdr_needs_its_own_luminance() {
+    let refused = |color, opts, text: &str| {
+        let result = distance_in(color, opts);
+        assert!(
+            matches!(
+                result,
+                Err(Error::UnsupportedColor { metric: "Butteraugli", reason })
+                    if reason.contains(text)
+            ),
+            "{color:?}: {result:?}"
+        );
+    };
+    let default = ButteraugliOptions::default();
+    refused(ColorSpace::BT2100_HLG, default, "HLG needs the peak");
+    let sdr_target = default.with_intensity_target(80.0);
+    refused(ColorSpace::BT2100_PQ, sdr_target, "differs from");
+}
+
+#[test]
+fn colors_libjxl_cannot_convert_are_refused() {
+    check_unconvertible_colors::<Butteraugli>();
+}
+
+#[test]
+fn refusing_a_color_prints_nothing() {
+    check_silent("colors_libjxl_cannot_convert_are_refused");
+}
+
+#[test]
+fn converted_scores_ignore_row_padding() {
+    check_row_padding::<Butteraugli>();
 }
 
 #[test]

@@ -117,8 +117,10 @@ let frame = ImageView::<Rgb16>::new(width, height, &samples, ColorSpace::BT2100_
 ```
 
 Floating-point color may leave the range 0 to 1, but SSIMULACRA2 and Butteraugli
-refuse negative samples and those above 65,504, because their single-precision
-arithmetic can turn one into a wrong score for the whole image.
+refuse samples that are negative or stand for too much light, because their
+single-precision arithmetic can turn one into a wrong score for the whole image. The
+limit is 65,504 for sRGB, 1 for PQ and HLG, and otherwise the sample that decodes to
+65,504 times full scale, for example 107 in Display P3.
 
 A metric scores only what its source defines and returns
 `Error::UnsupportedColor` for the rest:
@@ -128,7 +130,8 @@ A metric scores only what its source defines and returns
 | PSNR, SSIM, DSSIM, MS-SSIM, IW-SSIM | Any color                               | `Luma709` mode on primaries other than BT.709      |
 | PSNR-HVS-M                          | SDR, gamma-encoded; scaled to 0 to 255  | PQ, HLG, linear; `Luma709` as above                |
 | CIEDE2000                           | SDR in any primaries, adapted to D65    | PQ, HLG                                            |
-| SSIMULACRA2, Butteraugli            | sRGB                                    | Everything else                                    |
+| SSIMULACRA2                         | SDR in any primaries libjxl converts    | PQ, HLG                                            |
+| Butteraugli                         | SDR in the same primaries, PQ, HLG      | HLG without a known peak luminance                 |
 
 - PSNR and the SSIM family score samples as they are encoded, against the full
   scale of the declared bit depth. **On PQ or HLG they compare code values and are
@@ -137,7 +140,14 @@ A metric scores only what its source defines and returns
   the declared primaries, and `Luma709` always as BT.709 does.
 - PSNR-HVS-M ignores partial 8x8 blocks at the right and bottom edges, as its
   reference does.
-- Every metric ignores alpha.
+- libjxl converts nearly every set of primaries. ACES AP0 is an exception, and so is
+  a gamma below 1.
+- Butteraugli needs to know how bright full scale is. It takes the peak luminance the
+  images state, which PQ fixes at 10,000 cd/m², or
+  `ButteraugliOptions::intensity_target`, and assumes 80 cd/m² for SDR if neither is
+  given. If both are, they must be equal.
+- SSIMULACRA2 and Butteraugli blend images with alpha on a dark and on a bright
+  background, as their reference tools do. The other metrics ignore alpha.
 
 The documentation of each metric states the value range, encoding, color, and
 viewing conditions it assumes, with the source.
@@ -218,7 +228,9 @@ How closely each metric is held to its reference, as the tests enforce it:
 | IQA         | Largest difference the tests allow | Compared with                                   | Fixtures                       |
 | ----------- | ---------------------------------- | ----------------------------------------------- | ------------------------------ |
 | SSIMULACRA2 | 0.01; 0.02 on Windows (MSVC)       | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
+| SSIMULACRA2 | 0.025                              | the same                                        | Other color spaces, alpha      |
 | Butteraugli | 0.00005                            | libjxl v0.8.2 `butteraugli_main`                | 8 and 16-bit, odd sizes        |
+| Butteraugli | 0.0001                             | the same, built with lcms2                      | Other color spaces, HDR, alpha |
 | DSSIM       | none, bit for bit                  | `(1 - SSIM) / 2` of `iqa::ssim`                 | 8 and 16-bit                   |
 | PSNR        | 0.000000001 dB                     | `10·log10(MAX²/MSE)`                            | 8 to 16-bit, float             |
 | PSNR-HVS-M  | 0.0000000001 dB                    | `psnrhvsm.m`                                    | 8 and 16-bit, odd sizes        |
@@ -235,7 +247,8 @@ the spread measured across targets is recorded in their test files.
 SSIMULACRA2 is cross-validated numerically: `tests/ssimulacra2_reference.rs`
 checks `iqa::ssimulacra2` against the scores the reference `ssimulacra2` tool —
 built from the exact cloudinary source we vendor (SSIMULACRA **2.1**) — produces
-on the same pixels, including deliberately non-vector-aligned fixtures that
+on the same files, in sRGB and five other color spaces, with and without alpha,
+including deliberately non-vector-aligned fixtures that
 exercise the SIMD row-padding handling. `iqa` converts samples to floating point
 with slightly different rounding from the tool, which moves scores by up to 0.006
 ([#80](https://github.com/visualcommons/iqa-rs/issues/80)). Built with MSVC, scores
@@ -247,8 +260,11 @@ score the same pixels very differently.)
 
 Butteraugli is cross-validated numerically: `tests/butteraugli_reference.rs`
 checks `iqa::butteraugli` against the distances libjxl's own `butteraugli_main`
-(v0.8.2, the vendored version) prints for the same pixels.
-`scripts/gen-butteraugli-goldens.sh` rebuilds those reference values from source.
+(v0.8.2, the vendored version) prints for the same pixels, in sRGB, Display P3,
+BT.2020, a gamma, PQ, and HLG, and with alpha. The tool is built with lcms2, the color
+engine `iqa` uses. With its default, skcms, images that are not sRGB differ by up to
+0.0011. `scripts/gen-butteraugli-goldens.sh` rebuilds those reference values from
+source.
 
 MS-SSIM is cross-validated the same way: `tests/ms_ssim_reference.rs` pins
 `iqa::msssim` against Wang, Simoncelli & Bovik's original `msssim.m` run on the

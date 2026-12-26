@@ -81,14 +81,6 @@ impl Channels {
     }
 }
 
-/// The largest sample the C++ metrics are given, where `1.0` is full scale: the
-/// largest finite 16-bit float.
-///
-/// Their arithmetic is single-precision and filters whole rows and columns, so
-/// one sample that overflows it ruins the score of the entire image. That starts
-/// between 1e9 and 1e10 at Butteraugli's default intensity target.
-const MAX_NATIVE_SAMPLE: f64 = 65_504.0;
-
 /// Everything an image declares besides its format and samples.
 #[derive(Debug, Clone, Copy)]
 struct Info {
@@ -391,13 +383,6 @@ impl<F: PixelFormat> ImageView<'_, F> {
         Ok(())
     }
 
-    /// [`Self::check_same_kind`], and that both images are sRGB, the only color
-    /// the C++ metrics handle so far.
-    pub(crate) fn check_pair(&self, other: &Self, metric: &'static str) -> Result<()> {
-        self.check_same_kind(other)?;
-        self.color_space().require_srgb(metric)
-    }
-
     /// Checks that both sides are at least `minimum` pixels.
     pub(crate) fn check_min_size(&self, minimum: u32) -> Result<()> {
         let (width, height) = self.dimensions();
@@ -407,7 +392,8 @@ impl<F: PixelFormat> ImageView<'_, F> {
         Ok(())
     }
 
-    /// Checks that the color samples are in the range the C++ metrics can score.
+    /// Checks that the color samples are in the range the C++ metrics can score,
+    /// which ends at [`max_native_sample`](crate::ColorSpace::max_native_sample).
     ///
     /// Negative samples are refused as well as huge ones. They stand for negative
     /// light, for which the opsin models of these metrics have no meaning:
@@ -417,15 +403,16 @@ impl<F: PixelFormat> ImageView<'_, F> {
         if self.bit_depth() != BitDepth::Float {
             return Ok(());
         }
+        let max = self.color_space().max_native_sample();
         // Valid alpha is always in range, so it needs no exception.
         for (index, &sample) in self.data.iter().enumerate() {
             let value: f64 = sample.into();
-            if !(0.0..=MAX_NATIVE_SAMPLE).contains(&value) {
+            if !(0.0..=max).contains(&value) {
                 return Err(Error::SampleOutOfRange {
                     metric,
                     index,
                     value,
-                    max: MAX_NATIVE_SAMPLE,
+                    max,
                 });
             }
         }
@@ -470,8 +457,35 @@ impl<F: PixelFormat> ImageView<'_, F> {
         weights[0] * r + weights[1] * g + weights[2] * b
     }
 
+    /// Converts both images to the samples the C++ metrics' FFI shims take.
+    ///
+    /// Alpha is left out if every pixel of both is opaque. Blending changes no
+    /// opaque pixel, so the score is the same and takes half the time.
+    pub(crate) fn to_native_pair(self, other: Self) -> [NativeSamples; 2] {
+        let pair = [self, other];
+        let max = self.max_value();
+        let opaque = |view: Self| {
+            let channels = F::CHANNELS.count();
+            let mut alpha = view.data.iter().skip(channels - 1).step_by(channels);
+            alpha.all(|&a| a.into() == max)
+        };
+        let blend = F::CHANNELS.has_alpha() && !pair.into_iter().all(opaque);
+        pair.map(|view| NativeSamples {
+            rgb: view.to_rgb_f32_normalized(),
+            alpha: blend.then(|| view.to_alpha_f32_normalized()),
+        })
+    }
+
+    /// The last channel as `f32` samples in which `1.0` is full scale.
+    fn to_alpha_f32_normalized(self) -> Vec<f32> {
+        let channels = F::CHANNELS.count();
+        let max = self.max_value();
+        let alpha = self.data.iter().skip(channels - 1).step_by(channels);
+        alpha.map(|&a| (a.into() / max) as f32).collect()
+    }
+
     /// Converts the image to tightly packed RGB `f32` samples in which `1.0` is
-    /// full scale, suitable for the C++ metrics' FFI shims.
+    /// full scale.
     ///
     /// Grayscale input is expanded to RGB by replicating the gray value; an
     /// alpha channel, if present, is dropped. The returned buffer has length
@@ -487,6 +501,15 @@ impl<F: PixelFormat> ImageView<'_, F> {
         }
         out
     }
+}
+
+/// What the C++ metrics take of one image: samples in which `1.0` is full scale.
+#[allow(dead_code)]
+pub(crate) struct NativeSamples {
+    /// Packed R, G, and B, encoded as the image declares.
+    pub(crate) rgb: Vec<f32>,
+    /// Straight alpha, unless both images are opaque.
+    pub(crate) alpha: Option<Vec<f32>>,
 }
 
 /// Defines the sRGB constructor `$name` on [`Image`] and [`ImageView`].
@@ -702,20 +725,28 @@ mod tests {
     }
 
     #[test]
-    fn pairs_for_the_native_metrics_must_match_and_be_srgb() {
-        let gray =
-            |side, color| Image::<Gray8>::new(side, 1, vec![0; side as usize], color).unwrap();
-        let (srgb, p3) = (ColorSpace::SRGB, ColorSpace::DISPLAY_P3);
-        let check = |a: Image<Gray8>, b: Image<Gray8>| a.view().check_pair(&b.view(), "m");
-        assert!(check(gray(1, srgb), gray(1, srgb)).is_ok());
-        assert!(matches!(
-            check(gray(1, srgb), gray(2, srgb)),
-            Err(Error::DimensionMismatch { .. })
-        ));
-        assert!(matches!(
-            check(gray(1, p3), gray(1, p3)),
-            Err(Error::UnsupportedColor { metric: "m", .. })
-        ));
+    fn native_pairs_carry_alpha_unless_all_of_it_is_opaque() {
+        let image = |alpha| Image::gray_alpha8(2, 1, vec![51, 255, 102, alpha]).unwrap();
+        let native = |a, b| {
+            let (a, b): (Image<_>, Image<_>) = (image(a), image(b));
+            a.view().to_native_pair(b.view())
+        };
+        for [a, b] in [native(255, 51), native(51, 255)] {
+            assert_eq!(a.rgb, [0.2, 0.2, 0.2, 0.4, 0.4, 0.4]);
+            assert_eq!(b.rgb, a.rgb);
+            let alpha = [a.alpha.unwrap(), b.alpha.unwrap()];
+            assert!(alpha.contains(&vec![1.0, 1.0]) && alpha.contains(&vec![1.0, 0.2]));
+        }
+        assert!(native(255, 255).iter().all(|image| image.alpha.is_none()));
+
+        // The full scale is that of the declared depth, and gray has no alpha.
+        let ten = Image::rgba16(1, 1, vec![0, 0, 0, 1023]).unwrap();
+        let ten = ten.with_bit_depth(BitDepth::Ten).unwrap();
+        let [a, _] = ten.view().to_native_pair(ten.view());
+        assert!(a.alpha.is_none());
+        let gray = Image::gray8(1, 1, vec![7]).unwrap();
+        let [a, _] = gray.view().to_native_pair(gray.view());
+        assert!(a.alpha.is_none());
     }
 
     #[test]
@@ -734,6 +765,11 @@ mod tests {
                 ),
                 "{bad}"
             );
+        }
+        // The limit follows the transfer function.
+        for (value, ok) in [(1.0, true), (1.001, false)] {
+            let img = Image::<GrayF32>::new(1, 1, vec![value], ColorSpace::BT2100_PQ).unwrap();
+            assert_eq!(img.view().check_native_range("m").is_ok(), ok, "{value}");
         }
         // Integers are measured against their own full scale.
         let img = Image::gray16(1, 1, vec![65_535]).unwrap();
