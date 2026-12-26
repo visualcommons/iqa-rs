@@ -45,7 +45,7 @@ use iqa::{
     ButteraugliOptions, Ciede2000Options, ColorSpace, DssimOptions, Image, IwssimOptions,
     MsssimOptions, PixelFormat, PsnrOptions, SsimOptions,
 };
-use load::{Declared, Decoded, Pair};
+use load::{Declared, Decoded, FullScale, Pair};
 use serde_json::{Map, Value, json};
 
 /// A full-reference image-quality metric this CLI can compute.
@@ -171,11 +171,12 @@ fn available_metrics() -> String {
 #[derive(Parser, Debug)]
 #[command(author, version, about = "Image-quality metrics via the iqa crate", long_about = None)]
 struct Args {
-    /// Reference (original) image. PNG/JPEG/PPM.
+    /// Reference (original) image. PNG, JPEG, or PNM, and TIFF or EXR if this
+    /// iqa-cli was built with them.
     #[arg(short, long)]
     reference: Option<PathBuf>,
 
-    /// Distorted image to compare against the reference. PNG/JPEG/PPM.
+    /// Distorted image to compare against the reference, in any of the same formats.
     #[arg(short, long)]
     distorted: Option<PathBuf>,
 
@@ -200,8 +201,8 @@ struct Args {
     color: Option<ColorSpace>,
 
     /// Luminance of a full-scale sample in cd/m², which the files do not declare.
-    /// Butteraugli needs it for HLG and otherwise assumes 80. Not for PQ, which
-    /// fixes it.
+    /// Butteraugli needs it for HLG and for EXR files, where it is the luminance of a
+    /// sample of 1, and otherwise assumes 80. Not for PQ, which fixes it.
     #[arg(long, value_name = "NITS")]
     peak_luminance: Option<f32>,
 
@@ -350,9 +351,13 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
 
     let mut open = |path: &Path| -> Result<(Decoded, ColorSpace)> {
         let mut image = load::load(path)?;
-        if image.gain_map {
+        if let Some(note) = &image.left_out {
+            notes.push(format!("{} {note}", path.display()));
+        }
+        if let (FullScale::Open(Some(nits)), None) = (image.full_scale, args.peak_luminance) {
             notes.push(format!(
-                "{} has an HDR gain map, which is not applied; only the base image is scored",
+                "{} says that a sample of 1 is {nits} cd/m²; to use that, give \
+                 --peak-luminance {nits}",
                 path.display()
             ));
         }

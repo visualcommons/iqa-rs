@@ -35,6 +35,13 @@ png = { version = "0.18", optional = true }
 image = { version = "0.25", default-features = false, optional = true }
 # Parses ICC profiles. `image` depends on it too.
 moxcms = { version = "0.8", default-features = false, optional = true }
+# Decode TIFF. `gamut-tiff` does not re-export the pixel types of `gamut-core` that it
+# takes, and does not pass on the color tags, which `gamut-ifd` reads.
+gamut-tiff = { version = "2.0", optional = true }
+gamut-core = { version = "4.0", optional = true }
+gamut-ifd = { version = "4.0", features = ["bigtiff"], optional = true }
+# Decodes OpenEXR. Without its default feature, which adds threads.
+exr = { version = "1.74", default-features = false, optional = true }
 
 [features]
 default = ["png", "jpeg", "pnm"]
@@ -42,6 +49,9 @@ default = ["png", "jpeg", "pnm"]
 png = ["dep:png", "dep:moxcms"]
 jpeg = ["dep:image", "image/jpeg", "dep:moxcms"]
 pnm = ["dep:image", "image/pnm"]
+# Not in `default`, so that nobody builds a decoder they did not ask for.
+tiff = ["dep:gamut-tiff", "dep:gamut-core", "dep:gamut-ifd", "dep:moxcms"]
+exr = ["dep:exr"]
 # The PSNR-HVS-M metric. Not a default because its license restricts commercial use;
 # see the README and THIRD-PARTY-NOTICES.md.
 psnr-hvs-m = ["iqa/psnr-hvs-m"]

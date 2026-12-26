@@ -1,6 +1,11 @@
 //! Reads image files with their bit depth, channels, and declared color, and makes
 //! pairs of them that the `iqa` metrics can score.
 
+#[cfg(feature = "exr")]
+mod exr;
+#[cfg(feature = "tiff")]
+mod tiff;
+
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -14,8 +19,8 @@ use crate::Metric;
 /// What a file says about its color.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(
-    not(any(feature = "png", feature = "jpeg")),
-    allow(dead_code, reason = "only PNG and JPEG files can declare a color")
+    not(any(feature = "png", feature = "jpeg", feature = "tiff", feature = "exr")),
+    allow(dead_code, reason = "PNM files cannot declare a color")
 )]
 pub enum Declared {
     /// Nothing.
@@ -37,14 +42,26 @@ impl From<Result<ColorSpace>> for Declared {
 
 /// Interleaved samples, in full range.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(
-    not(any(feature = "png", feature = "pnm")),
-    allow(dead_code, reason = "JPEG files have 8 bits")
-)]
+#[allow(dead_code, reason = "no format has all of these")]
 pub enum Samples {
     U8(Vec<u8>),
     /// With this many significant bits.
     U16(Vec<u16>, BitDepth),
+    /// With a full scale of 1, which samples may exceed.
+    F32(Vec<f32>),
+}
+
+/// What a sample at full scale stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    not(feature = "exr"),
+    allow(dead_code, reason = "only EXR files have open values")
+)]
+pub enum FullScale {
+    /// The brightest that a display shows.
+    Peak,
+    /// Some luminance, which the format leaves open. In cd/m², if the file states it.
+    Open(Option<f32>),
 }
 
 /// A decoded image file.
@@ -55,8 +72,15 @@ pub struct Decoded {
     pub channels: Channels,
     pub samples: Samples,
     pub color: Declared,
-    /// The file also holds an HDR gain map, which is not applied.
-    pub gain_map: bool,
+    pub full_scale: FullScale,
+    /// What the file also holds and the scores leave out, as a sentence about it.
+    pub left_out: Option<String>,
+}
+
+#[cfg(any(feature = "png", feature = "jpeg"))]
+fn gain_map_note(present: bool) -> Option<String> {
+    let note = "has an HDR gain map, which is not applied; only the base image is scored";
+    present.then(|| note.into())
 }
 
 /// Reads and decodes an image file. The content decides its format, not its name.
@@ -80,11 +104,31 @@ fn decode(bytes: &[u8]) -> Result<Decoded> {
         [b'P', b'1'..=b'7', ..] => pnm::decode(bytes),
         #[cfg(not(feature = "pnm"))]
         [b'P', b'1'..=b'7', ..] => not_built("PNM", "pnm"),
-        _ => bail!("not a PNG, JPEG, or PNM file"),
+        // The last two are BigTIFF.
+        [b'I', b'I', 42, 0, ..]
+        | [b'M', b'M', 0, 42, ..]
+        | [b'I', b'I', 43, 0, ..]
+        | [b'M', b'M', 0, 43, ..] => {
+            #[cfg(feature = "tiff")]
+            return tiff::decode(bytes);
+            #[cfg(not(feature = "tiff"))]
+            return not_built("TIFF", "tiff");
+        }
+        #[cfg(feature = "exr")]
+        [0x76, 0x2F, 0x31, 0x01, ..] => exr::decode(bytes),
+        #[cfg(not(feature = "exr"))]
+        [0x76, 0x2F, 0x31, 0x01, ..] => not_built("EXR", "exr"),
+        _ => bail!("not a PNG, JPEG, PNM, TIFF, or EXR file"),
     }
 }
 
-#[cfg(not(all(feature = "png", feature = "jpeg", feature = "pnm")))]
+#[cfg(not(all(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pnm",
+    feature = "tiff",
+    feature = "exr"
+)))]
 fn not_built(format: &str, feature: &str) -> Result<Decoded> {
     bail!("this iqa-cli was built without {format} support; enable its `{feature}` feature")
 }
@@ -93,17 +137,17 @@ fn not_built(format: &str, feature: &str) -> Result<Decoded> {
 ///
 /// Its length is only what the header claims. The system provides zeroed memory when
 /// it is written to, so a file that ends early costs no more than what it holds.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pnm"))]
-fn buffer(len: Option<usize>) -> Result<Vec<u8>> {
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pnm", feature = "exr"))]
+fn buffer<T: Clone + Default>(len: Option<usize>) -> Result<Vec<T>> {
     let len = len.context("the image is too large for this platform")?;
     // `vec!` asks for zeroed memory but aborts where there is none, so this asks first.
-    let mut probe = Vec::<u8>::new();
+    let mut probe = Vec::<T>::new();
     probe
         .try_reserve_exact(len)
-        .with_context(|| format!("not enough memory for {len} bytes of samples"))?;
+        .with_context(|| format!("not enough memory for {len} samples"))?;
     // Keeps the compiler from leaving out an allocation that nothing uses.
     drop(std::hint::black_box(probe));
-    Ok(vec![0; len])
+    Ok(vec![T::default(); len])
 }
 
 #[cfg(feature = "png")]
@@ -114,7 +158,7 @@ mod png {
     use iqa::{BitDepth, Channels, ColorSpace, TransferFunction};
     use png::{ColorType, Decoder, Info, Limits, Transformations};
 
-    use super::{Declared, Decoded, Samples, buffer};
+    use super::{Declared, Decoded, FullScale, Samples, buffer, gain_map_note};
     use crate::icc::{from_cicp, from_icc, nearest_primaries};
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
@@ -150,7 +194,8 @@ mod png {
             samples,
             color: color(reader.info(), &chunks),
             // As written by Skia.
-            gain_map: chunks.contains(b"gmAP"),
+            left_out: gain_map_note(chunks.contains(b"gmAP")),
+            full_scale: FullScale::Peak,
         })
     }
 
@@ -361,7 +406,7 @@ mod jpeg {
     use image::{ColorType, ImageDecoder};
     use iqa::Channels;
 
-    use super::{Declared, Decoded, Samples, buffer};
+    use super::{Declared, Decoded, FullScale, Samples, buffer, gain_map_note};
     use crate::icc::from_icc;
 
     /// Strings that only files with a gain map contain: the XMP namespace of Ultra
@@ -409,9 +454,12 @@ mod jpeg {
             channels,
             samples: Samples::U8(samples),
             color,
-            gain_map: GAIN_MAP
-                .iter()
-                .any(|name| bytes.windows(name.len()).any(|window| window == *name)),
+            left_out: gain_map_note(
+                GAIN_MAP
+                    .iter()
+                    .any(|name| bytes.windows(name.len()).any(|window| window == *name)),
+            ),
+            full_scale: FullScale::Peak,
         })
     }
 
@@ -521,7 +569,7 @@ mod pnm {
     use image::{ColorType, ExtendedColorType, ImageDecoder};
     use iqa::{BitDepth, Channels};
 
-    use super::{Declared, Decoded, Samples, buffer};
+    use super::{Declared, Decoded, FullScale, Samples, buffer};
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         let decoder = PnmDecoder::new(Cursor::new(bytes))?;
@@ -564,7 +612,8 @@ mod pnm {
             samples,
             // The format has no way to state one.
             color: Declared::Nothing,
-            gain_map: false,
+            left_out: None,
+            full_scale: FullScale::Peak,
         })
     }
 
@@ -659,10 +708,21 @@ pub trait Pair {
 struct Images<F: PixelFormat> {
     reference: Image<F>,
     distorted: Image<F>,
+    /// Whether nothing says what luminance a sample at full scale stands for.
+    open_scale: bool,
 }
 
 impl<F: PixelFormat> Pair for Images<F> {
     fn score(&self, metric: Metric) -> iqa::Result<f64> {
+        // The metric would take full scale as the brightness of an SDR display, which is
+        // right for other files.
+        if self.open_scale && metric == Metric::Butteraugli {
+            return Err(iqa::Error::UnsupportedColor {
+                metric: "Butteraugli",
+                reason: "EXR files do not fix the luminance of a sample of 1; state it with \
+                         --peak-luminance",
+            });
+        }
         metric.compute(&self.reference, &self.distorted)
     }
 }
@@ -671,7 +731,8 @@ impl<F: PixelFormat> Pair for Images<F> {
 ///
 /// Where they differ in channels or bit depth, both take on what holds either
 /// without loss: gray becomes RGB, a missing alpha channel is opaque, and 8 bits
-/// become 16. Depths that are not multiples of each other become `f32`.
+/// become 16. Depths that are not multiples of each other become `f32`, and so does
+/// what is compared to `f32`.
 pub fn pair(reference: Decoded, distorted: Decoded, color: ColorSpace) -> Result<Box<dyn Pair>> {
     let size = (reference.width, reference.height);
     if size != (distorted.width, distorted.height) {
@@ -695,6 +756,10 @@ pub fn pair(reference: Decoded, distorted: Decoded, color: ColorSpace) -> Result
         size,
         color,
         channels,
+        open_scale: color.peak_luminance().is_none()
+            && [reference.full_scale, distorted.full_scale]
+                .iter()
+                .any(|scale| matches!(scale, FullScale::Open(_))),
     };
 
     use Samples::{U8, U16};
@@ -734,6 +799,7 @@ impl Samples {
                 .into_iter()
                 .map(|v| normalize(v.into(), depth))
                 .collect(),
+            Self::F32(samples) => samples,
         }
     }
 }
@@ -743,6 +809,7 @@ struct Unbuilt {
     size: (u32, u32),
     color: ColorSpace,
     channels: Channels,
+    open_scale: bool,
 }
 
 impl Unbuilt {
@@ -805,6 +872,7 @@ impl Unbuilt {
         Ok(Box::new(Images {
             reference: image(reference)?,
             distorted: image(distorted)?,
+            open_scale: self.open_scale,
         }))
     }
 }
@@ -858,7 +926,8 @@ mod tests {
             channels: Channels::Gray,
             samples,
             color: Declared::Nothing,
-            gain_map: false,
+            left_out: None,
+            full_scale: FullScale::Peak,
         }
     }
 
@@ -892,12 +961,23 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(all(feature = "png", feature = "jpeg", feature = "pnm")))]
+    #[cfg(not(all(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pnm",
+        feature = "tiff",
+        feature = "exr"
+    )))]
     fn a_format_that_is_not_built_is_named() {
         for (built, start, feature) in [
             (cfg!(feature = "png"), &b"\x89PNG"[..], "`png`"),
             (cfg!(feature = "jpeg"), b"\xFF\xD8\xFF", "`jpeg`"),
             (cfg!(feature = "pnm"), b"P5", "`pnm`"),
+            (cfg!(feature = "tiff"), b"II*\0", "`tiff`"),
+            (cfg!(feature = "tiff"), b"MM\0*", "`tiff`"),
+            (cfg!(feature = "tiff"), b"II+\0", "`tiff`"),
+            (cfg!(feature = "tiff"), b"MM\0+", "`tiff`"),
+            (cfg!(feature = "exr"), b"\x76\x2F\x31\x01", "`exr`"),
         ] {
             let error = decode(start).unwrap_err().to_string();
             let named = error.contains("without") && error.contains(feature);
@@ -934,5 +1014,29 @@ mod tests {
         let result = pair(gray(Samples::U8(vec![0; 4])), other, ColorSpace::SRGB);
         let error = result.err().unwrap().to_string();
         assert_eq!(error, "the images differ in size: 4x1 and 2x2");
+    }
+    /// Only EXR files leave open what full scale is.
+    #[test]
+    fn an_open_full_scale_needs_a_luminance_for_butteraugli() {
+        let image = |full_scale| {
+            let mut image = gray(Samples::F32(vec![0.5; 64]));
+            (image.width, image.height, image.full_scale) = (8, 8, full_scale);
+            image
+        };
+        let linear = ColorSpace::new(iqa::Primaries::BT709, iqa::TransferFunction::Linear).unwrap();
+        let stated = linear.with_peak_luminance(100.0).unwrap();
+        let score = |a, b, color, metric| {
+            let pair = pair(image(a), image(b), color).unwrap();
+            pair.score(metric).map_err(|e| e.to_string())
+        };
+        let (peak, open) = (FullScale::Peak, FullScale::Open(Some(100.0)));
+        assert!(score(peak, peak, linear, Metric::Butteraugli).is_ok());
+        for (a, b) in [(open, open), (peak, open), (open, peak)] {
+            let error = score(a, b, linear, Metric::Butteraugli).unwrap_err();
+            assert!(error.contains("--peak-luminance"), "{error}");
+            assert!(score(a, b, linear, Metric::Psnr).is_ok());
+            assert!(score(a, b, stated, Metric::Butteraugli).is_ok());
+            assert!(score(a, b, ColorSpace::BT2100_PQ, Metric::Butteraugli).is_ok());
+        }
     }
 }

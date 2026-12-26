@@ -120,7 +120,7 @@ pub fn parse_color(text: &str) -> Result<ColorSpace> {
 /// Every set of primaries this CLI knows. A file stores rounded numbers, so a set
 /// that matches one of these up to rounding is replaced by it: two files that
 /// both mean Display P3 then declare the same color.
-#[cfg(any(feature = "png", feature = "jpeg"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff", feature = "exr"))]
 fn known_primaries() -> impl Iterator<Item = Primaries> {
     [adobe_rgb(), prophoto_rgb()].into_iter().chain(
         [1, 12, 9, 11, 4, 5, 6, 8, 22]
@@ -130,7 +130,7 @@ fn known_primaries() -> impl Iterator<Item = Primaries> {
 }
 
 /// The primaries with these chromaticities, or the known set they round to.
-#[cfg(any(feature = "png", feature = "jpeg"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff", feature = "exr"))]
 pub fn nearest_primaries(red: Xy, green: Xy, blue: Xy, white: Xy) -> Result<Primaries> {
     /// Far below the distance between any two known sets.
     const TOLERANCE: f64 = 5e-4;
@@ -147,11 +147,11 @@ pub fn nearest_primaries(red: Xy, green: Xy, blue: Xy, white: Xy) -> Result<Prim
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff"))]
 pub use profile::from_icc;
 
 /// ICC profiles (ICC.1:2022).
-#[cfg(any(feature = "png", feature = "jpeg"))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff"))]
 mod profile {
     use anyhow::{Context, Result, anyhow, bail};
     use iqa::{ColorSpace, Primaries, TransferFunction};
