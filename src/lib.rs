@@ -22,6 +22,7 @@
 //! | PSNR, SSIM, DSSIM, MS-SSIM, IW-SSIM | Any color. The `Luma709` modes need BT.709 primaries |
 //! | PSNR-HVS-M | SDR and gamma-encoded, so not PQ, HLG, or linear. Its `Luma709` mode needs BT.709 primaries |
 //! | CIEDE2000 | SDR, so not PQ or HLG |
+//! | ΔE ITP | PQ, and SDR and HLG with a known peak luminance |
 //! | SSIMULACRA2 | SDR, so not PQ or HLG |
 //! | Butteraugli | SDR, PQ, and HLG with a known peak luminance |
 //!
@@ -72,6 +73,8 @@
 //!   nor `full` enables it. See `THIRD-PARTY-NOTICES.md`.
 //! - `ciede2000` *(default)* — CIEDE2000 (ΔE₀₀), a native implementation of the
 //!   CIE's perceptual color difference in CIELAB (D65), mean-pooled.
+//! - `delta-e-itp` *(default)* — ΔE ITP (ITU-R BT.2124), a native implementation of
+//!   the ITU's color difference for HDR and SDR television, mean-pooled.
 //! - `ssimulacra2` *(default)* — SSIMULACRA2, bound via FFI to the vendored
 //!   C++ reference. Enabling it requires the `third_party/` git submodules and
 //!   a C++ toolchain; see the project README.
@@ -137,6 +140,11 @@ pub use psnr_hvs_m::{PsnrHvsMode, PsnrHvsOptions, psnr_hvs_m};
 mod ciede2000;
 #[cfg(feature = "ciede2000")]
 pub use ciede2000::{Ciede2000Options, ciede2000};
+
+#[cfg(feature = "delta-e-itp")]
+mod delta_e_itp;
+#[cfg(feature = "delta-e-itp")]
+pub use delta_e_itp::{DeltaEItpOptions, delta_e_itp};
 
 #[cfg(feature = "ssimulacra2")]
 mod ssimulacra2;

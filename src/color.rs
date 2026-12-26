@@ -177,6 +177,16 @@ impl Primaries {
         (multiply(&adapt, &self.to_xyz()), white)
     }
 
+    /// The matrix from linear RGB to linear RGB with the primaries of BT.2020, which
+    /// BT.2100 shares. A white other than D65 is adapted as by
+    /// [`to_xyz_d65`](Self::to_xyz_d65).
+    fn to_bt2020(self) -> Matrix {
+        if self == Self::BT2020 {
+            return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        }
+        multiply(&inverse(&Self::BT2020.to_xyz()), &self.to_xyz_d65().0)
+    }
+
     /// Weights of R, G, and B in luma.
     ///
     /// They are the ones the recommendation prints for BT.709 and BT.2020, and
@@ -313,6 +323,126 @@ impl TransferFunction {
             Self::Gamma(gamma) => Some(power(gamma)),
             Self::Linear => Some(power(1.0)),
             Self::Pq | Self::Hlg => None,
+        }
+    }
+}
+
+// The constants of PQ (ITU-R BT.2100-3, table 4).
+const PQ_M1: f64 = 2610.0 / 16_384.0;
+const PQ_M2: f64 = 2523.0 / 4096.0 * 128.0;
+const PQ_C1: f64 = 3424.0 / 4096.0;
+const PQ_C2: f64 = 2413.0 / 4096.0 * 32.0;
+const PQ_C3: f64 = 2392.0 / 4096.0 * 32.0;
+
+/// The light in cd/m² of a PQ signal from 0 to 1: the EOTF of BT.2100-3, table 4.
+#[allow(dead_code, reason = "used only by metrics that need absolute light")]
+fn pq_light(signal: f64) -> f64 {
+    let root = signal.powf(1.0 / PQ_M2);
+    let ratio = (root - PQ_C1).max(0.0) / (PQ_C2 - PQ_C3 * root);
+    f64::from(PQ_PEAK_LUMINANCE) * ratio.powf(1.0 / PQ_M1)
+}
+
+/// The PQ signal of light in cd/m², which must not be negative: the inverse EOTF of
+/// BT.2100-3, table 4.
+#[allow(dead_code, reason = "used only by metrics that need absolute light")]
+pub(crate) fn pq_signal(light: f64) -> f64 {
+    let power = (light / f64::from(PQ_PEAK_LUMINANCE)).powf(PQ_M1);
+    ((PQ_C1 + PQ_C2 * power) / (1.0 + PQ_C3 * power)).powf(PQ_M2)
+}
+
+// The constants of HLG (ITU-R BT.2100-3, table 5).
+const HLG_A: f64 = 0.178_832_77;
+const HLG_B: f64 = 1.0 - 4.0 * HLG_A;
+/// `0.5 - a ln(4a)`, which is not a constant expression.
+const HLG_C: f64 = 0.559_910_729_529_562;
+
+/// The scene light, relative to its maximum, of an HLG signal from 0 to 1: the
+/// inverse OETF of BT.2100-3, table 5.
+#[allow(dead_code, reason = "used only by metrics that need absolute light")]
+fn hlg_scene_light(signal: f64) -> f64 {
+    if signal <= 0.5 {
+        signal * signal / 3.0
+    } else {
+        (((signal - HLG_C) / HLG_A).exp() + HLG_B) / 12.0
+    }
+}
+
+/// The system gamma of HLG on a display with a nominal peak luminance of `peak` cd/m²
+/// (BT.2100-3, note 5f), not rounded.
+#[allow(dead_code, reason = "used only by metrics that need absolute light")]
+fn hlg_system_gamma(peak: f64) -> f64 {
+    let ratio = peak / 1000.0;
+    if (400.0..=2000.0).contains(&peak) {
+        1.2 + 0.42 * ratio.log10()
+    } else {
+        1.2 * 1.111_f64.powf(ratio.log2())
+    }
+}
+
+/// The conversion from samples of one color space to the light a display shows for
+/// them. The display is black where the light is zero.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code, reason = "used only by metrics that need absolute light")]
+pub(crate) struct DisplayLight {
+    to_bt2020: Matrix,
+    eotf: Eotf,
+}
+
+/// How a display turns samples into light.
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code, reason = "used only by metrics that need absolute light")]
+enum Eotf {
+    Relative { curve: Curve, peak: f64 },
+    Pq,
+    Hlg { peak: f64, gamma: f64 },
+}
+
+#[allow(dead_code, reason = "used only by metrics that need absolute light")]
+impl DisplayLight {
+    /// `None` if `color` does not say how bright full scale is.
+    pub(crate) fn new(color: ColorSpace) -> Option<Self> {
+        let peak = f64::from(color.peak_luminance()?);
+        // BT.709 defines what a camera does. A display follows BT.1886, whose curve
+        // is a power of 2.4 if black is zero (BT.2124-0, annex 2, conversion 5).
+        let shown = match color.transfer {
+            TransferFunction::Bt709 => TransferFunction::Gamma(2.4),
+            transfer => transfer,
+        };
+        let eotf = match (shown.sdr_curve(), shown) {
+            (Some(curve), _) => Eotf::Relative { curve, peak },
+            (None, TransferFunction::Hlg) => Eotf::Hlg {
+                peak,
+                gamma: hlg_system_gamma(peak),
+            },
+            (None, _) => Eotf::Pq,
+        };
+        Some(Self {
+            to_bt2020: color.primaries.to_bt2020(),
+            eotf,
+        })
+    }
+
+    /// The light of an RGB sample triple whose full scale is `1.0`, as linear R, G, and
+    /// B in cd/m² with the primaries of BT.2100.
+    ///
+    /// The light can be negative, for colors outside the gamut of these primaries.
+    pub(crate) fn light(&self, rgb: [f64; 3]) -> [f64; 3] {
+        let convert = |linear| apply(&self.to_bt2020, linear);
+        match self.eotf {
+            Eotf::Relative { curve, peak } => {
+                convert(rgb.map(|v| curve.decode(v))).map(|v| v * peak)
+            }
+            Eotf::Pq => convert(rgb.map(pq_light)),
+            Eotf::Hlg { peak, gamma } => {
+                let scene = convert(rgb.map(hlg_scene_light));
+                let luminance: f64 = (0..3).map(|i| LUMA_2020[i] * scene[i]).sum();
+                if luminance <= 0.0 {
+                    // The gamma of a dim display is below 1, and the factor infinite.
+                    return [0.0; 3];
+                }
+                let factor = peak * luminance.powf(gamma - 1.0);
+                scene.map(|v| v * factor)
+            }
         }
     }
 }
@@ -756,6 +886,95 @@ mod tests {
         }
         assert!(TransferFunction::Pq.sdr_curve().is_none());
         assert!(TransferFunction::Hlg.sdr_curve().is_none());
+    }
+
+    #[test]
+    fn bt709_converts_to_bt2020_as_printed() {
+        // BT.2124-0, annex 2, conversion 5, which rounds to four decimals.
+        let printed = [
+            [0.6274, 0.3293, 0.0433],
+            [0.0691, 0.9195, 0.0114],
+            [0.0164, 0.0880, 0.8956],
+        ];
+        for (got, want) in Primaries::BT709.to_bt2020().into_iter().zip(printed) {
+            assert_near(got, want, 6e-5);
+        }
+        let identity = Primaries::BT2020.to_bt2020();
+        assert_eq!(apply(&identity, [2.0, 3.0, 5.0]), [2.0, 3.0, 5.0]);
+        for p in custom_primaries() {
+            assert_near(apply(&p.to_bt2020(), [1.0; 3]), [1.0; 3], 1e-12);
+        }
+    }
+
+    #[test]
+    fn pq_is_absolute() {
+        assert_eq!(pq_light(0.0), 0.0);
+        assert!((pq_light(1.0) - 10_000.0).abs() < 1e-8);
+        // From `eotf_ST2084` of colour-science.
+        for (signal, light) in [(0.58, 201.666_262_18), (0.75, 983.377_855_59)] {
+            assert!((pq_light(signal) - light).abs() < 1e-7, "{signal}");
+        }
+        for light in [0.001, 1.0, 100.0, 5000.0] {
+            let back = pq_light(pq_signal(light));
+            assert!((back / light - 1.0).abs() < 1e-10, "{light}: {back}");
+        }
+    }
+
+    #[test]
+    fn hlg_constants_and_curve_join() {
+        assert!((HLG_C - (0.5 - HLG_A * (4.0 * HLG_A).ln())).abs() < 1e-15);
+        assert_eq!(hlg_scene_light(0.0), 0.0);
+        assert_eq!(hlg_scene_light(0.3), 0.03);
+        assert!((hlg_scene_light(0.5) - 1.0 / 12.0).abs() < 1e-15);
+        assert!((hlg_scene_light(0.5_f64.next_up()) - 1.0 / 12.0).abs() < 1e-12);
+        assert!((hlg_scene_light(1.0) - 1.0).abs() < 1e-7);
+    }
+
+    #[test]
+    fn hlg_gamma_follows_both_formulas_of_the_note() {
+        let near = |peak: f64, gamma: f64| {
+            let got = hlg_system_gamma(peak);
+            assert!((got - gamma).abs() < 1e-6, "{peak}: {got}");
+        };
+        near(1000.0, 1.2);
+        // The ends of the usual range, and just outside it.
+        near(400.0, 1.032_865);
+        near(2000.0, 1.326_433);
+        near(399.999_9, 1.044_120);
+        near(2_000.000_1, 1.333_2);
+        // One octave is a factor of 1.111.
+        near(4000.0, 1.2 * 1.111 * 1.111);
+        near(250.0, 1.2 / 1.111 / 1.111);
+    }
+
+    #[test]
+    fn display_light_is_in_absolute_units() {
+        let light = |color: ColorSpace, peak: Option<f32>, rgb| {
+            let color = peak.map_or(color, |peak| color.with_peak_luminance(peak).unwrap());
+            DisplayLight::new(color).unwrap().light(rgb)
+        };
+        let bt709 = ColorSpace::new(Primaries::BT2020, TransferFunction::Bt709).unwrap();
+        assert_near(
+            light(ColorSpace::SRGB, Some(80.0), [1.0; 3]),
+            [80.0; 3],
+            1e-9,
+        );
+        // BT.1886, not the inverse of the camera curve, which gives 25.96.
+        let half = 100.0 * 0.5_f64.powf(2.4);
+        assert_near(light(bt709, Some(100.0), [0.5; 3]), [half; 3], 1e-12);
+        // The gamma applies to luminance, so it keeps the ratios of a color.
+        let hlg = |peak, rgb| light(ColorSpace::BT2100_HLG, Some(peak), rgb);
+        assert_near(hlg(1000.0, [1.0; 3]), [1000.0; 3], 1e-3);
+        let gray = 1000.0 * (1.0_f64 / 12.0).powf(1.2);
+        assert_near(hlg(1000.0, [0.5; 3]), [gray; 3], 1e-9);
+        let red = 1000.0 / 12.0 * (0.2627_f64 / 12.0).powf(0.2);
+        assert_near(hlg(1000.0, [0.5, 0.0, 0.0]), [red, 0.0, 0.0], 1e-9);
+        // Black stays black where the gamma is below 1.
+        assert!(hlg_system_gamma(100.0) < 1.0);
+        assert_eq!(hlg(100.0, [0.0; 3]), [0.0; 3]);
+
+        assert!(DisplayLight::new(ColorSpace::SRGB).is_none());
+        assert!(DisplayLight::new(ColorSpace::BT2100_HLG).is_none());
     }
 
     #[test]

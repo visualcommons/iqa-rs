@@ -17,6 +17,7 @@
         feature = "iw-ssim",
         feature = "psnr-hvs-m",
         feature = "ciede2000",
+        feature = "delta-e-itp",
         feature = "ssimulacra2",
         feature = "butteraugli"
     )),
@@ -167,6 +168,24 @@ mod psnr_hvs_m_luma {
 mod ciede2000 {
     use super::*;
     property_matrix!(Ciede2000);
+}
+
+#[cfg(feature = "delta-e-itp")]
+mod delta_e_itp_sdr {
+    use super::*;
+    property_matrix!(DeltaEItpSdr);
+}
+
+#[cfg(feature = "delta-e-itp")]
+mod delta_e_itp_pq {
+    use super::*;
+    property_matrix!(DeltaEItpPq);
+}
+
+#[cfg(feature = "delta-e-itp")]
+mod delta_e_itp_hlg {
+    use super::*;
+    property_matrix!(DeltaEItpHlg);
 }
 
 #[cfg(feature = "ssimulacra2")]

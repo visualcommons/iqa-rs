@@ -292,6 +292,11 @@ pub trait Metric<F: PixelFormat> {
     const MIN_DIM: u32;
     /// Whether a change of the alpha channel alone leaves the score perfect.
     const IGNORES_ALPHA: bool = true;
+    /// The color the images of the property suite declare, which the metric must
+    /// support.
+    fn color() -> ColorSpace {
+        ColorSpace::SRGB
+    }
     /// Whether the metric scores images in `color`, rather than refusing them.
     fn supports(color: ColorSpace) -> bool;
     /// Runs the metric on borrowed images.
@@ -742,6 +747,57 @@ impl<F: PixelFormat> Metric<F> for Ciede2000 {
     }
 }
 
+/// Defines ΔE ITP for images in one color, because it needs one of known luminance.
+macro_rules! delta_e_itp {
+    ($token:ident, $name:literal, $color:expr) => {
+        #[doc = concat!("Mean ", $name, ".")]
+        #[cfg(feature = "delta-e-itp")]
+        pub struct $token;
+
+        #[cfg(feature = "delta-e-itp")]
+        impl<F: PixelFormat> Metric<F> for $token {
+            const NAME: &'static str = $name;
+            const ERROR_NAME: &'static str = "ΔE ITP";
+            // A perfect match is color difference zero, and lower is better.
+            const IDENTITY_SCORE: f64 = 0.0;
+            const HIGHER_IS_BETTER: bool = false;
+            // The differences of I, T, and P are squared.
+            const SYMMETRIC: bool = true;
+            // A per-pixel metric with no windowing: it works at any size.
+            const MIN_DIM: u32 = 1;
+            fn color() -> ColorSpace {
+                $color
+            }
+            fn supports(color: ColorSpace) -> bool {
+                color.peak_luminance().is_some()
+            }
+            fn compute_views(
+                reference: ImageView<'_, F>,
+                distorted: ImageView<'_, F>,
+            ) -> iqa::Result<f64> {
+                iqa::delta_e_itp(reference, distorted, iqa::DeltaEItpOptions::default())
+            }
+        }
+    };
+}
+
+/// `color`, with a full-scale sample at `luminance` cd/m².
+pub fn lit(color: ColorSpace, luminance: f32) -> ColorSpace {
+    color.with_peak_luminance(luminance).unwrap()
+}
+
+delta_e_itp!(
+    DeltaEItpSdr,
+    "delta-e-itp (sdr)",
+    lit(ColorSpace::SRGB, 100.0)
+);
+delta_e_itp!(DeltaEItpPq, "delta-e-itp (pq)", ColorSpace::BT2100_PQ);
+delta_e_itp!(
+    DeltaEItpHlg,
+    "delta-e-itp (hlg)",
+    lit(ColorSpace::BT2100_HLG, 1000.0)
+);
+
 /// SSIMULACRA2.
 #[cfg(feature = "ssimulacra2")]
 pub struct Ssim2;
@@ -820,6 +876,12 @@ fn fmt_name<F: 'static>() -> &'static str {
 // The universal property battery
 // ---------------------------------------------------------------------------
 
+/// Two fixtures in [`Metric::color`]: the gradient, and it distorted by `amplitude`.
+fn fixture_pair<F: Fixture, M: Metric<F>>(size: u32, amplitude: f64) -> [Image<F>; 2] {
+    let base = F::base(size, size);
+    [&base, &F::distort(&base, amplitude)].map(|img| declared_as(img, M::color()))
+}
+
 /// Runs every universal full-reference property for metric `M` on format `F`.
 ///
 /// `tests/properties.rs` calls this once per `(format, metric)` pair.
@@ -849,6 +911,7 @@ fn check_identity<F: Fixture, M: Metric<F>>() {
         ("gradient", F::base(24, 24)),
         ("solid", F::solid(24, 24, 128.0)),
     ] {
+        let img = declared_as(&img, M::color());
         let score = M::compute(&img, &img).unwrap_or_else(|e| {
             panic!(
                 "{} [{}/{label}]: identical image errored: {e}",
@@ -868,8 +931,7 @@ fn check_identity<F: Fixture, M: Metric<F>>() {
 
 /// Repeated computation on the same inputs must be bit-identical.
 fn check_determinism<F: Fixture, M: Metric<F>>() {
-    let reference = F::base(32, 32);
-    let distorted = F::distort(&reference, 20.0);
+    let [reference, distorted] = fixture_pair::<F, M>(32, 20.0);
     let first = M::compute(&reference, &distorted).unwrap();
     let second = M::compute(&reference, &distorted).unwrap();
     assert_eq!(
@@ -917,17 +979,18 @@ pub fn declared_as<F: PixelFormat>(img: &Image<F>, color: ColorSpace) -> Image<F
 /// Images that declare different colors must be rejected, even when only the
 /// luminance differs.
 fn check_color_mismatch<F: Fixture, M: Metric<F>>() {
-    let srgb = F::base(24, 24);
-    for color in [
-        ColorSpace::DISPLAY_P3,
-        ColorSpace::SRGB.with_peak_luminance(80.0).unwrap(),
-    ] {
-        let other = declared_as(&srgb, color);
-        for (a, b) in [(&srgb, &other), (&other, &srgb)] {
+    let base = declared_as(&F::base(24, 24), M::color());
+    let p3 = ColorSpace::new(Primaries::DISPLAY_P3, M::color().transfer()).unwrap();
+    let mut others = vec![p3];
+    // PQ fixes its luminance.
+    others.extend(M::color().with_peak_luminance(80.0));
+    for color in others {
+        let other = declared_as(&base, color);
+        for (a, b) in [(&base, &other), (&other, &base)] {
             let result = M::compute(a, b);
             assert!(
                 matches!(result, Err(Error::ColorMismatch { .. })),
-                "{} [{}]: sRGB vs {color:?} should fail with ColorMismatch, got {result:?}",
+                "{} [{}]: another color, {color:?}, should fail with ColorMismatch, got {result:?}",
                 M::NAME,
                 fmt_name::<F>(),
             );
@@ -1107,11 +1170,10 @@ pub fn planes_from_gray(width: u32, gray: &[u16]) -> Vec<u16> {
 
 /// A view over a borrowed buffer must score exactly as the owned image does.
 fn check_borrowed_views<F: Fixture, M: Metric<F>>() {
-    let a = F::base(24, 24);
-    let b = F::distort(&a, 20.0);
+    let [a, b] = fixture_pair::<F, M>(24, 20.0);
     let borrow = |img| -> ImageView<'_, F> {
         let img: &Image<F> = img;
-        ImageView::new(24, 24, img.samples(), ColorSpace::SRGB).unwrap()
+        ImageView::new(24, 24, img.samples(), M::color()).unwrap()
     };
     let owned = M::compute(&a, &b).unwrap();
     let borrowed = M::compute_views(borrow(&a), borrow(&b)).unwrap();
@@ -1139,12 +1201,14 @@ where
     let as_u16 = |step: u16, depth| {
         pair.map(|img| {
             let samples = img.samples().iter().map(|&s| u16::from(s) * step).collect();
-            let img = Image::srgb16(32, 32, samples).unwrap();
+            let color = <M as Metric<Rgb16>>::color();
+            let img = Image::<Rgb16>::new(32, 32, samples, color).unwrap();
             img.with_bit_depth(depth).unwrap()
         })
     };
 
-    let eight = M::compute(pair[0], pair[1]).unwrap();
+    let color = <M as Metric<Rgb8>>::color();
+    let eight = M::compute(&declared_as(pair[0], color), &declared_as(pair[1], color)).unwrap();
     let [a, b] = as_u16(1, BitDepth::Eight);
     assert_eq!(
         eight.to_bits(),
@@ -1158,7 +1222,7 @@ where
         let score = M::compute(&a, &b).unwrap();
         let [fa, fb] = [&a, &b].map(|img| {
             let samples = img.samples().iter().map(|&s| f32::from(s) / max).collect();
-            Image::srgb_f32(32, 32, samples).unwrap()
+            Image::<RgbF32>::new(32, 32, samples, color).unwrap()
         });
         let float = M::compute(&fa, &fb).unwrap();
         assert!(
@@ -1320,10 +1384,12 @@ pub fn check_row_padding<M: Metric<Rgba8>>() {
 fn check_monotonicity<F: Fixture, M: Metric<F>>() {
     // Amplitudes are well separated so the ordering is unambiguous.
     let amplitudes = [0.0, 8.0, 22.0, 55.0];
-    let base = F::base(32, 32);
     let scores: Vec<f64> = amplitudes
         .iter()
-        .map(|&amp| M::compute(&base, &F::distort(&base, amp)).unwrap())
+        .map(|&amp| {
+            let [base, distorted] = fixture_pair::<F, M>(32, amp);
+            M::compute(&base, &distorted).unwrap()
+        })
         .collect();
 
     assert!(
@@ -1353,9 +1419,9 @@ fn check_monotonicity<F: Fixture, M: Metric<F>>() {
 
 /// Distorted scores must be finite and never beat the perfect score.
 fn check_finite_and_bounded<F: Fixture, M: Metric<F>>() {
-    let base = F::base(24, 24);
     for amplitude in [5.0, 25.0, 70.0] {
-        let score = M::compute(&base, &F::distort(&base, amplitude)).unwrap();
+        let [base, distorted] = fixture_pair::<F, M>(24, amplitude);
+        let score = M::compute(&base, &distorted).unwrap();
         assert!(
             score.is_finite(),
             "{} [{}]: amplitude {amplitude} produced a non-finite score {score}",
@@ -1377,6 +1443,7 @@ fn check_finite_and_bounded<F: Fixture, M: Metric<F>>() {
 fn check_alpha<F: Fixture, M: Metric<F>>() {
     let base = F::base(24, 24);
     if let Some(variant) = F::alpha_variant(&base) {
+        let [base, variant] = [&base, &variant].map(|img| declared_as(img, M::color()));
         for (a, b) in [(&base, &variant), (&variant, &base)] {
             let score = M::compute(a, b).unwrap();
             let as_expected = if M::IGNORES_ALPHA {
@@ -1399,8 +1466,7 @@ fn check_alpha<F: Fixture, M: Metric<F>>() {
 
 /// A metric declared symmetric must ignore argument order.
 fn check_symmetry<F: Fixture, M: Metric<F>>() {
-    let a = F::base(24, 24);
-    let b = F::distort(&a, 18.0);
+    let [a, b] = fixture_pair::<F, M>(24, 18.0);
     let forward = M::compute(&a, &b).unwrap();
     let backward = M::compute(&b, &a).unwrap();
     assert_eq!(
