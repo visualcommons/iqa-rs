@@ -87,6 +87,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     println!("ΔE ITP:      {delta_e_itp:.3}");
 
+    // PU21-PSNR and PU21-SSIM — pure Rust; PSNR and SSIM for HDR and SDR. They compare
+    // light too, in an encoding in which equal steps look about equal.
+    let pu21_ssim = iqa::pu21_ssim(
+        ImageView::<Rgb8>::new(w, h, reference.samples(), shown)?,
+        ImageView::<Rgb8>::new(w, h, distorted.samples(), shown)?,
+        iqa::Pu21SsimOptions::default(),
+    )?;
+    println!("PU21-SSIM:   {pu21_ssim:.3}");
+
     // SSIMULACRA2 — requires the `ssimulacra2` feature; 100 = identical.
     let ssimulacra2 = iqa::ssimulacra2(&reference, &distorted)?;
     println!("SSIMULACRA2: {ssimulacra2:.3}");
@@ -138,12 +147,13 @@ A metric scores only what its source defines and returns
 | PSNR-HVS-M                          | SDR, gamma-encoded; scaled to 0 to 255  | PQ, HLG, linear; `Luma709` as above                |
 | CIEDE2000                           | SDR in any primaries, adapted to D65    | PQ, HLG                                            |
 | ΔE ITP                              | PQ, and SDR and HLG of known luminance  | SDR and HLG without a known peak luminance         |
+| PU21-PSNR, PU21-SSIM                | PQ, and SDR and HLG of known luminance  | SDR and HLG without a known peak luminance         |
 | SSIMULACRA2                         | SDR in any primaries libjxl converts    | PQ, HLG                                            |
 | Butteraugli                         | SDR in the same primaries, PQ, HLG      | HLG without a known peak luminance                 |
 
 - PSNR and the SSIM family score samples as they are encoded, against the full
   scale of the declared bit depth. **On PQ or HLG they compare code values and are
-  not perceptual HDR scores.**
+  not perceptual HDR scores.** Use PU21-PSNR and PU21-SSIM for HDR.
 - By default they average over R, G, and B. The `Luma` mode weighs the channels for
   the declared primaries, and `Luma709` always as BT.709 does.
 - PSNR-HVS-M ignores partial 8x8 blocks at the right and bottom edges, as its
@@ -158,6 +168,11 @@ A metric scores only what its source defines and returns
   luminance, except PQ, which fixes it. HLG is decoded for a display of that peak with a
   black level of zero, and `Bt709` with the display curve of BT.1886. PQ and HLG samples
   must be from 0 to 1, and no pixel may have negative light or more than 10,000 cd/m².
+- PU21-PSNR and PU21-SSIM decode samples to light in the same way. Light outside 0.005 to
+  10,000 cd/m² counts as the nearest end of that range, as in the authors' code, so
+  differences beyond it do not affect the score. PU21-PSNR covers R, G, and B in the
+  primaries of the images, or luminance with `Pu21PsnrMode::Luminance`. PU21-SSIM covers
+  luminance.
 - SSIMULACRA2 and Butteraugli blend images with alpha on a dark and on a bright
   background, as their reference tools do. The other metrics ignore alpha.
 
@@ -178,7 +193,7 @@ iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 ```
 
 The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
-`delta-e-itp`, `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
+`delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
 computed; `--list-metrics` prints them and each metric's direction.
 
 TIFF, EXR, AVIF, and JPEG XL files need a decoder that is not built by default. Ask for the ones you want;
@@ -264,6 +279,8 @@ The other metrics have "no published interpretation":
 | `iw-ssim`     | the authors' paper and page give none                                            |
 | `ciede2000`   | none was found, but the text of the standard, ISO/CIE 11664-6, was not available |
 | `delta-e-itp` | BT.2124 describes the difference of two colors, and this is the mean of many     |
+| `pu21-psnr`   | the authors' paper and code give none                                            |
+| `pu21-ssim`   | the authors' paper and code give none                                            |
 | `butteraugli` | libjxl's thresholds are for the maximum norm, and this is the 3-norm             |
 
 [BT.2124](https://www.itu.int/rec/R-REC-BT.2124) scales the ΔE ITP of two colors so "that a
@@ -304,11 +321,11 @@ pairs of depths are compared in floating point.
 - `--color` takes `srgb`, `display-p3`, `adobe-rgb`, `prophoto-rgb`, `bt709`, `bt2020`,
   `bt2100-pq`, `bt2100-hlg`, or two ITU-T H.273 code points for primaries and transfer
   function, such as `9/16`.
-- `delta-e-itp` needs `--peak-luminance` for everything but PQ.
+- `delta-e-itp`, `pu21-psnr`, and `pu21-ssim` need `--peak-luminance` for everything but PQ.
 - Butteraugli needs `--peak-luminance` for HLG. For SDR it is the brightness of the
   display, 80 if it is not given.
 - An EXR file does not fix how bright a sample of 1 is. State it with `--peak-luminance`;
-  Butteraugli and `delta-e-itp` give an error without it. If the file has `whiteLuminance`, a note shows
+  Butteraugli, `delta-e-itp`, `pu21-psnr`, and `pu21-ssim` give an error without it. If the file has `whiteLuminance`, a note shows
   the value, but it is not used by itself.
 - The image of an EXR file is its display window. Pixels without samples are black, and
   transparent if there is alpha. Color is divided by alpha, by which EXR files multiply
@@ -351,7 +368,7 @@ are not.
 
 ## Metrics
 
-The table below tracks the planned metric set — the ten-metric full-reference core that covers essentially every published JXL/AVIF codec comparison from the last two years, plus LPIPS as a learned reference metric.
+The table below tracks the planned metric set — the twelve-metric full-reference core that covers essentially every published JXL/AVIF codec comparison from the last two years, plus LPIPS as a learned reference metric.
 
 The `Implementation` column points at the implementation `iqa` is built on. We prefer porting or binding the upstream source implementation over reusing a Rust-specific reimplementation: cross-compilation is a requirement, but portability beyond that is not, so staying close to the reference keeps results faithful.
 
@@ -367,6 +384,8 @@ The `Implementation` column points at the implementation `iqa` is built on. We p
 | IW-SSIM     | [Wang & Li `iwssim.m`](https://ece.uwaterloo.ca/~z70wang/research/iwssim/)          | Stable and tested |
 | CIEDE2000   | Native implementation                                                               | Stable and tested |
 | ΔE ITP      | Native implementation of ITU-R BT.2124-0                                            | Stable and tested |
+| PU21-PSNR   | [Mantiuk & Azimi `pu21_metric.m`](https://github.com/gfxdisp/pu21)                  | Stable and tested |
+| PU21-SSIM   | [Mantiuk & Azimi `pu21_metric.m`](https://github.com/gfxdisp/pu21)‡                 | Stable and tested |
 | LPIPS       | [richzhang/PerceptualSimilarity](https://github.com/richzhang/PerceptualSimilarity) | Not planned*      |
 
 *: LPIPS is Python implementation only.
@@ -378,6 +397,9 @@ L\*a\*b\* metric: that implementation is AGPL-licensed and defined only by its
 source, so it cannot be reproduced under this crate's permissive
 (MIT OR Apache-2.0) license. No numeric parity with it is implied.
 
+‡: `pu21_metric.m` calls the `ssim` function of MATLAB, which was not available. It was run
+with the code of SSIM's authors in its place, see [below](#pu21).
+
 <!-- TODO: the links for xiph/daala are broken. I also suspect they don't have a good library implementation for them. -->
 
 **Status legend:**
@@ -386,8 +408,8 @@ source, so it cannot be reproduced under this crate's permissive
 - **Not validated** — implemented, but its reference could not be run, so no score
   has been compared with it. No metric is in this state.
 - **Stable and tested** — implemented and compared with its reference: the authors'
-  or the vendored code for SSIMULACRA2, Butteraugli, SSIM, MS-SSIM, IW-SSIM and
-  PSNR-HVS-M; the published data set and `colour-science` for CIEDE2000; the worked
+  or the vendored code for SSIMULACRA2, Butteraugli, SSIM, MS-SSIM, IW-SSIM,
+  PSNR-HVS-M, PU21-PSNR and PU21-SSIM‡; the published data set and `colour-science` for CIEDE2000; the worked
   example of the recommendation and `colour-science` for ΔE ITP; the
   defining formula for PSNR and DSSIM, which have no reference program.
 
@@ -408,6 +430,8 @@ How closely each metric is held to its reference, as the tests enforce it:
 | CIEDE2000   | 0.0000000001                       | `colour-science` 0.4.7, given our sRGB matrix   | 8 and 16-bit, odd sizes        |
 | CIEDE2000   | 0.0006                             | `colour-science` 0.4.7, as it ships             | 8 and 16-bit, odd sizes        |
 | ΔE ITP      | 0.000000001                        | `colour-science` 0.4.7                          | 8 to 16-bit, float, HDR, SDR   |
+| PU21-PSNR   | 0.000000001 dB                     | `pu21_metric.m`                                 | 8 to 16-bit, float, HDR, SDR   |
+| PU21-SSIM   | 0.000000001                        | `pu21_metric.m`, with a stand-in for `ssim`‡    | 8 to 16-bit, float, HDR, SDR   |
 
 The two C++ metrics allow more. Their last digits depend on the CPU's SIMD
 instructions, and SSIMULACRA2 also carries the rounding difference described below;
@@ -478,6 +502,17 @@ for peaks from 100 to 4000 cd/m², and SDR in several primaries and transfer fun
 recommendation is a test too. One value it prints, I = 0.3554, does not follow from its
 own steps, which give 0.3557 here and in `colour-science`.
 
+<a id="pu21"></a>PU21-PSNR and PU21-SSIM port the `banding_glare` encoder of
+[`gfxdisp/pu21`](https://github.com/gfxdisp/pu21), the variant its authors recommend, and
+`tests/pu21_reference.rs` compares both with their `pu21_metric.m`, run in Octave
+(`scripts/gen-pu21-goldens.sh`), on PQ, HLG, SDR, and linear light. That code calls `ssim`
+of MATLAB, which Octave lacks and which could not be run. The `ssim_index.m` of SSIM's
+authors stands in for it, on planes extended by repeating the outermost pixels, because
+MATLAB gives every pixel a value. How it fills the edges is not documented. A published
+MATLAB score rules out leaving them out or filling them with zeros, but hardly tells
+repeating pixels from mirroring them, so PU21-SSIM may differ slightly from MATLAB for
+content near the edges.
+
 DSSIM is `(1 - SSIM) / 2` and nothing else, so its reference is SSIM's:
 `tests/dssim.rs` checks bit for bit that `iqa::dssim` is that transform of
 `iqa::ssim`, at both bit depths.
@@ -517,6 +552,7 @@ Each metric is gated behind its own Cargo feature:
 | `psnr-hvs-m`     | **no**  | Native Rust; DCT-domain PSNR with a CSF and contrast masking. **License restricts commercial use**, see below.     |
 | `ciede2000`      | yes     | Native Rust; CIEDE2000 (ΔE₀₀) mean color difference in CIELAB (D65).                                                |
 | `delta-e-itp`    | yes     | Native Rust; ΔE ITP (ITU-R BT.2124) mean color difference for HDR and SDR.                                         |
+| `pu21`           | yes     | Native Rust; PU21-PSNR and PU21-SSIM for HDR and SDR. Enables `ssim`.                                              |
 | `ssimulacra2`    | yes     | Binds the vendored C++ reference; see the build requirements below.                                                |
 | `butteraugli`    | yes     | Binds vendored libjxl C++; shares the same native build as `ssimulacra2`.                                          |
 | `vendored-lcms2` | yes     | Builds the `lcms2` dependency from vendored source — no system lib needed. Ignored when `system-lcms2` is on.      |
