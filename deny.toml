@@ -16,7 +16,7 @@ yanked = "warn"
 
 [licenses]
 # Every licence the dependency tree needs. A new one is a deliberate addition.
-allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+allow = ["Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0"]
 unused-allowed-license = "deny"
 
 [bans]
