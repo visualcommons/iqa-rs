@@ -38,12 +38,18 @@
 //! with its own mirror image, as in the reference. A 1080-pixel side therefore
 //! shrinks to 540, 270, 135, and 68.
 //!
+//! # Memory
+//!
+//! The images are read a row at a time, and every scale is computed as its rows
+//! arrive. The working memory grows with the width of the images and not with
+//! their height.
+//!
 //! [`ssim`]: crate::ssim
 
 use crate::error::Result;
 use crate::format::PixelFormat;
 use crate::image::ImageView;
-use crate::ssim::{K1, K2, SsimMode, WINDOW, gaussian_window, ssim_cs_map_means};
+use crate::ssim::{K1, K2, Mean, Signal, SsimMode, SsimRows, Term, WINDOW, average_signals};
 
 /// Maximum number of pyramid scales (the canonical MS-SSIM uses five).
 const MAX_SCALES: usize = 5;
@@ -163,102 +169,113 @@ pub fn msssim<'a, F: PixelFormat>(
     let luma = opts.mode.luma_weights(reference.color_space(), "MS-SSIM")?;
     reference.check_min_size(WINDOW as u32)?;
 
-    let (width, height) = reference.dimensions();
     let l = reference.max_value();
     let c1 = (K1 * l).powi(2);
     let c2 = (K2 * l).powi(2);
-
-    let score = match luma {
-        None => {
-            let channels = reference.color_channels();
-            let total: f64 = (0..channels)
-                .map(|c| {
-                    let r = channel_buffer(&reference, c);
-                    let d = channel_buffer(&distorted, c);
-                    msssim_of_signal(&r, &d, width, height, c1, c2)
-                })
-                .sum();
-            total / channels as f64
-        }
-        Some(weights) => {
-            let r = luma_buffer(&reference, weights);
-            let d = luma_buffer(&distorted, weights);
-            msssim_of_signal(&r, &d, width, height, c1, c2)
-        }
-    };
-
-    Ok(score)
+    Ok(average_signals(reference, distorted, luma, |r, d| {
+        msssim_of_signal(r, d, c1, c2)
+    }))
 }
 
-/// Extracts channel `c` of `img` into a row-major `f64` buffer.
-fn channel_buffer<F: PixelFormat>(img: &ImageView<'_, F>, c: usize) -> Vec<f64> {
-    let (width, height) = img.dimensions();
-    let mut buf = Vec::with_capacity(width as usize * height as usize);
-    for y in 0..height {
-        for x in 0..width {
-            buf.push(img.sample_at(x, y, c));
-        }
-    }
-    buf
-}
-
-/// Extracts the luma of `img` into a row-major `f64` buffer.
-fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>, weights: [f64; 3]) -> Vec<f64> {
-    let (width, height) = img.dimensions();
-    let mut buf = Vec::with_capacity(width as usize * height as usize);
-    for y in 0..height {
-        for x in 0..width {
-            buf.push(img.luma_at(x, y, weights));
-        }
-    }
-    buf
-}
-
-/// MS-SSIM of one signal (a single channel, or luma), given as row-major `f64`
-/// buffers of size `width * height` and the SSIM stabilizing constants.
-fn msssim_of_signal(
-    reference: &[f64],
-    distorted: &[f64],
-    width: u32,
-    height: u32,
+/// MS-SSIM of one signal of each image, given the SSIM stabilizing constants.
+fn msssim_of_signal<F: PixelFormat>(
+    reference: Signal<'_, F>,
+    distorted: Signal<'_, F>,
     c1: f64,
     c2: f64,
 ) -> f64 {
-    let window = gaussian_window();
-    let scales = num_scales(width, height);
-    let weights = scale_weights(scales);
+    let (width, height) = reference.dimensions();
+    let count = num_scales(width as u32, height as u32);
+    let mut scale_width = width;
+    let mut scales: Vec<Scale> = (0..count)
+        .map(|scale| {
+            // Intermediate scales contribute only the contrast-structure term; the
+            // coarsest scale contributes the full SSIM (which folds in luminance).
+            let term = if scale == count - 1 {
+                Term::Full
+            } else {
+                Term::ContrastStructure
+            };
+            let this = Scale::new(scale_width, term, c1, c2);
+            scale_width = scale_width.div_ceil(2);
+            this
+        })
+        .collect();
 
-    let mut r = reference.to_vec();
-    let mut d = distorted.to_vec();
-    let (mut w, mut h) = (width, height);
+    let (mut r, mut d) = (vec![0.0; width], vec![0.0; width]);
+    for y in 0..height {
+        reference.read_row(y, &mut r);
+        distorted.read_row(y, &mut d);
+        push_row(&mut scales, &r, &d);
+    }
+    finish(&mut scales);
 
-    let mut product = 1.0;
-    for (scale, &weight) in weights.iter().enumerate() {
-        let stride = w as usize;
-        let (full, cs) = ssim_cs_map_means(
-            w,
-            h,
-            &window,
-            c1,
-            c2,
-            |x, y| r[y as usize * stride + x as usize],
-            |x, y| d[y as usize * stride + x as usize],
-        );
-        // Intermediate scales contribute only the contrast-structure term; the
-        // coarsest scale contributes the full SSIM (which folds in luminance).
-        let term = if scale == scales - 1 { full } else { cs };
-        product *= term.max(TERM_FLOOR).powf(weight);
+    scales
+        .iter()
+        .zip(scale_weights(count))
+        .map(|(scale, weight)| scale.mean.get().max(TERM_FLOOR).powf(weight))
+        .product()
+}
 
-        if scale + 1 < scales {
-            let (rn, nw, nh) = downsample(&r, w, h);
-            let (dn, _, _) = downsample(&d, w, h);
-            r = rn;
-            d = dn;
-            w = nw;
-            h = nh;
+/// One scale of the pyramid.
+struct Scale {
+    map: SsimRows,
+    mean: Mean,
+    /// The upper row of the 2x2 blocks being averaged, reference first, while
+    /// `has_upper` is set: it waits for the lower one.
+    upper: [Vec<f64>; 2],
+    has_upper: bool,
+    /// A row of the next scale.
+    averaged: [Vec<f64>; 2],
+}
+
+impl Scale {
+    fn new(width: usize, term: Term, c1: f64, c2: f64) -> Self {
+        let rows = |width| [vec![0.0; width], vec![0.0; width]];
+        Self {
+            map: SsimRows::new(width, term, c1, c2),
+            mean: Mean::default(),
+            upper: rows(width),
+            has_upper: false,
+            averaged: rows(width.div_ceil(2)),
         }
     }
-    product
+}
+
+/// Adds the next row of both signals to the first of `scales`, and the row it may
+/// complete at half the size to the scales after it.
+fn push_row(scales: &mut [Scale], r: &[f64], d: &[f64]) {
+    let Some((scale, coarser)) = scales.split_first_mut() else {
+        return;
+    };
+    if let Some(values) = scale.map.push(r, d) {
+        scale.mean.add_row(values);
+    }
+    if scale.has_upper {
+        for ((upper, lower), averaged) in scale.upper.iter().zip([r, d]).zip(&mut scale.averaged) {
+            downsample_row(upper, lower, averaged);
+        }
+        push_row(coarser, &scale.averaged[0], &scale.averaged[1]);
+    } else {
+        scale.upper[0].copy_from_slice(r);
+        scale.upper[1].copy_from_slice(d);
+    }
+    scale.has_upper = !scale.has_upper;
+}
+
+/// Ends the signals. Where a scale has an odd height, its last row is averaged
+/// with itself.
+fn finish(scales: &mut [Scale]) {
+    let Some((scale, coarser)) = scales.split_first_mut() else {
+        return;
+    };
+    if scale.has_upper {
+        for (upper, averaged) in scale.upper.iter().zip(&mut scale.averaged) {
+            downsample_row(upper, upper, averaged);
+        }
+        push_row(coarser, &scale.averaged[0], &scale.averaged[1]);
+    }
+    finish(coarser);
 }
 
 /// Number of pyramid scales to use for a `width`×`height` signal: up to
@@ -266,7 +283,7 @@ fn msssim_of_signal(
 /// least the window.
 ///
 /// This is the reference's own size check, so it divides rounding down although
-/// [`downsample`] rounds up: a 175-pixel side would still be 11 pixels at the
+/// [`downsample_row`] rounds up: a 175-pixel side would still be 11 pixels at the
 /// fifth scale, but the reference refuses to score it.
 fn num_scales(mut width: u32, mut height: u32) -> usize {
     let mut scales = 1;
@@ -295,28 +312,17 @@ fn scale_weights(scales: usize) -> Vec<f64> {
     used.iter().map(|w| w / sum).collect()
 }
 
-/// Low-pass-and-decimate one signal by a factor of two: each output sample is
-/// the average of a 2x2 block of inputs. Odd sizes round up, and the block that
-/// overhangs the edge repeats the last row or column, matching the reference's
+/// Low-pass-and-decimate two rows of a signal by a factor of two: each output
+/// sample is the average of a 2x2 block of inputs. Odd sizes round up, and the
+/// block that overhangs the edge repeats the last column, or the last row in
+/// [`finish`], matching the reference's
 /// `imfilter(..., ones(2)/4, 'symmetric', 'same')` followed by `1:2:end`.
-fn downsample(src: &[f64], width: u32, height: u32) -> (Vec<f64>, u32, u32) {
-    let (nw, nh) = (width.div_ceil(2), height.div_ceil(2));
-    let stride = width as usize;
-    let (last_x, last_y) = (stride - 1, height as usize - 1);
-    let out_stride = nw as usize;
-    let mut out = vec![0.0; out_stride * nh as usize];
-    for j in 0..nh as usize {
-        for i in 0..nw as usize {
-            let (x0, y0) = (2 * i, 2 * j);
-            let (x1, y1) = ((x0 + 1).min(last_x), (y0 + 1).min(last_y));
-            let sum = src[y0 * stride + x0]
-                + src[y0 * stride + x1]
-                + src[y1 * stride + x0]
-                + src[y1 * stride + x1];
-            out[j * out_stride + i] = sum / 4.0;
-        }
+fn downsample_row(upper: &[f64], lower: &[f64], out: &mut [f64]) {
+    let blocks = upper.chunks(2).zip(lower.chunks(2));
+    for (value, (upper, lower)) in out.iter_mut().zip(blocks) {
+        let last = upper.len() - 1;
+        *value = (upper[0] + upper[last] + lower[0] + lower[last]) / 4.0;
     }
-    (out, nw, nh)
 }
 
 #[cfg(test)]
@@ -362,23 +368,47 @@ mod tests {
 
     #[test]
     fn downsample_averages_even_blocks() {
-        let src = [
-            1.0, 3.0, 10.0, 20.0, //
-            5.0, 7.0, 30.0, 40.0,
-        ];
-        assert_eq!(downsample(&src, 4, 2), (vec![4.0, 25.0], 2, 1));
+        let mut out = [0.0; 2];
+        downsample_row(&[1.0, 3.0, 10.0, 20.0], &[5.0, 7.0, 30.0, 40.0], &mut out);
+        assert_eq!(out, [4.0, 25.0]);
     }
 
     #[test]
-    fn downsample_rounds_odd_sizes_up_and_mirrors_the_edge() {
-        let src = [
-            1.0, 3.0, 10.0, //
-            5.0, 7.0, 20.0, //
-            2.0, 6.0, 50.0,
-        ];
-        // The right column averages x = 2 with itself, the bottom row y = 2
-        // with itself, and the corner is the source corner alone.
-        assert_eq!(downsample(&src, 3, 3), (vec![4.0, 15.0, 4.0, 50.0], 2, 2));
+    fn downsample_rounds_odd_widths_up_and_mirrors_the_edge() {
+        // The right column averages x = 2 with itself.
+        let mut out = [0.0; 2];
+        downsample_row(&[1.0, 3.0, 10.0], &[5.0, 7.0, 20.0], &mut out);
+        assert_eq!(out, [4.0, 15.0]);
+    }
+
+    #[test]
+    fn odd_heights_mirror_the_last_row() {
+        // 45 rows shrink to 23 and then 12. The last row of each is averaged with
+        // itself, which is what doubling the last row of the image does too.
+        let mut state = 3_u32;
+        let mut noise = |n: usize| -> Vec<u8> {
+            (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect()
+        };
+        let (r, d) = (noise(48 * 45), noise(48 * 45));
+        let averages = |height: usize, repeat_last: bool| {
+            let mut scales: Vec<Scale> = [48, 24, 12]
+                .map(|width| Scale::new(width, Term::ContrastStructure, 6.5025, 58.5225))
+                .into();
+            let widen = |row: &[u8]| -> Vec<f64> { row.iter().map(|&v| f64::from(v)).collect() };
+            for y in (0..height).chain(repeat_last.then_some(height - 1)) {
+                let row = y * 48..(y + 1) * 48;
+                push_row(&mut scales, &widen(&r[row.clone()]), &widen(&d[row]));
+            }
+            finish(&mut scales);
+            [scales[1].mean.get(), scales[2].mean.get()]
+        };
+        assert_eq!(averages(45, false), averages(45, true));
+        assert_ne!(averages(45, false), averages(44, false));
     }
 
     #[test]

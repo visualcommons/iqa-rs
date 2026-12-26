@@ -9,9 +9,12 @@
 #![cfg(feature = "ms-ssim")]
 
 mod common;
+#[path = "../benches/peak_heap/mod.rs"]
+mod peak_heap;
 
 use common::*;
 use iqa::{Error, MsssimOptions, SsimMode, SsimOptions, msssim, ssim};
+use peak_heap::peak_heap;
 
 const RGB_AVERAGED: MsssimOptions = MsssimOptions::new().with_mode(SsimMode::RgbAveraged);
 const LUMA709: MsssimOptions = MsssimOptions::new().with_mode(SsimMode::Luma709);
@@ -34,12 +37,12 @@ fn identical_images_score_one() {
     let rgba8 = Rgba8::base(48, 48);
     let rgba16 = Rgba16::base(48, 48);
     for opts in [RGB_AVERAGED, LUMA709] {
-        assert_close(msssim(&rgb8, &rgb8, opts).unwrap(), 1.0, "srgb8");
-        assert_close(msssim(&rgb16, &rgb16, opts).unwrap(), 1.0, "srgb16");
-        assert_close(msssim(&gray8, &gray8, opts).unwrap(), 1.0, "gray8");
-        assert_close(msssim(&gray16, &gray16, opts).unwrap(), 1.0, "gray16");
-        assert_close(msssim(&rgba8, &rgba8, opts).unwrap(), 1.0, "rgba8");
-        assert_close(msssim(&rgba16, &rgba16, opts).unwrap(), 1.0, "rgba16");
+        assert_eq!(msssim(&rgb8, &rgb8, opts).unwrap(), 1.0, "srgb8");
+        assert_eq!(msssim(&rgb16, &rgb16, opts).unwrap(), 1.0, "srgb16");
+        assert_eq!(msssim(&gray8, &gray8, opts).unwrap(), 1.0, "gray8");
+        assert_eq!(msssim(&gray16, &gray16, opts).unwrap(), 1.0, "gray16");
+        assert_eq!(msssim(&rgba8, &rgba8, opts).unwrap(), 1.0, "rgba8");
+        assert_eq!(msssim(&rgba16, &rgba16, opts).unwrap(), 1.0, "rgba16");
     }
 }
 
@@ -189,4 +192,20 @@ fn dimension_mismatch_is_an_error() {
         msssim(&a, &b, RGB_AVERAGED),
         Err(Error::DimensionMismatch { .. }),
     ));
+}
+
+#[test]
+fn memory_does_not_grow_with_the_height() {
+    let peak = |width, height| {
+        let base = Gray8::base(width, height);
+        let distorted = Gray8::distort(&base, 20.0);
+        let (score, bytes) = peak_heap(|| msssim(&base, &distorted, RGB_AVERAGED));
+        score.unwrap();
+        bytes
+    };
+    // All five scales run at both heights.
+    let (low, high) = (peak(192, 192), peak(192, 960));
+    assert_eq!(low, high);
+    // The figure is not zero because nothing was counted: a row has 192 samples.
+    assert!(low > 192 * size_of::<f64>(), "{low} bytes");
 }

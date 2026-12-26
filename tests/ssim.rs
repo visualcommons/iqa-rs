@@ -8,9 +8,12 @@
 #![cfg(feature = "ssim")]
 
 mod common;
+#[path = "../benches/peak_heap/mod.rs"]
+mod peak_heap;
 
 use common::*;
 use iqa::{Error, SsimMode, SsimOptions, ssim};
+use peak_heap::peak_heap;
 
 const RGB_AVERAGED: SsimOptions = SsimOptions::new().with_mode(SsimMode::RgbAveraged);
 const LUMA709: SsimOptions = SsimOptions::new().with_mode(SsimMode::Luma709);
@@ -32,12 +35,12 @@ fn identical_images_score_one() {
     let rgba8 = Rgba8::base(16, 16);
     let rgba16 = Rgba16::base(16, 16);
     for opts in [RGB_AVERAGED, LUMA709] {
-        assert_close(ssim(&rgb8, &rgb8, opts).unwrap(), 1.0, "srgb8");
-        assert_close(ssim(&rgb16, &rgb16, opts).unwrap(), 1.0, "srgb16");
-        assert_close(ssim(&gray8, &gray8, opts).unwrap(), 1.0, "gray8");
-        assert_close(ssim(&gray16, &gray16, opts).unwrap(), 1.0, "gray16");
-        assert_close(ssim(&rgba8, &rgba8, opts).unwrap(), 1.0, "rgba8");
-        assert_close(ssim(&rgba16, &rgba16, opts).unwrap(), 1.0, "rgba16");
+        assert_eq!(ssim(&rgb8, &rgb8, opts).unwrap(), 1.0, "srgb8");
+        assert_eq!(ssim(&rgb16, &rgb16, opts).unwrap(), 1.0, "srgb16");
+        assert_eq!(ssim(&gray8, &gray8, opts).unwrap(), 1.0, "gray8");
+        assert_eq!(ssim(&gray16, &gray16, opts).unwrap(), 1.0, "gray16");
+        assert_eq!(ssim(&rgba8, &rgba8, opts).unwrap(), 1.0, "rgba8");
+        assert_eq!(ssim(&rgba16, &rgba16, opts).unwrap(), 1.0, "rgba16");
     }
 }
 
@@ -55,6 +58,22 @@ fn uniform_inputs_match_the_closed_form() {
         ssim(&reference, &distorted, RGB_AVERAGED).unwrap(),
         expected,
         "uniform 100 vs 120",
+    );
+}
+
+#[test]
+fn large_uniform_inputs_match_the_closed_form() {
+    // Every position has the same value, so plain addition rounds the same way
+    // time after time: it would be off by 1.5e-11 here, and by more on larger
+    // images.
+    let reference = gray8(1024, 768, |_, _| 200);
+    let distorted = gray8(1024, 768, |_, _| 210);
+    let c1 = (0.01 * 255.0_f64).powi(2);
+    let expected = (2.0 * 200.0 * 210.0 + c1) / (200.0 * 200.0 + 210.0 * 210.0 + c1);
+    let score = ssim(&reference, &distorted, RGB_AVERAGED).unwrap();
+    assert!(
+        (score - expected).abs() < 1e-13,
+        "got {score}, expected {expected}"
     );
 }
 
@@ -160,4 +179,19 @@ fn dimension_mismatch_is_an_error() {
         ssim(&a, &b, RGB_AVERAGED),
         Err(Error::DimensionMismatch { .. }),
     ));
+}
+
+#[test]
+fn memory_does_not_grow_with_the_height() {
+    let peak = |width, height| {
+        let base = Gray8::base(width, height);
+        let distorted = Gray8::distort(&base, 20.0);
+        let (score, bytes) = peak_heap(|| ssim(&base, &distorted, RGB_AVERAGED));
+        score.unwrap();
+        bytes
+    };
+    let (low, high) = (peak(192, 192), peak(192, 960));
+    assert_eq!(low, high);
+    // The figure is not zero because nothing was counted: a row has 192 samples.
+    assert!(low > 192 * size_of::<f64>(), "{low} bytes");
 }

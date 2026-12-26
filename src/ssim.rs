@@ -14,6 +14,9 @@
 //! `K1 = 0.01`, `K2 = 0.03`, and `L` the dynamic range of the bit depth.
 //!
 //! Each image must be at least 11x11 — the window has to fit at least once.
+//!
+//! The images are read a row at a time. The working memory grows with their width
+//! and not with their height.
 
 use crate::color::ColorSpace;
 use crate::error::Result;
@@ -170,217 +173,339 @@ pub fn ssim<'a, F: PixelFormat>(
     let luma = opts.mode.luma_weights(reference.color_space(), "SSIM")?;
     reference.check_min_size(WINDOW as u32)?;
 
-    let (width, height) = reference.dimensions();
-    let window = gaussian_window();
     let l = reference.max_value();
     let c1 = (K1 * l).powi(2);
     let c2 = (K2 * l).powi(2);
+    Ok(average_signals(reference, distorted, luma, |r, d| {
+        ssim_of_signal(r, d, c1, c2)
+    }))
+}
 
-    let score = match luma {
+/// Mean SSIM of one signal of each image.
+fn ssim_of_signal<F: PixelFormat>(
+    reference: Signal<'_, F>,
+    distorted: Signal<'_, F>,
+    c1: f64,
+    c2: f64,
+) -> f64 {
+    let (width, height) = reference.dimensions();
+    let mut map = SsimRows::new(width, Term::Full, c1, c2);
+    let mut mean = Mean::default();
+    let (mut r, mut d) = (vec![0.0; width], vec![0.0; width]);
+    for y in 0..height {
+        reference.read_row(y, &mut r);
+        distorted.read_row(y, &mut d);
+        if let Some(values) = map.push(&r, &d) {
+            mean.add_row(values);
+        }
+    }
+    mean.get()
+}
+
+/// One plane of an image, read a row at a time: a color channel, or luma.
+#[derive(Clone, Copy)]
+pub(crate) struct Signal<'a, F: PixelFormat> {
+    image: ImageView<'a, F>,
+    source: Source,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Channel(usize),
+    Luma([f64; 3]),
+}
+
+impl<F: PixelFormat> Signal<'_, F> {
+    /// Width and height in pixels.
+    pub(crate) fn dimensions(&self) -> (usize, usize) {
+        let (width, height) = self.image.dimensions();
+        (width as usize, height as usize)
+    }
+
+    /// Reads row `y` into `row`, which is as long as the image is wide.
+    pub(crate) fn read_row(&self, y: usize, row: &mut [f64]) {
+        let y = y as u32;
+        match self.source {
+            Source::Channel(c) => {
+                for (x, value) in (0..).zip(row) {
+                    *value = self.image.sample_at(x, y, c);
+                }
+            }
+            Source::Luma(weights) => {
+                for (x, value) in (0..).zip(row) {
+                    *value = self.image.luma_at(x, y, weights);
+                }
+            }
+        }
+    }
+}
+
+/// Scores the luma of the images if `luma` has its weights, and otherwise each
+/// color channel, which are then averaged.
+pub(crate) fn average_signals<'a, F: PixelFormat>(
+    reference: ImageView<'a, F>,
+    distorted: ImageView<'a, F>,
+    luma: Option<[f64; 3]>,
+    score: impl Fn(Signal<'a, F>, Signal<'a, F>) -> f64,
+) -> f64 {
+    let score_source = |source| {
+        let [r, d] = [reference, distorted].map(|image| Signal { image, source });
+        score(r, d)
+    };
+    match luma {
+        Some(weights) => score_source(Source::Luma(weights)),
         None => {
             let channels = reference.color_channels();
             let total: f64 = (0..channels)
-                .map(|c| {
-                    ssim_map_mean(
-                        width,
-                        height,
-                        &window,
-                        c1,
-                        c2,
-                        |x, y| reference.sample_at(x, y, c),
-                        |x, y| distorted.sample_at(x, y, c),
-                    )
-                })
+                .map(|c| score_source(Source::Channel(c)))
                 .sum();
             total / channels as f64
         }
-        Some(weights) => ssim_map_mean(
-            width,
-            height,
-            &window,
+    }
+}
+
+/// The 11 weights of the Gaussian window along one axis. They sum to 1.0.
+///
+/// The square window is the product of this one with itself, so filtering the
+/// rows and then the columns gives the same result as filtering with the square.
+fn gaussian_window() -> [f64; WINDOW] {
+    let center = (WINDOW as f64 - 1.0) / 2.0;
+    let weights: [f64; WINDOW] = std::array::from_fn(|i| {
+        let d = i as f64 - center;
+        // `2σ²` is grouped as `2 * (σ * σ)` so each operator is independently
+        // meaningful: written flat as `2.0 * SIGMA * SIGMA`, swapping the last
+        // `*` for `+` yields the same 4.5 at σ = 1.5, an equivalent mutation no
+        // test could catch.
+        (-(d * d) / (2.0 * (SIGMA * SIGMA))).exp()
+    });
+    let sum: f64 = weights.iter().sum();
+    weights.map(|w| w / sum)
+}
+
+/// A sum that keeps the rounding error of each addition, so its own error does
+/// not grow with the number of values (Knuth's two-sum).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sum {
+    sum: f64,
+    error: f64,
+}
+
+impl Sum {
+    pub(crate) fn add(&mut self, value: f64) {
+        let sum = self.sum + value;
+        let added = sum - self.sum;
+        self.error += (self.sum - (sum - added)) + (value - added);
+        self.sum = sum;
+    }
+
+    pub(crate) fn get(self) -> f64 {
+        self.sum + self.error
+    }
+}
+
+/// The mean of a map that arrives a row at a time.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Mean {
+    sum: Sum,
+    count: usize,
+}
+
+impl Mean {
+    pub(crate) fn add_row(&mut self, values: &[f64]) {
+        for &value in values {
+            self.sum.add(value);
+        }
+        self.count += values.len();
+    }
+
+    pub(crate) fn get(self) -> f64 {
+        self.sum.get() / self.count as f64
+    }
+}
+
+/// Which value [`SsimRows`] computes at each window position.
+#[derive(Clone, Copy)]
+pub(crate) enum Term {
+    /// The whole structural similarity.
+    Full,
+    /// Only the contrast-structure term `cs = (2σxy + C2) / (σx² + σy² + C2)`,
+    /// which MS-SSIM and IW-SSIM take from every scale but the coarsest.
+    #[cfg_attr(
+        not(any(feature = "ms-ssim", feature = "iw-ssim")),
+        allow(dead_code, reason = "only the multi-scale metrics use it")
+    )]
+    ContrastStructure,
+}
+
+/// The SSIM map of two planes, computed one row at a time.
+///
+/// The planes go in row by row through [`push`](Self::push). The map has one
+/// value for each position where the 11x11 window fits, so it is 10 smaller than
+/// the planes in each direction. Only the statistics of the last 11 rows are
+/// kept: the memory grows with the width and not with the height.
+///
+/// Each statistic is computed along the rows first and then along the columns.
+/// The variance of a window is the weighted mean of the variances of its rows,
+/// plus the variance of the means of its rows; the covariance likewise. Unlike
+/// `E[x²] − E[x]²`, this subtracts no two large numbers from each other, so
+/// the variance of a flat area is as good as zero at every bit depth.
+///
+/// Swapping the planes swaps terms that are only multiplied or added, so the
+/// result is the same to the last bit. For equal planes the numerator and the
+/// denominator are the same number, so every value is exactly 1.0.
+pub(crate) struct SsimRows {
+    term: Term,
+    c1: f64,
+    c2: f64,
+    window: [f64; WINDOW],
+    /// The last rows pushed: row `y` is at `y % WINDOW`.
+    rows: [RowStatistics; WINDOW],
+    pushed: usize,
+    values: Vec<f64>,
+}
+
+/// Weighted statistics of the 11 samples of one row under each window position.
+struct RowStatistics {
+    mean_a: Vec<f64>,
+    mean_b: Vec<f64>,
+    var_a: Vec<f64>,
+    var_b: Vec<f64>,
+    cov: Vec<f64>,
+}
+
+/// How many window positions of a row are computed at a time, so that the
+/// statistics of 11 rows of them stay in the L1 or L2 cache.
+const BLOCK: usize = 128;
+
+impl SsimRows {
+    /// Prepares the map of planes that are `width` samples wide, which must be at
+    /// least the window.
+    pub(crate) fn new(width: usize, term: Term, c1: f64, c2: f64) -> Self {
+        let positions = width - WINDOW + 1;
+        let zeros = || vec![0.0; positions];
+        Self {
+            term,
             c1,
             c2,
-            |x, y| reference.luma_at(x, y, weights),
-            |x, y| distorted.luma_at(x, y, weights),
-        ),
-    };
-
-    Ok(score)
-}
-
-/// Builds the normalized 11x11 Gaussian window (weights sum to 1.0).
-///
-/// The iteration order is fixed, so the weights are bit-identical on every
-/// run — the determinism the metric guarantees depends on it.
-pub(crate) fn gaussian_window() -> [[f64; WINDOW]; WINDOW] {
-    let center = (WINDOW as f64 - 1.0) / 2.0;
-    let mut window = [[0.0f64; WINDOW]; WINDOW];
-    let mut sum = 0.0;
-    for (j, row) in window.iter_mut().enumerate() {
-        for (i, w) in row.iter_mut().enumerate() {
-            let dx = i as f64 - center;
-            let dy = j as f64 - center;
-            // `2σ²` is grouped as `2 * (σ * σ)` (a bit-identical regrouping) so
-            // each operator is independently meaningful: written flat as
-            // `2.0 * SIGMA * SIGMA`, swapping the last `*` for `+` yields the
-            // same 4.5 at σ = 1.5, an equivalent mutation no test could catch.
-            *w = (-(dx * dx + dy * dy) / (2.0 * (SIGMA * SIGMA))).exp();
-            sum += *w;
-        }
-    }
-    for row in &mut window {
-        for w in row {
-            *w /= sum;
-        }
-    }
-    window
-}
-
-/// Mean of the SSIM map over every fully covered window position.
-///
-/// `a` and `b` sample the signal (one channel, or luma) of the reference and
-/// distorted images at a pixel. The result is bit-identical to the first
-/// component of [`ssim_cs_map_means`], which this delegates to. The
-/// minimum-dimension check in [`ssim`] guarantees at least one position.
-fn ssim_map_mean(
-    width: u32,
-    height: u32,
-    window: &[[f64; WINDOW]; WINDOW],
-    c1: f64,
-    c2: f64,
-    a: impl Fn(u32, u32) -> f64,
-    b: impl Fn(u32, u32) -> f64,
-) -> f64 {
-    ssim_cs_map_means(width, height, window, c1, c2, a, b).0
-}
-
-/// Means of the full-SSIM map and the contrast-structure (`cs`) map over every
-/// fully covered window position, returned as `(full_ssim_mean, cs_mean)`.
-///
-/// MS-SSIM needs the contrast-structure term
-/// `cs = (2σxy + C2) / (σx² + σy² + C2)` on its own — separate from the full
-/// SSIM, which also folds in the luminance term — so this exposes both in a
-/// single pass. The full-SSIM mean is bit-identical to what [`ssim_map_mean`]
-/// returns. Positions are visited in a fixed row-major order, so the
-/// accumulation — and hence the result — is deterministic.
-pub(crate) fn ssim_cs_map_means(
-    width: u32,
-    height: u32,
-    window: &[[f64; WINDOW]; WINDOW],
-    c1: f64,
-    c2: f64,
-    a: impl Fn(u32, u32) -> f64,
-    b: impl Fn(u32, u32) -> f64,
-) -> (f64, f64) {
-    let (full, cs, map_w, map_h) = ssim_cs_maps(width, height, window, c1, c2, a, b);
-    let count = (map_w * map_h) as f64;
-    // `full`/`cs` are filled in the same row-major order this used to accumulate
-    // in, and `Iterator::sum` for `f64` folds left-to-right, so the means stay
-    // bit-identical to the original single-pass form.
-    (
-        full.iter().sum::<f64>() / count,
-        cs.iter().sum::<f64>() / count,
-    )
-}
-
-/// Full-SSIM and contrast-structure (`cs`) values at *every* fully covered
-/// window position, returned as `(full_map, cs_map, map_width, map_height)`.
-///
-/// Both maps are row-major and `map_width * map_height` long, where
-/// `map_width = width - 10` and `map_height = height - 10` (one entry per
-/// position where the 11x11 window fits — the `'valid'` region). This is the
-/// per-position form that [`ssim_cs_map_means`] averages; IW-SSIM needs the maps
-/// themselves to pool them by an information-content weight rather than
-/// uniformly. Positions are visited in a fixed row-major order, so the maps are
-/// deterministic.
-pub(crate) fn ssim_cs_maps(
-    width: u32,
-    height: u32,
-    window: &[[f64; WINDOW]; WINDOW],
-    c1: f64,
-    c2: f64,
-    a: impl Fn(u32, u32) -> f64,
-    b: impl Fn(u32, u32) -> f64,
-) -> (Vec<f64>, Vec<f64>, usize, usize) {
-    let (map_w, map_h) = map_size(width, height);
-    let mut full = Vec::with_capacity(map_w * map_h);
-    let mut cs = Vec::with_capacity(map_w * map_h);
-    for y0 in 0..map_h {
-        for x0 in 0..map_w {
-            let (f, c) = ssim_at(window, c1, c2, x0 as u32, y0 as u32, &a, &b);
-            full.push(f);
-            cs.push(c);
-        }
-    }
-    (full, cs, map_w, map_h)
-}
-
-/// Width and height of the map of fully covered window positions.
-///
-/// They are `usize` because their product passes `u32::MAX` for images from
-/// about 65,546 pixels square. It always fits `usize`: it is smaller than the
-/// pixel count, which image construction has checked.
-fn map_size(width: u32, height: u32) -> (usize, usize) {
-    let positions = |side: u32| side as usize - WINDOW + 1;
-    (positions(width), positions(height))
-}
-
-/// Full SSIM and its contrast-structure term `cs` at the single window whose
-/// top-left corner is `(x0, y0)`, returned as `(full, cs)`.
-///
-/// Two passes: the first accumulates the Gaussian-weighted means, the second
-/// the weighted variances and covariance from deviations about those means.
-/// The deviation form keeps the variance terms at exactly zero for identical
-/// input, so an identical pair scores exactly `1.0` even at 16-bit, which the
-/// algebraically equivalent `E[x²] − E[x]²` form would not. The full SSIM is
-/// computed as one fraction (not `luminance * cs`) to keep its value
-/// bit-identical to the original single-term form.
-fn ssim_at<A, B>(
-    window: &[[f64; WINDOW]; WINDOW],
-    c1: f64,
-    c2: f64,
-    x0: u32,
-    y0: u32,
-    a: &A,
-    b: &B,
-) -> (f64, f64)
-where
-    A: Fn(u32, u32) -> f64,
-    B: Fn(u32, u32) -> f64,
-{
-    let mut mu_x = 0.0;
-    let mut mu_y = 0.0;
-    for (j, row) in window.iter().enumerate() {
-        for (i, &w) in row.iter().enumerate() {
-            let x = x0 + i as u32;
-            let y = y0 + j as u32;
-            mu_x += w * a(x, y);
-            mu_y += w * b(x, y);
+            window: gaussian_window(),
+            rows: std::array::from_fn(|_| RowStatistics {
+                mean_a: zeros(),
+                mean_b: zeros(),
+                var_a: zeros(),
+                var_b: zeros(),
+                cov: zeros(),
+            }),
+            pushed: 0,
+            values: zeros(),
         }
     }
 
-    let mut var_x = 0.0;
-    let mut var_y = 0.0;
-    let mut cov = 0.0;
-    for (j, row) in window.iter().enumerate() {
-        for (i, &w) in row.iter().enumerate() {
-            let x = x0 + i as u32;
-            let y = y0 + j as u32;
-            let dx = a(x, y) - mu_x;
-            let dy = b(x, y) - mu_y;
-            var_x += w * (dx * dx);
-            var_y += w * (dy * dy);
-            cov += w * (dx * dy);
-        }
+    /// How many rows of the planes were pushed.
+    #[cfg(feature = "iw-ssim")]
+    pub(crate) fn pushed(&self) -> usize {
+        self.pushed
     }
 
-    // The products are grouped so that swapping the two images — which swaps
-    // `mu_x`/`mu_y` and `dx`/`dy` — leaves every term bit-identical, making the
-    // metric exactly symmetric rather than symmetric up to rounding.
-    let full = ((2.0 * (mu_x * mu_y) + c1) * (2.0 * cov + c2))
-        / ((mu_x * mu_x + mu_y * mu_y + c1) * (var_x + var_y + c2));
-    let cs = (2.0 * cov + c2) / (var_x + var_y + c2);
-    (full, cs)
+    /// Takes the next row of both planes. From the 11th on, returns the row of the
+    /// map for the windows that end in it.
+    pub(crate) fn push(&mut self, a: &[f64], b: &[f64]) -> Option<&[f64]> {
+        let row = &mut self.rows[self.pushed % WINDOW];
+        for start in (0..self.values.len()).step_by(BLOCK) {
+            row.measure(&self.window, a, b, start);
+        }
+        self.pushed += 1;
+        if self.pushed < WINDOW {
+            return None;
+        }
+        for start in (0..self.values.len()).step_by(BLOCK) {
+            self.combine(start);
+        }
+        Some(&self.values)
+    }
+
+    /// Computes a block of the map from the statistics of the last 11 rows.
+    fn combine(&mut self, start: usize) {
+        let end = (start + BLOCK).min(self.values.len());
+        let n = end - start;
+        // The oldest row is the one that the next push replaces.
+        let oldest = self.pushed % WINDOW;
+        let rows = (0..WINDOW).map(|j| &self.rows[(oldest + j) % WINDOW]);
+        let rows = self.window.into_iter().zip(rows);
+
+        let (mut mu_a, mut mu_b) = ([0.0; BLOCK], [0.0; BLOCK]);
+        for (w, row) in rows.clone() {
+            let (mean_a, mean_b) = (&row.mean_a[start..end], &row.mean_b[start..end]);
+            for x in 0..n {
+                mu_a[x] += w * mean_a[x];
+                mu_b[x] += w * mean_b[x];
+            }
+        }
+
+        let (mut var_a, mut var_b, mut cov) = ([0.0; BLOCK], [0.0; BLOCK], [0.0; BLOCK]);
+        for (w, row) in rows {
+            let (mean_a, mean_b) = (&row.mean_a[start..end], &row.mean_b[start..end]);
+            let (row_a, row_b) = (&row.var_a[start..end], &row.var_b[start..end]);
+            let row_cov = &row.cov[start..end];
+            for x in 0..n {
+                let da = mean_a[x] - mu_a[x];
+                let db = mean_b[x] - mu_b[x];
+                var_a[x] += w * (row_a[x] + da * da);
+                var_b[x] += w * (row_b[x] + db * db);
+                cov[x] += w * (row_cov[x] + da * db);
+            }
+        }
+
+        let (c1, c2) = (self.c1, self.c2);
+        let values = &mut self.values[start..end];
+        match self.term {
+            Term::Full => {
+                for x in 0..n {
+                    values[x] = ((2.0 * (mu_a[x] * mu_b[x]) + c1) * (2.0 * cov[x] + c2))
+                        / ((mu_a[x] * mu_a[x] + mu_b[x] * mu_b[x] + c1)
+                            * (var_a[x] + var_b[x] + c2));
+                }
+            }
+            Term::ContrastStructure => {
+                for x in 0..n {
+                    values[x] = (2.0 * cov[x] + c2) / (var_a[x] + var_b[x] + c2);
+                }
+            }
+        }
+    }
+}
+
+impl RowStatistics {
+    /// Computes the block of statistics from `start` on of the rows `a` and `b`.
+    fn measure(&mut self, window: &[f64; WINDOW], a: &[f64], b: &[f64], start: usize) {
+        let end = (start + BLOCK).min(self.cov.len());
+        let n = end - start;
+        let (mean_a, mean_b) = (&mut self.mean_a[start..end], &mut self.mean_b[start..end]);
+        mean_a.fill(0.0);
+        mean_b.fill(0.0);
+        for (i, &w) in window.iter().enumerate() {
+            let (a, b) = (&a[start + i..end + i], &b[start + i..end + i]);
+            for x in 0..n {
+                mean_a[x] += w * a[x];
+                mean_b[x] += w * b[x];
+            }
+        }
+
+        let (var_a, var_b) = (&mut self.var_a[start..end], &mut self.var_b[start..end]);
+        let cov = &mut self.cov[start..end];
+        var_a.fill(0.0);
+        var_b.fill(0.0);
+        cov.fill(0.0);
+        for (i, &w) in window.iter().enumerate() {
+            let (a, b) = (&a[start + i..end + i], &b[start + i..end + i]);
+            for x in 0..n {
+                let da = a[x] - mean_a[x];
+                let db = b[x] - mean_b[x];
+                var_a[x] += w * (da * da);
+                var_b[x] += w * (db * db);
+                cov[x] += w * (da * db);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -395,20 +520,6 @@ mod tests {
     }
 
     #[test]
-    fn map_size_counts_window_positions() {
-        assert_eq!(map_size(11, 11), (1, 1));
-        assert_eq!(map_size(20, 30), (10, 20));
-    }
-
-    #[cfg(target_pointer_width = "64")]
-    #[test]
-    fn map_size_does_not_wrap_past_u32() {
-        // 65,536 positions per side: their count is 2^32, which is 0 in `u32`.
-        let (w, h) = map_size(65_546, 65_546);
-        assert_eq!(w * h, 1 << 32);
-    }
-
-    #[test]
     fn identical_images_are_one() {
         let img = solid_srgb8(100);
         let score = ssim(&img, &img, SsimOptions::default()).unwrap();
@@ -418,15 +529,92 @@ mod tests {
     #[test]
     fn gaussian_window_sums_to_one_and_is_symmetric() {
         let window = gaussian_window();
-        let sum: f64 = window.iter().flatten().sum();
-        assert!((sum - 1.0).abs() < 1e-12, "window sum was {sum}");
-        // Symmetric about both axes, with the maximum at the center.
-        for j in 0..WINDOW {
-            for i in 0..WINDOW {
-                assert!((window[j][i] - window[i][j]).abs() < 1e-18);
-                assert!(window[5][5] >= window[j][i]);
-            }
+        let sum: f64 = window.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-15, "window sum was {sum}");
+        for i in 0..WINDOW {
+            assert_eq!(window[i], window[WINDOW - 1 - i]);
+            assert!(window[5] >= window[i]);
         }
+    }
+
+    #[test]
+    fn sum_keeps_what_plain_addition_loses() {
+        // Added one at a time, each of these is lost beside 2^53.
+        let mut sum = Sum::default();
+        sum.add(2.0_f64.powi(53));
+        for _ in 0..1000 {
+            sum.add(1.0);
+        }
+        sum.add(-(2.0_f64.powi(53)));
+        assert_eq!(sum.get(), 1000.0);
+
+        // The same with a large value after the small ones.
+        let mut sum = Sum::default();
+        for value in [1.0, 1e100, 1.0, -1e100] {
+            sum.add(value);
+        }
+        assert_eq!(sum.get(), 2.0);
+    }
+
+    /// `(full, cs)` at one window position, straight from the definition: a loop
+    /// over the 11x11 window for the means, and one for the variances. This is how
+    /// the map was computed before the passes were separated.
+    fn direct(
+        [a, b]: [&[f64]; 2],
+        width: usize,
+        (x0, y0): (usize, usize),
+        c1: f64,
+        c2: f64,
+    ) -> (f64, f64) {
+        let gauss = |i: usize| (-(i as f64 - 5.0).powi(2) / (2.0 * 1.5 * 1.5)).exp();
+        let square = || (0..11).flat_map(|j| (0..11).map(move |i| (i, j)));
+        let total: f64 = square().map(|(i, j)| gauss(i) * gauss(j)).sum();
+        let mean = |f: &dyn Fn(usize) -> f64| -> f64 {
+            square()
+                .map(|(i, j)| gauss(i) * gauss(j) / total * f((y0 + j) * width + x0 + i))
+                .sum()
+        };
+        let (ma, mb) = (mean(&|k| a[k]), mean(&|k| b[k]));
+        let va = mean(&|k| (a[k] - ma).powi(2));
+        let vb = mean(&|k| (b[k] - mb).powi(2));
+        let cov = mean(&|k| (a[k] - ma) * (b[k] - mb));
+        let cs = (2.0 * cov + c2) / (va + vb + c2);
+        ((2.0 * ma * mb + c1) / (ma * ma + mb * mb + c1) * cs, cs)
+    }
+
+    #[test]
+    fn map_matches_the_definition_at_every_position() {
+        // Wider than two blocks, and the last block is not full.
+        let (width, height) = (2 * BLOCK + 37, 26);
+        let mut state = 7_u32;
+        let mut noise = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(state >> 24)
+        };
+        let a: Vec<f64> = (0..width * height).map(|_| noise()).collect();
+        let b: Vec<f64> = a.iter().map(|v| 0.7 * v + 0.3 * noise()).collect();
+        let (c1, c2) = (6.5025, 58.5225);
+
+        let mut full = SsimRows::new(width, Term::Full, c1, c2);
+        let mut cs = SsimRows::new(width, Term::ContrastStructure, c1, c2);
+        let mut map_height = 0;
+        for (y, (a_row, b_row)) in a.chunks(width).zip(b.chunks(width)).enumerate() {
+            let full = full.push(a_row, b_row);
+            let cs = cs.push(a_row, b_row);
+            assert_eq!(full.is_some(), y >= 10, "row {y}");
+            assert_eq!(cs.is_some(), y >= 10, "row {y}");
+            let (Some(full), Some(cs)) = (full, cs) else {
+                continue;
+            };
+            assert_eq!((full.len(), cs.len()), (width - 10, width - 10));
+            for x in 0..width - 10 {
+                let want = direct([&a, &b], width, (x, y - 10), c1, c2);
+                assert!((full[x] - want.0).abs() < 1e-13, "full at {x}, {y}");
+                assert!((cs[x] - want.1).abs() < 1e-13, "cs at {x}, {y}");
+            }
+            map_height += 1;
+        }
+        assert_eq!(map_height, height - 10);
     }
 
     #[test]

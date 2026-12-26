@@ -24,6 +24,11 @@ lint-fix:
 test:
     cargo test --features psnr-hvs-m
 
+# Measure the time and peak memory of SSIM, MS-SSIM and IW-SSIM on large images.
+# Options: `--metric NAME`, `--megapixels 1,4,16,100`, `--runs 3`.
+bench *args:
+    cargo bench --no-default-features --features ssim,ms-ssim,iw-ssim --bench large_images -- {{args}}
+
 # Generate a code coverage report
 coverage:
     cargo llvm-cov --features psnr-hvs-m

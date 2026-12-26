@@ -118,6 +118,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 name = "compare"
 required-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "ssimulacra2", "butteraugli"]
 
+# Prints a table of its own, so it does not use the standard harness.
+[[bench]]
+name = "large_images"
+harness = false
+required-features = ["ssim", "ms-ssim", "iw-ssim"]
+
 [package.metadata.docs.rs]
 # Document every metric (including the C++ ones and the opt-in `psnr-hvs-m`) on
 # docs.rs. `all-features` would select the system lcms2; name the metric set
