@@ -19,7 +19,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           # The SemVer check runs build.rs, which compiles the vendored C++.
@@ -32,16 +32,27 @@ jobs:
           rustup toolchain install
           echo "RUSTUP_TOOLCHAIN=$(rustup show active-toolchain | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Run release-plz
-        uses: release-plz/action@v0.5
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release-pr
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # The full CI suite on the commit being released. It is called from here because
+  # crates.io refuses trusted publishing from `workflow_run`, so the release job
+  # cannot be triggered by the CI workflow finishing.
+  ci:
+    name: CI
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   # Publish to crates.io any version present in the repo but not yet
   # released, then create its git tag and GitHub release.
   release-plz-release:
     name: Release-plz release
+    # Skipped, so nothing is published, unless every CI job succeeded.
+    needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -49,7 +60,7 @@ jobs:
       id-token: write # crates.io trusted publishing (OIDC) — no token secret
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           submodules: recursive
@@ -63,7 +74,7 @@ jobs:
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
       - name: Run release-plz
-        uses: release-plz/action@v0.5
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
         with:
           command: release
         env:
