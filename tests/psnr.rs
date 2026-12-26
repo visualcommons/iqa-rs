@@ -174,8 +174,8 @@ fn every_depth_and_color_matches_the_definition() {
         let rgb = errors.iter().map(|e| e * e).collect();
         assert_close(score(PsnrMode::RgbAveraged), decibels(rgb), case);
         let [r, g, b] = color_case_weights(case);
-        let luma = |e: &[f64]| (r * e[0] + g * e[1] + b * e[2]).powi(2);
-        let luma = errors.chunks_exact(3).map(luma).collect();
+        let luma = |e: &[f64; 3]| (r * e[0] + g * e[1] + b * e[2]).powi(2);
+        let luma = errors.as_chunks().0.iter().map(luma).collect();
         assert_close(score(PsnrMode::Luma), decibels(luma), case);
     }
 }

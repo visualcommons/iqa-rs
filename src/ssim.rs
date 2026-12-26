@@ -13,8 +13,7 @@
 //! window and the stabilizing constants are `C1 = (K1·L)²`, `C2 = (K2·L)²` with
 //! `K1 = 0.01`, `K2 = 0.03`, and `L` the dynamic range of the bit depth.
 //!
-//! An alpha channel, if present, is ignored, and each image must be at least
-//! 11x11 — the window has to fit at least once.
+//! Each image must be at least 11x11 — the window has to fit at least once.
 
 use crate::color::ColorSpace;
 use crate::error::Result;
@@ -95,10 +94,29 @@ impl SsimOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
 /// images score exactly `1.0`. Each image must be at least 11x11 (the size of
 /// the Gaussian window).
+///
+/// # Assumed input
+///
+/// - **Value range:** any full-range signal. `L` is the largest sample of the
+///   declared bit depth, or `1.0` for floating point (Wang, Bovik, Sheikh &
+///   Simoncelli, *"Image Quality Assessment: From Error Visibility to Structural
+///   Similarity"*, IEEE TIP 2004, equation 7).
+/// - **Encoding:** any transfer function; the samples are scored as they are.
+///   The evidence that the score follows perceived quality is for SDR images. On
+///   PQ or HLG the score compares code values and is not a perceptual HDR score.
+/// - **Color:** any primaries. The metric is defined for one gray plane, and the
+///   modes say how a color image becomes one: the authors use luma.
+/// - **Viewing conditions:** none are fixed, but the window size implies a scale.
+///   For viewing from 3 to 5 image heights, the authors [advise] averaging and
+///   downsampling the image to about 256 pixels first. This implementation does
+///   not do that, like their `ssim_index.m`.
+/// - **Alpha** is ignored.
+///
+/// [advise]: https://ece.uwaterloo.ca/~z70wang/research/ssim/
 ///
 /// # Errors
 ///

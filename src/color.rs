@@ -261,8 +261,7 @@ pub(crate) struct Curve {
 impl Curve {
     /// The light of a sample whose full scale is `1.0`.
     ///
-    /// Negative samples mirror positive ones, as in extended sRGB (CSS Color 4,
-    /// section 10.2) and scRGB-style signals.
+    /// Negative samples mirror positive ones, as in extended sRGB (CSS Color 4).
     pub(crate) fn decode(&self, value: f64) -> f64 {
         let magnitude = value.abs();
         let light = if magnitude <= self.threshold {
@@ -600,7 +599,7 @@ mod tests {
 
     #[test]
     fn xyz_matrices_match_published_ones() {
-        // Adobe RGB (1998) Color Image Encoding, section 4.3.5.3.
+        // The Adobe RGB (1998) Color Image Encoding specification.
         let published = [
             [0.57667, 0.18556, 0.18823],
             [0.29734, 0.62736, 0.07529],
@@ -659,7 +658,11 @@ mod tests {
             ),
             (
                 TransferFunction::Bt709,
-                [(0.08, 0.017_777_8), (0.082, 0.018_167_3), (0.5, 0.259_589_4)],
+                [
+                    (0.08, 0.017_777_8),
+                    (0.082, 0.018_167_3),
+                    (0.5, 0.259_589_4),
+                ],
             ),
             (
                 TransferFunction::Gamma(2.2),

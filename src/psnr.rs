@@ -70,8 +70,21 @@ impl PsnrOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// Returns [`f64::INFINITY`] when the two images are pixel-identical.
+///
+/// # Assumed input
+///
+/// - **Value range:** any full-range signal. `MAX` is the largest sample of the
+///   declared bit depth, or `1.0` for floating point, whose samples may exceed it.
+/// - **Encoding:** any transfer function; the error is that of the samples as they
+///   are. On PQ or HLG the score compares code values and is not a perceptual HDR
+///   score.
+/// - **Color:** any primaries. The luma weights are those of ITU-R BT.709-6 (item
+///   3.2) and BT.2020-2 (table 4), or derived from the primaries.
+/// - **Viewing conditions:** none. PSNR has no model of vision (Wang & Bovik, *"Mean
+///   Squared Error: Love It or Leave It?"*, IEEE Signal Processing Magazine 2009).
+/// - **Alpha** is ignored.
 ///
 /// # Errors
 ///

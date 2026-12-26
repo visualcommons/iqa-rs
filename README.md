@@ -120,8 +120,27 @@ Floating-point color may leave the range 0 to 1, but SSIMULACRA2 and Butteraugli
 refuse negative samples and those above 65,504, because their single-precision
 arithmetic can turn one into a wrong score for the whole image.
 
-Images can carry any of these colors, but **every metric currently scores sRGB
-only** and returns `Error::UnsupportedColor` for the rest.
+A metric scores only what its source defines and returns
+`Error::UnsupportedColor` for the rest:
+
+| Metric                              | Accepts                                 | Refuses                                            |
+| ----------------------------------- | --------------------------------------- | -------------------------------------------------- |
+| PSNR, SSIM, DSSIM, MS-SSIM, IW-SSIM | Any color                               | `Luma709` mode on primaries other than BT.709      |
+| PSNR-HVS-M                          | SDR, gamma-encoded; scaled to 0 to 255  | PQ, HLG, linear; `Luma709` as above                |
+| CIEDE2000                           | SDR in any primaries, adapted to D65    | PQ, HLG                                            |
+| SSIMULACRA2, Butteraugli            | sRGB                                    | Everything else                                    |
+
+- PSNR and the SSIM family score samples as they are encoded, against the full
+  scale of the declared bit depth. **On PQ or HLG they compare code values and are
+  not perceptual HDR scores.**
+- By default they average over R, G, and B. The `Luma` mode weighs the channels for
+  the declared primaries, and `Luma709` always as BT.709 does.
+- PSNR-HVS-M ignores partial 8x8 blocks at the right and bottom edges, as its
+  reference does.
+- Every metric ignores alpha.
+
+The documentation of each metric states the value range, encoding, color, and
+viewing conditions it assumes, with the source.
 
 ## Command-line interface
 
@@ -201,7 +220,7 @@ How closely each metric is held to its reference, as the tests enforce it:
 | SSIMULACRA2 | 0.01; 0.02 on Windows (MSVC)       | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
 | Butteraugli | 0.00005                            | libjxl v0.8.2 `butteraugli_main`                | 8 and 16-bit, odd sizes        |
 | DSSIM       | none, bit for bit                  | `(1 - SSIM) / 2` of `iqa::ssim`                 | 8 and 16-bit                   |
-| PSNR        | 0.000000001 dB                     | `10·log10(MAX²/MSE)`                            | 8 and 16-bit                   |
+| PSNR        | 0.000000001 dB                     | `10·log10(MAX²/MSE)`                            | 8 to 16-bit, float             |
 | PSNR-HVS-M  | 0.0000000001 dB                    | `psnrhvsm.m`                                    | 8 and 16-bit, odd sizes        |
 | SSIM        | 0.0000000001                       | `ssim_index.m`                                  | 8 and 16-bit, odd sizes        |
 | MS-SSIM     | 0.0000000001                       | `msssim.m`                                      | 8 and 16-bit, odd sizes        |
@@ -252,8 +271,15 @@ grayscale fixtures (`scripts/gen-psnrhvs-goldens.sh`, via Octave), with an
 independent NumPy reimplementation (`gen-psnrhvs-goldens.py`) as a no-Octave
 cross-check.
 
+The authors' programs take one plane of 8-bit or 16-bit samples. Other depths and
+color are therefore checked against the second implementations, at the same
+tolerance: each scores one 16-bit fixture stored as 10, 12, and 16-bit and
+floating-point samples, some of them outside 0 to 1, in sRGB, Display P3, BT.2020,
+Adobe RGB, and ProPhoto RGB. For CIEDE2000 the second implementation is
+`colour-science`, and for PSNR and SSIM it is in the test file.
+
 CIEDE2000 is checked twice: the Sharma–Wu–Dalal data set pins the formula, and
-`tests/ciede2000_reference.rs` pins the path from sRGB pixels to the mean ΔE₀₀
+`tests/ciede2000_reference.rs` pins the path from pixels to the mean ΔE₀₀
 against [`colour-science`](https://www.colour-science.org/)
 (`scripts/gen-ciede2000-goldens.py`). `colour-science` rounds the sRGB matrix to
 four decimals where `iqa` uses seven, so the scores differ by up to 0.0005; given
@@ -265,19 +291,19 @@ DSSIM is `(1 - SSIM) / 2` and nothing else, so its reference is SSIM's:
 
 PSNR has a closed form, so it is pinned to the definition itself rather than to
 an external tool: `tests/psnr.rs` checks `iqa::psnr` against
-`10·log10(MAX²/MSE)` for hand-computed errors at both bit depths, and pins the
+`10·log10(MAX²/MSE)` for hand-computed errors, and pins the
 Rec.709 luma weights (`0.2126 / 0.7152 / 0.0722`) by distorting every channel at
 once. A closed form is an exact oracle, and the suite's *completeness* is proven
 by mutation testing — `just mutants-psnr` reports every mutant of `src/psnr.rs`
-caught, and `just mutants-model` every mutant of `src/image.rs`, which holds the
-luma weights, and `src/color.rs` — so a green run leaves no untested path. See
+caught, and `just mutants-model` every mutant of `src/image.rs` and
+`src/color.rs`, which holds the luma weights — so a green run leaves no untested path. See
 [Mutation testing](#mutation-testing).
 
 SSIM is pinned by the authors' code and by a second implementation, both in
 `tests/ssim_reference.rs`. The first is Wang et al.'s `ssim_index.m`, run on
 committed grayscale fixtures (`scripts/gen-ssim-goldens.sh`, via Octave). It takes
 one plane, so a second implementation, derived from the textbook definition,
-covers the two color modes at both bit depths, down to a single window. `just
+covers the color modes at every bit depth, down to a single window. `just
 mutants-ssim` confirms every mutant of `src/ssim.rs` is caught.
 
 The generators take their references at a pinned checksum or commit, check it on
@@ -296,7 +322,7 @@ Each metric is gated behind its own Cargo feature:
 | `ms-ssim`        | yes     | Native Rust; multi-scale SSIM over an image pyramid. Enables `ssim`.                                               |
 | `iw-ssim`        | yes     | Native Rust; information content weighted SSIM over a Laplacian pyramid. Enables `ssim`.                           |
 | `psnr-hvs-m`     | yes     | Native Rust; DCT-domain PSNR with a CSF and contrast masking.                                                      |
-| `ciede2000`      | yes     | Native Rust; CIEDE2000 (ΔE₀₀) mean color difference over sRGB→CIELAB (D65).                                        |
+| `ciede2000`      | yes     | Native Rust; CIEDE2000 (ΔE₀₀) mean color difference in CIELAB (D65).                                                |
 | `ssimulacra2`    | yes     | Binds the vendored C++ reference; see the build requirements below.                                                |
 | `butteraugli`    | yes     | Binds vendored libjxl C++; shares the same native build as `ssimulacra2`.                                          |
 | `vendored-lcms2` | yes     | Builds the `lcms2` dependency from vendored source — no system lib needed. Ignored when `system-lcms2` is on.      |

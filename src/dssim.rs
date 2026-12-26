@@ -50,13 +50,19 @@ impl DssimOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// The score ranges over `[0, 1)`; **lower is better**, and pixel-identical
 /// images score exactly `0.0`. Each image must be at least 11x11 (the size of
 /// SSIM's Gaussian window).
 ///
 /// This is the classic `(1 - SSIM) / 2` dissimilarity, not the multi-scale
 /// L\*a\*b\* metric of `kornelski/dssim` (see this module's documentation).
+///
+/// # Assumed input
+///
+/// The same as [`ssim`](crate::ssim()): any full-range signal, whose samples are
+/// scored as they are encoded, in any primaries. On PQ or HLG the score compares
+/// code values and is not a perceptual HDR score. Alpha is ignored.
 ///
 /// # Errors
 ///

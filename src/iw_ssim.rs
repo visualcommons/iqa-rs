@@ -25,7 +25,7 @@
 //! ```
 //!
 //! Scores lie in `(-1, 1]`, higher is better, and pixel-identical images score
-//! exactly `1.0`. An alpha channel, if present, is ignored.
+//! exactly `1.0`.
 //!
 //! # Scale count
 //!
@@ -97,7 +97,7 @@ impl IwssimOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
 /// images score exactly `1.0`. Each image must be at least 11x11 (the size of
 /// the Gaussian window). The metric uses up to five pyramid scales, dropping
@@ -106,6 +106,21 @@ impl IwssimOptions {
 ///
 /// Unlike SSIM and MS-SSIM, IW-SSIM is **not symmetric**: its weights come from
 /// a model of the *reference*, so swapping the arguments can change the score.
+///
+/// # Assumed input
+///
+/// - **Value range:** any full-range signal. The constants of the reference (Wang
+///   & Li, *"Information Content Weighting for Perceptual Image Quality
+///   Assessment"*, IEEE TIP 2011) are for 8-bit samples; those that depend on the
+///   range, the noise variance included, are scaled to the declared bit depth.
+/// - **Encoding:** any transfer function; the samples are scored as they are.
+///   The evidence that the score follows perceived quality is for SDR images. On
+///   PQ or HLG the score compares code values and is not a perceptual HDR score.
+/// - **Color:** any primaries. The metric is defined for one gray plane, and the
+///   modes say how a color image becomes one: the authors use luma.
+/// - **Viewing conditions:** those of the [MS-SSIM](crate::msssim) scale weights,
+///   which it reuses: 32 pixels per degree of visual angle.
+/// - **Alpha** is ignored.
 ///
 /// # Errors
 ///

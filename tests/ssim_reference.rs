@@ -323,8 +323,8 @@ fn every_depth_and_color_matches_independent_reference() {
         let [a, b] = [&a, &b].map(|samples| color_case_signal(samples, store));
         let reference = |weights: [f64; 3]| {
             let plane = |signal: &[f64]| -> Vec<f64> {
-                let mix = |p: &[f64]| (0..3).map(|c| weights[c] * p[c]).sum();
-                signal.chunks_exact(3).map(mix).collect()
+                let mix = |p: &[f64; 3]| (0..3).map(|c| weights[c] * p[c]).sum();
+                signal.as_chunks().0.iter().map(mix).collect()
             };
             mean_ssim(w as usize, h as usize, &plane(&a), &plane(&b), 1.0)
         };

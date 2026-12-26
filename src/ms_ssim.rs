@@ -15,8 +15,8 @@
 //! ```
 //!
 //! Scores lie in `(-1, 1]`, higher is better, and pixel-identical images score
-//! exactly `1.0`. An alpha channel, if present, is ignored, and each image must
-//! be at least 11x11 — the window has to fit at least once at the finest scale.
+//! exactly `1.0`. Each image must be at least 11x11 — the window has to fit at
+//! least once at the finest scale.
 //!
 //! # Scale count
 //!
@@ -89,12 +89,27 @@ impl MsssimOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
 /// images score exactly `1.0`. Each image must be at least 11x11 (the size of
 /// the Gaussian window). The metric uses up to five pyramid scales, dropping
 /// coarser scales (and renormalizing their weights) for images too small to
 /// hold them; all five run at 176x176 and larger, matching the reference.
+///
+/// # Assumed input
+///
+/// - **Value range:** any full-range signal. The dynamic range `L` is the largest
+///   sample of the declared bit depth, or `1.0` for floating point.
+/// - **Encoding:** any transfer function; the samples are scored as they are.
+///   The evidence that the score follows perceived quality is for SDR images. On
+///   PQ or HLG the score compares code values and is not a perceptual HDR score.
+/// - **Color:** any primaries. The metric is defined for one gray plane, and the
+///   modes say how a color image becomes one: the authors use luma.
+/// - **Viewing conditions:** the scale weights were fitted to judgments of 8-bit
+///   gray images seen at 32 pixels per degree of visual angle (Wang, Simoncelli &
+///   Bovik, *"Multi-scale Structural Similarity for Image Quality Assessment"*,
+///   Asilomar 2003, section 3.2).
+/// - **Alpha** is ignored.
 ///
 /// # Errors
 ///

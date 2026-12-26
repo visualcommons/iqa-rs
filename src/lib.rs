@@ -14,8 +14,20 @@
 //!
 //! The caller states the color; this crate never guesses it. The named
 //! constructors, such as [`Image::srgb8`], mean sRGB, and [`Image::new`] takes
-//! any [`ColorSpace`]. A metric refuses color it does not handle, and at present
-//! every metric handles sRGB only.
+//! any [`ColorSpace`]. A metric refuses color it is not defined for with
+//! [`Error::UnsupportedColor`]:
+//!
+//! | Metric | Accepts |
+//! |---|---|
+//! | PSNR, SSIM, DSSIM, MS-SSIM, IW-SSIM | Any color. The `Luma709` modes need BT.709 primaries |
+//! | PSNR-HVS-M | SDR and gamma-encoded, so not PQ, HLG, or linear. Its `Luma709` mode needs BT.709 primaries |
+//! | CIEDE2000 | SDR, so not PQ or HLG |
+//! | SSIMULACRA2, Butteraugli | sRGB |
+//!
+//! PSNR and the SSIM family score samples as they are encoded. On PQ or HLG that
+//! compares code values and is not a perceptual HDR score.
+//!
+//! Every metric ignores alpha.
 //!
 //! Decoding external image formats into an [`Image`] is out of scope: callers
 //! build one directly from a sample buffer.
@@ -54,7 +66,7 @@
 //! - `psnr-hvs-m` *(default)* — PSNR-HVS-M (Ponomarenko et al. 2007), a native
 //!   DCT-domain PSNR with a contrast-sensitivity function and contrast masking.
 //! - `ciede2000` *(default)* — CIEDE2000 (ΔE₀₀), a native implementation of the
-//!   CIE's perceptual color difference: per-pixel sRGB→CIELAB (D65), mean-pooled.
+//!   CIE's perceptual color difference in CIELAB (D65), mean-pooled.
 //! - `ssimulacra2` *(default)* — SSIMULACRA2, bound via FFI to the vendored
 //!   C++ reference. Enabling it requires the `third_party/` git submodules and
 //!   a C++ toolchain; see the project README.

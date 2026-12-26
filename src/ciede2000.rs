@@ -2,20 +2,19 @@
 //!
 //! CIEDE2000 is the CIE's perceptual color-difference formula (Sharma, Wu &
 //! Dalal 2005; CIE 142-2001). It is defined on pairs of CIELAB colors. This
-//! metric converts each pixel from sRGB (or grayscale) to CIELAB under the D65
-//! white point, computes the per-pixel ΔE₀₀ with the reference parametric
-//! factors `kL = kC = kH = 1`, and pools the per-pixel differences by their
-//! arithmetic mean. The result is a distance: identical images score `0.0` and
+//! metric converts each pixel to CIELAB under the D65 white point, computes the
+//! per-pixel ΔE₀₀ with the reference parametric factors `kL = kC = kH = 1`, and
+//! pools the per-pixel differences by their arithmetic mean. The result is a distance: identical images score `0.0` and
 //! larger values mean a larger color difference, so **lower is better**.
 //!
 //! Grayscale input is treated as a neutral color (`a* = b* = 0`), so its score
-//! reduces to a lightness difference. An alpha channel, if present, is ignored.
+//! reduces to a lightness difference.
 //!
 //! The formula and every edge case (the achromatic hue branch, the hue-angle
 //! and mean-hue wraps, the signed hue difference, and the blue-region rotation
 //! term) follow `references/CIEDE2000.md`. The implementation is verified two
 //! ways: the Sharma–Wu–Dalal supplemental test set is reproduced to four
-//! decimals by the inline tests, and the full sRGB-image pipeline is
+//! decimals by the inline tests, and the full pipeline from pixels is
 //! cross-validated against the `colour-science` reference in
 //! `tests/ciede2000_reference.rs`.
 
@@ -252,15 +251,32 @@ impl Ciede2000Options {
 /// Computes the mean CIEDE2000 (ΔE₀₀) color difference between `reference` and
 /// `distorted`.
 ///
-/// Each pixel is converted from sRGB (grayscale is treated as neutral) to
-/// CIELAB under D65, the per-pixel ΔE₀₀ is computed with `kL = kC = kH = 1`, and
-/// the per-pixel values are averaged. The score is a distance: identical images
-/// yield `0.0`, and larger values mean a larger color difference. An alpha
-/// channel, if present, is ignored. The metric has no minimum size.
+/// Each pixel is converted from the declared color space (grayscale is treated as
+/// neutral) to CIELAB under D65, the per-pixel ΔE₀₀ is computed with
+/// `kL = kC = kH = 1`, and the per-pixel values are averaged. The score is a
+/// distance: identical images yield `0.0`, and larger values mean a larger color
+/// difference. The metric has no minimum size.
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
 /// compiler rather than at run time.
+///
+/// # Assumed input
+///
+/// - **Value range:** full scale is the diffuse white, `L* = 100`. Floating-point
+///   samples may exceed it, and negative ones are decoded as mirrored positive
+///   ones (CSS Color 4), which is outside the data the formula was fitted to.
+/// - **Encoding:** SDR. Samples are decoded with the declared transfer function;
+///   for `Bt709` that is the inverse of its camera curve, and content graded on a
+///   BT.1886 display is `Gamma(2.4)`. PQ and HLG are refused, because they do not
+///   say how bright white is, and CIELAB is relative to it.
+/// - **Color:** any primaries. A white other than D65 is adapted to it with the
+///   linear Bradford transform of ICC.1:2022, annex E.
+/// - **Viewing conditions:** the reference conditions of CIE 142-2001, for which
+///   `kL = kC = kH = 1`: D65 light of 1000 lx, a uniform gray background of
+///   `L* = 50`, and touching uniform samples of more than 4 degrees that differ by
+///   at most 5 CIELAB units. Pixels of an image are far smaller.
+/// - **Alpha** is ignored.
 ///
 /// # Errors
 ///

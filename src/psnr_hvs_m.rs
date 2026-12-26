@@ -16,11 +16,8 @@
 //! squared errors are averaged over all coefficients of all blocks into a
 //! perceptual MSE, then reported as `10 * log10(MAX^2 / MSE)` in decibels.
 //!
-//! Higher is better; pixel-identical images yield [`f64::INFINITY`]. The CSF and
-//! masking tables are tuned for the 8-bit value range, so input of any other bit
-//! depth is scaled into the 8-bit domain first, making them consistent. An alpha
-//! channel, if present, is ignored, and each image must be at least 8x8 (one
-//! block).
+//! Higher is better; pixel-identical images yield [`f64::INFINITY`]. Each image
+//! must be at least 8x8 (one block).
 
 use crate::color::{ColorSpace, TransferFunction};
 use crate::error::{Error, Result};
@@ -130,9 +127,30 @@ impl PsnrHvsOptions {
 ///
 /// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
 /// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time. An alpha channel, if present, is ignored.
+/// compiler rather than at run time.
 /// Returns [`f64::INFINITY`] when the two images are pixel-identical. Each image
 /// must be at least 8x8 (one DCT block).
+///
+/// # Partial blocks
+///
+/// Where a side is not a multiple of 8, the up to 7 columns at the right and rows
+/// at the bottom that fill no block are ignored, as in the reference. A difference
+/// there does not change the score.
+///
+/// # Assumed input
+///
+/// - **Value range:** 0 to 255, as the authors' `psnrhvsm.m` states (Ponomarenko et
+///   al., *"On Between-Coefficient Contrast Masking of DCT Basis Functions"*,
+///   VPQM 2007). Samples of any other bit depth are scaled to it first.
+/// - **Encoding:** SDR and gamma-encoded. Both tables follow from the example
+///   luminance quantization table of JPEG (ITU-T T.81, table K.1), whose steps are
+///   for such samples: the weights are 25.735 divided by it, and the masking
+///   weights the square of 10 divided by it. PQ, HLG, and linear samples are
+///   refused.
+/// - **Color:** any primaries. The reference takes one plane; the modes say how a
+///   color image becomes one or more.
+/// - **Viewing conditions:** the reference states none.
+/// - **Alpha** is ignored.
 ///
 /// # Errors
 ///
