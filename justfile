@@ -59,9 +59,9 @@ mutants-dssim:
 
 # Mutation-test the image and color model every metric reads its input through,
 # including the Rec.709 luma weights and the channel selection. `ssim` is enabled
-# as the user of the minimum-size check.
+# as the user of the minimum-size check, and `delta-e-itp` as that of display light.
 mutants-model:
-    cargo mutants --no-default-features --features psnr,ssim -f src/image.rs -f src/color.rs
+    cargo mutants --no-default-features --features psnr,ssim,delta-e-itp -f src/image.rs -f src/color.rs
 
 # Mutation-test the model and all three previously-untested metrics.
 mutants: mutants-model mutants-psnr mutants-ssim mutants-dssim
@@ -74,5 +74,6 @@ mutants-sweep:
     cargo mutants --no-default-features --features iw-ssim -f src/iw_ssim.rs
     cargo mutants --no-default-features --features psnr-hvs-m -f src/psnr_hvs_m.rs
     cargo mutants --no-default-features --features ciede2000 -f src/ciede2000.rs
+    cargo mutants --no-default-features --features delta-e-itp -f src/delta_e_itp.rs
     cargo mutants --no-default-features --features ssimulacra2,vendored-lcms2 -f src/ssimulacra2/mod.rs -f src/ssimulacra2/ffi.rs
     cargo mutants --no-default-features --features butteraugli,vendored-lcms2 -f src/butteraugli/mod.rs -f src/butteraugli/ffi.rs

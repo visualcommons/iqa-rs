@@ -359,7 +359,7 @@ fn one_refusal_does_not_discard_the_other_scores() {
         scores.contains_key("psnr-hvs-m"),
         cfg!(feature = "psnr-hvs-m")
     );
-    assert_eq!(scores.len(), 8 + usize::from(cfg!(feature = "psnr-hvs-m")));
+    assert_eq!(scores.len(), 9 + usize::from(cfg!(feature = "psnr-hvs-m")));
     for (metric, score) in scores {
         if refused.contains(&metric.as_str()) {
             let reason = score["error"].as_str().unwrap();
@@ -412,17 +412,45 @@ fn a_run_without_any_score_fails() {
 }
 
 #[test]
-fn hlg_needs_a_peak_luminance_for_butteraugli_only() {
+fn hlg_needs_a_peak_luminance_for_metrics_of_light() {
     let files = Files::new("hlg");
     let hlg = colored(cicp([9, 18, 0, 1]));
-    let output = files.run(&hlg, &hlg, &["-m", "psnr,butteraugli"]);
+    let output = files.run(&hlg, &hlg, &["-m", "psnr,butteraugli,delta-e-itp"]);
     assert!(!output.success);
     assert_eq!(output.json["psnr"], "Infinity");
-    let reason = output.json["butteraugli"]["error"].as_str().unwrap();
-    assert!(reason.contains("peak luminance"), "{reason}");
+    for metric in ["butteraugli", "delta-e-itp"] {
+        let reason = output.json[metric]["error"].as_str().unwrap();
+        assert!(reason.contains("peak luminance"), "{metric}: {reason}");
+    }
 
-    let args = ["-m", "butteraugli", "--peak-luminance", "1000"];
+    let args = ["-m", "butteraugli,delta-e-itp", "--peak-luminance", "1000"];
     assert!(files.run(&hlg, &hlg, &args).success);
+}
+
+/// The files of the crate's own reference test, with its scores from `colour-science`.
+#[test]
+fn delta_e_itp_scores_files_as_colour_science_does() {
+    let files = Files::new("delta-e-itp");
+    let [reference, distorted] = ["full_ref.ppm", "full_dist.ppm"]
+        .map(|name| read(&Path::new("../../tests/fixtures/delta_e_itp").join(name)));
+    for (color, peak, golden) in [
+        ("bt2100-hlg", "2000", 12.378_653_099_9),
+        ("adobe-rgb", "160", 8.740_004_322_2),
+        ("9/8", "1000", 27.780_698_043_3),
+    ] {
+        let args = [
+            "-m",
+            "delta-e-itp",
+            "--color",
+            color,
+            "--peak-luminance",
+            peak,
+        ];
+        let output = files.run(&reference, &distorted, &args);
+        assert!(output.success, "{color}: {}", output.stderr);
+        let score = output.json["delta-e-itp"].as_f64().unwrap();
+        assert!((score - golden).abs() < 1e-9, "{color}: {score}");
+    }
 }
 
 #[test]

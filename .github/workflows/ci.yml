@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        feature: [psnr, ssim, dssim, ms-ssim, iw-ssim, psnr-hvs-m, ciede2000, gamut-core-4]
+        feature: [psnr, ssim, dssim, ms-ssim, iw-ssim, psnr-hvs-m, ciede2000, delta-e-itp, gamut-core-4]
         # The C++ metrics also need an lcms2 backend and the vendored sources.
         # The pure-Rust ones run without submodules, which proves they need none.
         include:
@@ -202,7 +202,7 @@ jobs:
       - name: Add the wasm32 target
         run: rustup target add wasm32-unknown-unknown
       - name: Build
-        run: cargo build --lib --target wasm32-unknown-unknown --no-default-features --features psnr,ssim,dssim,ms-ssim,iw-ssim,psnr-hvs-m,ciede2000,gamut-core-4
+        run: cargo build --lib --target wasm32-unknown-unknown --no-default-features --features psnr,ssim,dssim,ms-ssim,iw-ssim,psnr-hvs-m,ciede2000,delta-e-itp,gamut-core-4
 
   deny:
     name: Dependencies (cargo-deny)
