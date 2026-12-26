@@ -6,6 +6,9 @@ resolver = "2"
 # Single version shared by the `iqa` library and the `iqa-cli` binary; release-plz
 # bumps both crates together (see release-plz.toml).
 version = "1.2.1"
+# Minimum supported Rust version, declared once for every crate. The MSRV job in
+# .github/workflows/ci.yml reads this line and tests the workspace on it.
+rust-version = "1.92"
 
 [package]
 name = "iqa"
@@ -18,8 +21,7 @@ keywords = ["iqa", "image-quality", "ssim", "psnr", "metrics"]
 categories = ["multimedia::images", "computer-vision"]
 readme = "README.md"
 documentation = "https://docs.rs/iqa"
-# Minimum supported Rust version. 1.85 is the edition-2024 baseline.
-rust-version = "1.85"
+rust-version.workspace = true
 build = "build.rs"
 # Build-uniqueness key for the shared native archive (libjxl subset + Highway +
 # lcms2) that `ssimulacra2` and `butteraugli` both link.
