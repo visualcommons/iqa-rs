@@ -262,7 +262,7 @@ pairs of depths are compared in floating point.
   If the width of such an AVIF image is odd, its last column can differ far more, by 65 of 255
   in noise. AVIF does not say how to enlarge the color: libavif repeats the last sample there
   if it uses libyuv, and `iqa-cli` interpolates as elsewhere. Lossy JPEG XL files with PQ
-  differ the most in the darkest channel of a saturated color, by 259 of 65,535 in
+  differ the most in a dark channel of a saturated color, by 259 of 65,535 in
   one test file.
 - JPEG decoders may round samples and smooth subsampled color differently. Scores of
   JPEG files can therefore differ from those of tools that use another decoder. Decode
