@@ -3,8 +3,8 @@
 //! It decodes two images (a reference and a distorted version), computes one or
 //! more full-reference quality metrics between them, and prints the scores as a
 //! JSON object keyed by metric name. All metric math lives in the `iqa` crate;
-//! this binary only decodes the inputs — the one job `iqa` deliberately leaves
-//! to the caller — and serializes the results.
+//! this binary only decodes the inputs and reads what they declare — the jobs `iqa`
+//! deliberately leaves to the caller — and serializes the results.
 //!
 //! ```text
 //! iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
@@ -19,59 +19,75 @@
 //! `ms-ssim`, `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `ssimulacra2`, and
 //! `butteraugli`.
 //!
-//! Non-finite scores (e.g. the PSNR of two pixel-identical images is `+inf`) are
-//! emitted as JSON `null`. With no `--metric`, every available metric is
-//! computed; `--list-metrics` prints the full set and each metric's direction.
+//! Files keep their bit depth, alpha, and gray or RGB layout, and are scored in
+//! the color they declare. Remarks, such as that a file declares none and is
+//! treated as sRGB, go to standard error.
+//!
+//! An infinite score (e.g. the PSNR of two pixel-identical images) is the string
+//! `"Infinity"`, and an undefined one is `null`. A metric that cannot score the
+//! images has an object with an `error` in place of its score. The exit status is
+//! non-zero if that happens to a metric named with `--metric`, or to all of them.
+//!
+//! With no `--metric`, every available metric is computed; `--list-metrics` prints
+//! the full set and each metric's direction.
 //!
 //! [`iqa`]: https://crates.io/crates/iqa
 
-use std::path::{Path, PathBuf};
+mod icc;
+mod load;
 
-use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use iqa::{
-    ButteraugliOptions, Ciede2000Options, DssimOptions, Image, IwssimOptions, MsssimOptions,
-    PsnrHvsOptions, PsnrOptions, Rgb8, SsimOptions,
+    ButteraugliOptions, Ciede2000Options, ColorSpace, DssimOptions, Image, IwssimOptions,
+    MsssimOptions, PixelFormat, PsnrHvsOptions, PsnrOptions, SsimOptions,
 };
-use serde_json::{Map, Value};
+use load::{Declared, Decoded, Pair};
+use serde_json::{Map, Value, json};
 
 /// A full-reference image-quality metric this CLI can compute.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Metric {
+    Psnr,
+    Ssim,
+    Dssim,
+    MsSsim,
+    IwSsim,
+    PsnrHvsM,
+    Ciede2000,
+    Ssimulacra2,
+    Butteraugli,
+}
+
+impl Metric {
+    /// Computes the metric, with default options, between a reference and a
+    /// distorted image.
+    pub fn compute<F: PixelFormat>(self, a: &Image<F>, b: &Image<F>) -> iqa::Result<f64> {
+        match self {
+            Self::Psnr => iqa::psnr(a, b, PsnrOptions::default()),
+            Self::Ssim => iqa::ssim(a, b, SsimOptions::default()),
+            Self::Dssim => iqa::dssim(a, b, DssimOptions::default()),
+            Self::MsSsim => iqa::msssim(a, b, MsssimOptions::default()),
+            Self::IwSsim => iqa::iwssim(a, b, IwssimOptions::default()),
+            Self::PsnrHvsM => iqa::psnr_hvs_m(a, b, PsnrHvsOptions::default()),
+            Self::Ciede2000 => iqa::ciede2000(a, b, Ciede2000Options::default()),
+            Self::Ssimulacra2 => iqa::ssimulacra2(a, b),
+            Self::Butteraugli => iqa::butteraugli(a, b, ButteraugliOptions::default()),
+        }
+    }
+}
+
+/// How the command line names and describes a metric.
 struct MetricDef {
     /// CLI name, accepted by `--metric` and emitted as the JSON key.
     name: &'static str,
     /// Whether a higher score means better fidelity. `false` for Butteraugli,
     /// where `0.0` is identical and larger is worse.
     higher_is_better: bool,
-    /// Computes the metric between a reference and a distorted image.
-    compute: fn(&Image<Rgb8>, &Image<Rgb8>) -> iqa::Result<f64>,
-}
-
-fn compute_ssimulacra2(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::ssimulacra2(reference, distorted)
-}
-fn compute_psnr(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::psnr(reference, distorted, PsnrOptions::default())
-}
-fn compute_ssim(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::ssim(reference, distorted, SsimOptions::default())
-}
-fn compute_butteraugli(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::butteraugli(reference, distorted, ButteraugliOptions::default())
-}
-fn compute_dssim(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::dssim(reference, distorted, DssimOptions::default())
-}
-fn compute_msssim(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::msssim(reference, distorted, MsssimOptions::default())
-}
-fn compute_iwssim(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::iwssim(reference, distorted, IwssimOptions::default())
-}
-fn compute_psnr_hvs_m(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::psnr_hvs_m(reference, distorted, PsnrHvsOptions::default())
-}
-fn compute_ciede2000(reference: &Image<Rgb8>, distorted: &Image<Rgb8>) -> iqa::Result<f64> {
-    iqa::ciede2000(reference, distorted, Ciede2000Options::default())
+    metric: Metric,
 }
 
 /// Every metric this CLI can compute. Add a metric by adding a row here — the
@@ -81,49 +97,49 @@ const METRICS: &[MetricDef] = &[
     MetricDef {
         name: "psnr",
         higher_is_better: true,
-        compute: compute_psnr,
+        metric: Metric::Psnr,
     },
     MetricDef {
         name: "ssim",
         higher_is_better: true,
-        compute: compute_ssim,
+        metric: Metric::Ssim,
     },
     MetricDef {
         name: "dssim",
         // Structural dissimilarity `(1 - SSIM) / 2`; 0.0 is identical.
         higher_is_better: false,
-        compute: compute_dssim,
+        metric: Metric::Dssim,
     },
     MetricDef {
         name: "ms-ssim",
         higher_is_better: true,
-        compute: compute_msssim,
+        metric: Metric::MsSsim,
     },
     MetricDef {
         name: "iw-ssim",
         higher_is_better: true,
-        compute: compute_iwssim,
+        metric: Metric::IwSsim,
     },
     MetricDef {
         name: "psnr-hvs-m",
         higher_is_better: true,
-        compute: compute_psnr_hvs_m,
+        metric: Metric::PsnrHvsM,
     },
     MetricDef {
         name: "ciede2000",
         // CIEDE2000 (ΔE₀₀) perceptual color difference; 0.0 is identical.
         higher_is_better: false,
-        compute: compute_ciede2000,
+        metric: Metric::Ciede2000,
     },
     MetricDef {
         name: "ssimulacra2",
         higher_is_better: true,
-        compute: compute_ssimulacra2,
+        metric: Metric::Ssimulacra2,
     },
     MetricDef {
         name: "butteraugli",
         higher_is_better: false,
-        compute: compute_butteraugli,
+        metric: Metric::Butteraugli,
     },
 ];
 
@@ -164,32 +180,40 @@ struct Args {
     #[arg(long, value_name = "N")]
     decimals: Option<u8>,
 
+    /// Color of both images, replacing what the files declare: srgb, display-p3,
+    /// adobe-rgb, prophoto-rgb, bt709, bt2020, bt2100-pq, bt2100-hlg, or two ITU-T
+    /// H.273 code points for primaries and transfer function, such as 9/16.
+    #[arg(long, value_name = "COLOR", value_parser = icc::parse_color)]
+    color: Option<ColorSpace>,
+
+    /// Luminance of a full-scale sample in cd/m², which the files do not declare.
+    /// Butteraugli needs it for HLG and otherwise assumes 80. Not for PQ, which
+    /// fixes it.
+    #[arg(long, value_name = "NITS")]
+    peak_luminance: Option<f32>,
+
     /// List the available metrics and their direction, then exit.
     #[arg(short, long)]
     list_metrics: bool,
 }
 
-/// Decodes an image file into the RGB8 buffer `iqa` consumes.
-fn load(path: &Path) -> Result<Image<Rgb8>> {
-    let decoded = image::open(path)
-        .with_context(|| format!("failed to decode image: {}", path.display()))?
-        .to_rgb8();
-    let (width, height) = decoded.dimensions();
-    Image::srgb8(width, height, decoded.into_raw())
-        .with_context(|| format!("failed to build iqa image from {}", path.display()))
-}
-
-/// Parses a `--metric` spec into an order-preserving list of names, or the full
-/// set when none was given.
-fn requested_metrics(spec: Option<&str>) -> Vec<&str> {
-    match spec {
-        Some(s) => s
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect(),
-        None => METRICS.iter().map(|m| m.name).collect(),
-    }
+/// Parses a `--metric` spec into an order-preserving list, or the full set when
+/// none was given.
+fn requested_metrics(spec: Option<&str>) -> Result<Vec<&'static MetricDef>> {
+    let Some(spec) = spec else {
+        return Ok(METRICS.iter().collect());
+    };
+    let names = spec.split(',').map(str::trim).filter(|s| !s.is_empty());
+    names
+        .map(|name| {
+            lookup(name).with_context(|| {
+                format!(
+                    "unknown metric '{name}' (available: {})",
+                    available_metrics()
+                )
+            })
+        })
+        .collect()
 }
 
 /// Rounds `score` to `decimals` decimal places. Non-finite scores are returned
@@ -207,9 +231,16 @@ fn round_score(score: f64, decimals: u8) -> f64 {
     rounded + 0.0
 }
 
-/// Converts `score` to the JSON number to print, rounded when `decimals` is
-/// given. Non-finite scores become `null`.
+/// Converts `score` to the JSON value to print, rounded when `decimals` is given.
+///
+/// JSON has no infinite numbers, so those become the strings `"Infinity"` and
+/// `"-Infinity"`, which JavaScript, Python, and Rust all parse as numbers. An
+/// undefined score (NaN) is `null`.
 fn score_value(score: f64, decimals: Option<u8>) -> Value {
+    if score.is_infinite() {
+        let text = if score > 0.0 { "Infinity" } else { "-Infinity" };
+        return Value::from(text);
+    }
     let Some(decimals) = decimals else {
         return Value::from(score);
     };
@@ -224,42 +255,121 @@ fn score_value(score: f64, decimals: Option<u8>) -> Value {
     }
 }
 
-/// Computes the named metrics and returns them as a JSON object, with finite
-/// scores rounded when `decimals` is given. Non-finite scores serialize as
-/// `null` (`serde_json` maps non-finite floats to null).
+/// Computes the metrics and returns the scores as a JSON object, with finite ones
+/// rounded when `decimals` is given, and the names of the metrics that failed.
+///
+/// A metric that cannot score the images does not stop the others. Its value is an
+/// object whose `error` says why.
 fn compute(
-    reference: &Image<Rgb8>,
-    distorted: &Image<Rgb8>,
-    metrics: &[&str],
+    pair: &dyn Pair,
+    metrics: &[&'static MetricDef],
     decimals: Option<u8>,
-) -> Result<Value> {
+) -> (Value, Vec<&'static str>) {
     let mut out = Map::new();
-    for &name in metrics {
-        let def = lookup(name).with_context(|| {
-            format!(
-                "unknown metric '{name}' (available: {})",
-                available_metrics()
-            )
-        })?;
-        let score =
-            (def.compute)(reference, distorted).with_context(|| format!("{name} failed"))?;
-        out.insert(def.name.to_string(), score_value(score, decimals));
+    let mut failed = Vec::new();
+    for def in metrics {
+        let value = match pair.score(def.metric) {
+            Ok(score) => score_value(score, decimals),
+            Err(e) => {
+                failed.push(def.name);
+                json!({ "error": e.to_string() })
+            }
+        };
+        out.insert(def.name.to_string(), value);
     }
-    Ok(Value::Object(out))
+    (Value::Object(out), failed)
 }
 
-/// Loads the inputs, computes the requested metrics, and returns the JSON line.
-fn run(args: &Args) -> Result<String> {
-    if args.format != "json" {
-        anyhow::bail!("unsupported --format '{}' (only 'json')", args.format);
+/// Decides what color an image has: the one stated with `--color`, else the one the
+/// file declares, else sRGB. Adds a note where that is not simply what the file says.
+fn resolve_color(
+    path: &Path,
+    declared: Declared,
+    stated: Option<ColorSpace>,
+    notes: &mut Vec<String>,
+) -> Result<ColorSpace> {
+    let path = path.display();
+    match (declared, stated) {
+        (Declared::Nothing, None) => {
+            notes.push(format!("{path} declares no color; treated as sRGB"));
+            Ok(ColorSpace::SRGB)
+        }
+        (Declared::Color(color), None) => Ok(color),
+        (Declared::Unusable(reason), None) => {
+            bail!("cannot use the color {path} declares: {reason}; state one with --color")
+        }
+        (Declared::Color(color), Some(stated)) if color != stated => {
+            notes.push(format!("--color replaces the color {path} declares"));
+            Ok(stated)
+        }
+        (Declared::Unusable(reason), Some(stated)) => {
+            notes.push(format!(
+                "--color replaces the color {path} declares, which cannot be used: {reason}"
+            ));
+            Ok(stated)
+        }
+        (_, Some(stated)) => Ok(stated),
     }
-    let reference = args.reference.as_ref().context("--reference is required")?;
-    let distorted = args.distorted.as_ref().context("--distorted is required")?;
-    let reference = load(reference)?;
-    let distorted = load(distorted)?;
-    let metrics = requested_metrics(args.metric.as_deref());
-    let value = compute(&reference, &distorted, &metrics, args.decimals)?;
-    Ok(serde_json::to_string(&value)?)
+}
+
+/// What a run prints.
+#[derive(Debug)]
+struct Report {
+    /// The JSON line for standard output.
+    json: String,
+    /// Why the run failed although it has output, if it did.
+    failure: Option<String>,
+}
+
+/// Loads the inputs and computes the requested metrics. Adds remarks for standard
+/// error to `notes`, also where it fails later: they can help to see why.
+fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
+    if args.format != "json" {
+        bail!("unsupported --format '{}' (only 'json')", args.format);
+    }
+    let metrics = requested_metrics(args.metric.as_deref())?;
+    let reference_path = args.reference.as_ref().context("--reference is required")?;
+    let distorted_path = args.distorted.as_ref().context("--distorted is required")?;
+
+    let mut open = |path: &Path| -> Result<(Decoded, ColorSpace)> {
+        let mut image = load::load(path)?;
+        if image.gain_map {
+            notes.push(format!(
+                "{} has an HDR gain map, which is not applied; only the base image is scored",
+                path.display()
+            ));
+        }
+        let declared = std::mem::replace(&mut image.color, Declared::Nothing);
+        let color = resolve_color(path, declared, args.color, notes)?;
+        Ok((image, color))
+    };
+    let (reference, color) = open(reference_path)?;
+    let (distorted, other) = open(distorted_path)?;
+    if color != other {
+        // Computing anything would compare numbers that mean different colors.
+        return Err(anyhow!(iqa::Error::ColorMismatch {
+            a: Box::new(color),
+            b: Box::new(other),
+        })
+        .context(
+            "the images have different colors; convert one, or state the color of both with --color",
+        ));
+    }
+    let color = match args.peak_luminance {
+        Some(nits) => color.with_peak_luminance(nits)?,
+        None => color,
+    };
+    let pair = load::pair(reference, distorted, color)?;
+
+    let (json, failed) = compute(pair.as_ref(), &metrics, args.decimals);
+    // Without `--metric`, a metric that cannot score this kind of image is expected.
+    let all_failed = !metrics.is_empty() && failed.len() == metrics.len();
+    let failure = (!failed.is_empty() && (args.metric.is_some() || all_failed))
+        .then(|| format!("not scored: {}", failed.join(", ")));
+    Ok(Report {
+        json: json.to_string(),
+        failure,
+    })
 }
 
 fn print_metric_list() {
@@ -273,20 +383,50 @@ fn print_metric_list() {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let args = Args::parse();
     if args.list_metrics {
         print_metric_list();
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
-    println!("{}", run(&args)?);
-    Ok(())
+    let mut notes = Vec::new();
+    let report = run(&args, &mut notes);
+    for note in &notes {
+        eprintln!("note: {note}");
+    }
+    let report = report?;
+    println!("{}", report.json);
+    Ok(match report.failure {
+        None => ExitCode::SUCCESS,
+        Some(failure) => {
+            eprintln!("error: {failure}");
+            ExitCode::FAILURE
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::CommandFactory;
+    use iqa::{Rgb8, TransferFunction};
+
+    fn score(metric: Metric, a: &Image<Rgb8>, b: &Image<Rgb8>) -> f64 {
+        metric.compute(a, b).unwrap()
+    }
+
+    /// A pair whose scores are given.
+    struct Scores(fn(Metric) -> iqa::Result<f64>);
+
+    impl Pair for Scores {
+        fn score(&self, metric: Metric) -> iqa::Result<f64> {
+            self.0(metric)
+        }
+    }
+
+    fn defs(spec: &str) -> Vec<&'static MetricDef> {
+        requested_metrics(Some(spec)).unwrap()
+    }
 
     /// A deterministic gradient, large enough for SSIMULACRA2's and
     /// Butteraugli's multi-scale downsampling.
@@ -317,54 +457,128 @@ mod tests {
     #[test]
     fn identical_images_score_perfectly() {
         let img = sample();
-        assert!((compute_ssimulacra2(&img, &img).unwrap() - 100.0).abs() < 1e-4);
-        assert!((compute_ssim(&img, &img).unwrap() - 1.0).abs() < 1e-6);
-        assert!((compute_msssim(&img, &img).unwrap() - 1.0).abs() < 1e-6);
-        assert!((compute_iwssim(&img, &img).unwrap() - 1.0).abs() < 1e-6);
-        assert!(compute_butteraugli(&img, &img).unwrap().abs() < 1e-3);
-        assert!(compute_dssim(&img, &img).unwrap().abs() < 1e-6); // 0 = identical
-        assert!(compute_ciede2000(&img, &img).unwrap().abs() < 1e-6); // 0 = identical
-        assert!(!compute_psnr(&img, &img).unwrap().is_finite()); // +inf
-        assert!(!compute_psnr_hvs_m(&img, &img).unwrap().is_finite()); // +inf
+        assert!((score(Metric::Ssimulacra2, &img, &img) - 100.0).abs() < 1e-4);
+        assert!((score(Metric::Ssim, &img, &img) - 1.0).abs() < 1e-6);
+        assert!((score(Metric::MsSsim, &img, &img) - 1.0).abs() < 1e-6);
+        assert!((score(Metric::IwSsim, &img, &img) - 1.0).abs() < 1e-6);
+        assert!(score(Metric::Butteraugli, &img, &img).abs() < 1e-3);
+        assert!(score(Metric::Dssim, &img, &img).abs() < 1e-6); // 0 = identical
+        assert!(score(Metric::Ciede2000, &img, &img).abs() < 1e-6); // 0 = identical
+        assert!(!score(Metric::Psnr, &img, &img).is_finite()); // +inf
+        assert!(!score(Metric::PsnrHvsM, &img, &img).is_finite()); // +inf
     }
 
     #[test]
-    fn non_finite_scores_serialize_as_null() {
-        let img = sample();
-        for decimals in [None, Some(2)] {
-            let v = compute(&img, &img, &["psnr"], decimals).unwrap();
-            assert!(v.get("psnr").unwrap().is_null());
+    fn infinite_and_undefined_scores_are_told_apart() {
+        let pair = Scores(|metric| {
+            Ok(match metric {
+                Metric::Psnr => f64::INFINITY,
+                Metric::Ssimulacra2 => f64::NEG_INFINITY,
+                _ => f64::NAN,
+            })
+        });
+        for decimals in [None, Some(0), Some(2)] {
+            let (json, failed) = compute(&pair, &defs("psnr,ssimulacra2,ssim"), decimals);
+            let expected = r#"{"psnr":"Infinity","ssim":null,"ssimulacra2":"-Infinity"}"#;
+            assert_eq!(json.to_string(), expected);
+            assert!(failed.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failing_metric_keeps_the_scores_of_the_others() {
+        let pair = Scores(|metric| match metric {
+            Metric::Ssim => Err(iqa::Error::ImageTooSmall(4, 4, 11)),
+            _ => Ok(0.5),
+        });
+        let (json, failed) = compute(&pair, &defs("psnr,ssim,dssim"), None);
+        let reason = "image too small: 4x4, minimum is 11x11";
+        let expected = json!({ "psnr": 0.5, "ssim": { "error": reason }, "dssim": 0.5 });
+        assert_eq!(json, expected);
+        assert_eq!(failed, ["ssim"]);
+    }
+
+    #[test]
+    fn a_stated_color_replaces_the_declared_one_and_says_so() {
+        let resolve = |declared, stated| {
+            let mut notes = Vec::new();
+            let color = resolve_color(Path::new("a.png"), declared, stated, &mut notes);
+            (color.map_err(|e| e.to_string()), notes.join("\n"))
+        };
+        let p3 = ColorSpace::DISPLAY_P3;
+        let unusable = || Declared::Unusable("it is table-based".into());
+
+        let (color, note) = resolve(Declared::Nothing, None);
+        assert_eq!(color, Ok(ColorSpace::SRGB));
+        assert_eq!(note, "a.png declares no color; treated as sRGB");
+        assert_eq!(resolve(Declared::Color(p3), None), (Ok(p3), String::new()));
+        let (color, _) = resolve(unusable(), None);
+        assert!(
+            color
+                .unwrap_err()
+                .contains("it is table-based; state one with --color")
+        );
+
+        assert_eq!(
+            resolve(Declared::Nothing, Some(p3)),
+            (Ok(p3), String::new())
+        );
+        assert_eq!(
+            resolve(Declared::Color(p3), Some(p3)),
+            (Ok(p3), String::new())
+        );
+        for declared in [Declared::Color(ColorSpace::SRGB), unusable()] {
+            let (color, note) = resolve(declared, Some(p3));
+            assert_eq!(color, Ok(p3));
+            assert!(note.starts_with("--color replaces the color a.png declares"));
+        }
+    }
+
+    #[test]
+    fn color_flag_takes_names_and_code_points() {
+        let parse = |text: &str| Args::try_parse_from(["iqa-cli", "--color", text]);
+        for name in icc::NAMES.split(", ") {
+            assert!(parse(name).unwrap().color.is_some(), "{name}");
+        }
+        let color = |text: &str| parse(text).unwrap().color.unwrap();
+        assert_eq!(color("1/13"), ColorSpace::SRGB);
+        assert_eq!(color("srgb"), ColorSpace::SRGB);
+        assert_eq!(color("12/13"), color("display-p3"));
+        assert_eq!(color("9/16"), color("bt2100-pq"));
+        assert_eq!(color("9/18"), color("bt2100-hlg"));
+        assert_eq!(color("9/14"), color("bt2020"));
+        assert_eq!(color("1/1"), color("bt709"));
+        assert_eq!(color("1/8").transfer(), TransferFunction::Linear);
+        assert_eq!(color("1/4").transfer(), TransferFunction::Gamma(2.2));
+        for bad in ["", "p3", "9", "9/2", "2/13", "9/16/0", "256/1", "-1/1"] {
+            assert!(parse(bad).is_err(), "{bad} was accepted");
         }
     }
 
     #[test]
     fn distortion_moves_each_metric_in_its_direction() {
         let (reference, distorted) = (sample(), distorted());
-        assert!(compute_ssimulacra2(&reference, &distorted).unwrap() < 100.0);
-        assert!(compute_ssim(&reference, &distorted).unwrap() < 1.0);
-        assert!(compute_msssim(&reference, &distorted).unwrap() < 1.0);
-        assert!(compute_iwssim(&reference, &distorted).unwrap() < 1.0);
-        assert!(compute_dssim(&reference, &distorted).unwrap() > 0.0);
-        assert!(compute_ciede2000(&reference, &distorted).unwrap() > 0.0);
-        assert!(compute_butteraugli(&reference, &distorted).unwrap() > 0.0);
-        assert!(compute_psnr(&reference, &distorted).unwrap().is_finite());
-        assert!(
-            compute_psnr_hvs_m(&reference, &distorted)
-                .unwrap()
-                .is_finite()
-        );
+        assert!(score(Metric::Ssimulacra2, &reference, &distorted) < 100.0);
+        assert!(score(Metric::Ssim, &reference, &distorted) < 1.0);
+        assert!(score(Metric::MsSsim, &reference, &distorted) < 1.0);
+        assert!(score(Metric::IwSsim, &reference, &distorted) < 1.0);
+        assert!(score(Metric::Dssim, &reference, &distorted) > 0.0);
+        assert!(score(Metric::Ciede2000, &reference, &distorted) > 0.0);
+        assert!(score(Metric::Butteraugli, &reference, &distorted) > 0.0);
+        assert!(score(Metric::Psnr, &reference, &distorted).is_finite());
+        assert!(score(Metric::PsnrHvsM, &reference, &distorted).is_finite());
     }
 
     #[test]
     fn unknown_metric_errors() {
-        let img = sample();
-        assert!(compute(&img, &img, &["bogus"], None).is_err());
+        assert!(requested_metrics(Some("psnr,bogus")).is_err());
     }
 
     #[test]
     fn default_metric_set_is_all() {
-        assert_eq!(requested_metrics(None).len(), METRICS.len());
-        assert_eq!(requested_metrics(Some("psnr, ssim")), vec!["psnr", "ssim"]);
+        assert_eq!(requested_metrics(None).unwrap().len(), METRICS.len());
+        let names: Vec<_> = defs("psnr, ssim,").iter().map(|def| def.name).collect();
+        assert_eq!(names, ["psnr", "ssim"]);
     }
 
     #[test]
@@ -407,6 +621,8 @@ mod tests {
             "-f, --format",
             "-l, --list-metrics",
             "--decimals <N>",
+            "--color <COLOR>",
+            "--peak-luminance <NITS>",
             "-h, --help",
             "-V, --version",
         ] {
@@ -446,15 +662,13 @@ mod tests {
         assert_eq!(print(-0.2, Some(0)), "0");
         assert_eq!(print(1e300, Some(0)), "1e+300");
         assert_eq!(print(i64::MAX as f64, Some(0)), "9.223372036854776e+18");
-        for non_finite in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
-            assert_eq!(print(non_finite, Some(0)), "null");
-        }
         // Only zero decimals changes how a whole score prints.
         assert_eq!(print(12.0, Some(1)), "12.0");
         assert_eq!(print(12.0, None), "12.0");
     }
 
     #[test]
+    #[cfg(feature = "png")]
     fn decimals_flag_rounds_the_printed_scores() {
         let dir = std::env::temp_dir().join(format!("iqa-cli-decimals-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -466,13 +680,15 @@ mod tests {
             let mut argv = vec!["iqa-cli", "-r", r.to_str().unwrap(), "-d"];
             argv.extend([d.to_str().unwrap(), "-m", "psnr"]);
             argv.extend(extra);
-            run(&Args::try_parse_from(argv).unwrap()).unwrap()
+            run(&Args::try_parse_from(argv).unwrap(), &mut Vec::new())
+                .unwrap()
+                .json
         };
         let (full, rounded) = (output(&[]), output(&["--decimals", "2"]));
         let whole = output(&["--decimals", "0"]);
         std::fs::remove_dir_all(&dir).unwrap();
 
-        let score = compute_psnr(&sample(), &distorted()).unwrap();
+        let score = score(Metric::Psnr, &sample(), &distorted());
         assert_eq!(full, format!("{{\"psnr\":{score}}}"));
         assert_eq!(rounded, format!("{{\"psnr\":{}}}", round_score(score, 2)));
         assert_ne!(full, rounded);
