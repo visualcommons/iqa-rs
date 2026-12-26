@@ -354,6 +354,39 @@ fn images_of_different_colors_are_not_compared() {
     );
 }
 
+/// A `cHRM` chunk with these chromaticities times 100,000: white, red, green, blue.
+fn chrm(values: [u32; 8]) -> Bytes {
+    chunk(b"cHRM", values.map(u32::to_be_bytes).as_flattened())
+}
+
+fn gama(value: u32) -> Bytes {
+    chunk(b"gAMA", &value.to_be_bytes())
+}
+
+/// Different ways to declare one color, in `gAMA` and `cHRM` or another chunk.
+#[test]
+fn gama_and_chrm_mean_the_same_color_as_other_declarations() {
+    let files = Files::new("gama-chrm");
+    let adobe = chrm([31270, 32900, 64000, 33000, 21000, 71000, 15000, 6000]);
+    let p3 = chrm([31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000]);
+    for (chunks, other) in [
+        (
+            [gama(45_471), adobe].concat(),
+            iccp(&own("icc/AdobeCompat-v2.icc")),
+        ),
+        // Without `cHRM`, the primaries are those of sRGB: H.273 primaries 1 and an
+        // exponent of 2.2.
+        (gama(45_455), cicp([1, 4, 0, 1])),
+        // Without `gAMA`, the transfer function is that of sRGB.
+        (p3, cicp([12, 13, 0, 1])),
+    ] {
+        let output = files.run(&colored(chunks), &colored(other), &["-m", "psnr"]);
+        assert!(output.success, "{}", output.stderr);
+        assert_eq!(output.json["psnr"], "Infinity");
+        assert_eq!(output.stderr, "");
+    }
+}
+
 /// Three ways to declare Display P3 are the same color.
 #[test]
 fn declarations_of_one_color_agree() {

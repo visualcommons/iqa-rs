@@ -231,15 +231,118 @@ mod png {
     }
 
     /// The decoding exponent for a `gAMA` value, which is 100,000 times its
-    /// reciprocal. Rounded to two decimals where that gives the same value: 45,455
-    /// means 2.2.
+    /// reciprocal. Rounded where that gives the same value, to two decimals or else
+    /// to the 256ths of ICC profiles: 45,455 means 2.2, and 45,471 the 563/256 of
+    /// Adobe RGB.
     fn exponent(encoding: u32) -> f64 {
         let exact = 1e5 / f64::from(encoding);
-        let short = (exact * 100.0).round() / 100.0;
-        if (1e5 / short).round() == f64::from(encoding) {
-            short
-        } else {
-            exact
+        [100.0, 256.0]
+            .into_iter()
+            .map(|parts| (exact * parts).round() / parts)
+            .find(|short| (1e5 / short).round() == f64::from(encoding))
+            .unwrap_or(exact)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn exponents_are_what_their_rounded_reciprocal_stands_for() {
+            for (encoding, expected) in [
+                (45_455, 2.2),
+                (55_556, 1.8),
+                (45_471, 563.0 / 256.0),
+                (55_531, 461.0 / 256.0),
+                (45_460, 1e5 / 45_460.0),
+            ] {
+                assert_eq!(exponent(encoding), expected, "{encoding}");
+            }
+        }
+
+        /// A 4x1 PNG with these packed samples.
+        fn file(
+            color: ColorType,
+            depth: png::BitDepth,
+            palette: &[u8],
+            transparent: &[u8],
+            samples: &[u8],
+        ) -> Vec<u8> {
+            let mut file = Vec::new();
+            let mut encoder = png::Encoder::new(&mut file, 4, 1);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            if !palette.is_empty() {
+                encoder.set_palette(palette);
+            }
+            if !transparent.is_empty() {
+                encoder.set_trns(transparent);
+            }
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(samples).unwrap();
+            writer.finish().unwrap();
+            file
+        }
+
+        #[test]
+        fn every_kind_of_png_becomes_full_scale_samples() {
+            use ColorType::{Grayscale, GrayscaleAlpha, Indexed, Rgb};
+            use png::BitDepth::{Eight, Four, One, Sixteen, Two};
+
+            let check = |file: Vec<u8>, channels, samples| {
+                let decoded = decode(&file).unwrap();
+                assert_eq!((decoded.width, decoded.height), (4, 1));
+                assert_eq!((decoded.channels, decoded.samples), (channels, samples));
+            };
+            let eight = |samples: &[u8]| Samples::U8(samples.to_vec());
+
+            for (depth, packed, expected) in [
+                (One, &[0b0110_0000][..], [0, 255, 255, 0]),
+                (Two, &[0b0001_1011], [0, 85, 170, 255]),
+                (Four, &[0x01, 0xEF], [0, 17, 238, 255]),
+                (Eight, &[0, 1, 254, 255], [0, 1, 254, 255]),
+            ] {
+                let gray = file(Grayscale, depth, &[], &[], packed);
+                check(gray, Channels::Gray, eight(&expected));
+            }
+            check(
+                file(Grayscale, Sixteen, &[], &[], &[0, 1, 1, 0, 2, 3, 255, 255]),
+                Channels::Gray,
+                Samples::U16(vec![1, 256, 515, 65_535], BitDepth::Sixteen),
+            );
+            check(
+                file(GrayscaleAlpha, Eight, &[], &[], &[1, 2, 3, 4, 5, 6, 7, 8]),
+                Channels::GrayAlpha,
+                eight(&[1, 2, 3, 4, 5, 6, 7, 8]),
+            );
+
+            let palette = [10, 11, 12, 20, 21, 22, 30, 31, 32];
+            check(
+                file(Indexed, Two, &palette, &[], &[0b1001_0010]),
+                Channels::Rgb,
+                eight(&[30, 31, 32, 20, 21, 22, 10, 11, 12, 30, 31, 32]),
+            );
+            // Colors after the end of `tRNS` are opaque.
+            check(
+                file(Indexed, Eight, &palette, &[0, 128], &[2, 1, 0, 2]),
+                Channels::Rgba,
+                eight(&[
+                    30, 31, 32, 255, 20, 21, 22, 128, 10, 11, 12, 0, 30, 31, 32, 255,
+                ]),
+            );
+
+            // One color is transparent, given with two bytes per channel.
+            check(
+                file(Grayscale, Two, &[], &[0, 2], &[0b0001_1011]),
+                Channels::GrayAlpha,
+                eight(&[0, 255, 85, 255, 170, 0, 255, 255]),
+            );
+            let rgb = [1, 2, 3, 1, 2, 4, 1, 2, 3, 9, 9, 9];
+            check(
+                file(Rgb, Eight, &[], &[0, 1, 0, 2, 0, 3], &rgb),
+                Channels::Rgba,
+                eight(&[1, 2, 3, 0, 1, 2, 4, 255, 1, 2, 3, 0, 9, 9, 9, 255]),
+            );
         }
     }
 }
