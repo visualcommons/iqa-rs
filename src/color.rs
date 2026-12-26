@@ -58,9 +58,14 @@ impl Primaries {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidColor`] unless the white lies inside the triangle
-    /// the primaries span. Outside it, or with primaries on one line, no mix of
-    /// positive amounts of the primaries gives white.
+    /// Returns [`Error::InvalidColor`] unless
+    ///
+    /// - the white lies inside the triangle the primaries span. Outside it, or
+    ///   with primaries on one line, no mix of positive amounts of the primaries
+    ///   gives white; and
+    /// - the `y` of the white is positive. It is the white's share of luminance,
+    ///   so no light has one that is zero or negative. A primary may: those of
+    ///   ACES AP0 are not all real colors.
     ///
     /// # Examples
     ///
@@ -94,6 +99,11 @@ impl Primaries {
         if !inside {
             return Err(Error::InvalidColor {
                 reason: "the white point must lie inside the triangle of the primaries",
+            });
+        }
+        if white.1 <= 0.0 {
+            return Err(Error::InvalidColor {
+                reason: "the y chromaticity of the white point must be greater than zero",
             });
         }
         Ok(Self {
@@ -337,6 +347,19 @@ mod tests {
                 "case {i}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn white_without_luminance_is_refused() {
+        // Each white is well inside this triangle, which reaches below y = 0.
+        let new = |y| Primaries::new((1.0, -0.1), (0.0, 1.0), (0.0, -0.1), (0.3, y));
+        for y in [0.0, -0.05] {
+            assert!(
+                matches!(new(y), Err(Error::InvalidColor { reason }) if reason.contains("white point must be greater")),
+                "y = {y}"
+            );
+        }
+        assert_eq!(new(0.01).unwrap().white(), (0.3, 0.01));
     }
 
     #[test]
