@@ -1159,6 +1159,25 @@ mod tests {
     }
 
     #[test]
+    fn weighted_mean_stays_accurate_over_many_rows() {
+        // Plain addition rounds these the same way time after time. Each sum is
+        // checked by itself, as errors in both could cancel in the quotient.
+        let (rows, term, weight) = (1000, 0.7, 0.3);
+        let mut mean = WeightedMean::default();
+        for _ in 0..rows {
+            mean.add_row(&[term; 1000], &[weight; 1000]);
+        }
+        let count = f64::from(rows) * 1000.0;
+        let near = |got: f64, want: f64| {
+            assert!((got - want).abs() < 1e-14, "got {got}, want {want}");
+        };
+        near(mean.weighted.get() / count, term * weight);
+        near(mean.weight.get() / count, weight);
+        near(mean.plain.get(), term);
+        near(mean.get(), term);
+    }
+
+    #[test]
     fn every_height_scores_like_the_same_image_on_its_side() {
         // The rows of an image go through buffers that hold only a few of them,
         // and its columns do not. Swapping the two must change nothing but the

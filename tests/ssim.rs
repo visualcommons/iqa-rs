@@ -62,6 +62,22 @@ fn uniform_inputs_match_the_closed_form() {
 }
 
 #[test]
+fn large_uniform_inputs_match_the_closed_form() {
+    // Every position has the same value, so plain addition rounds the same way
+    // time after time: it would be off by 1.5e-11 here, and by more on larger
+    // images.
+    let reference = gray8(1024, 768, |_, _| 200);
+    let distorted = gray8(1024, 768, |_, _| 210);
+    let c1 = (0.01 * 255.0_f64).powi(2);
+    let expected = (2.0 * 200.0 * 210.0 + c1) / (200.0 * 200.0 + 210.0 * 210.0 + c1);
+    let score = ssim(&reference, &distorted, RGB_AVERAGED).unwrap();
+    assert!(
+        (score - expected).abs() < 1e-13,
+        "got {score}, expected {expected}"
+    );
+}
+
+#[test]
 fn argument_order_does_not_matter() {
     // SSIM is symmetric in its two inputs, down to the last bit.
     let a = Rgb8::base(20, 20);
