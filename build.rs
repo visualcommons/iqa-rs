@@ -129,6 +129,15 @@ mod native {
             .define("JPEGXL_PATCH_VERSION", "0")
             .define("JXL_INTERNAL_LIBRARY_BUILD", None);
 
+        // Unoptimized builds (which `cargo test` uses) get a hook that makes the
+        // next shim call throw, so the tests can force a C++ exception. Release
+        // builds do not contain it.
+        println!("cargo:rustc-check-cfg=cfg(iqa_shim_faults)");
+        if env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-cfg=iqa_shim_faults");
+            jxl.define("IQA_SHIM_FAULTS", None);
+        }
+
         // The vendored butteraugli root resolves the few extra "lib/jxl/..."
         // headers (convolve-inl.h, the butteraugli + comparator headers) the
         // subset omits. Its file set is disjoint from the subset, so the two
@@ -230,6 +239,9 @@ mod native {
     }
 
     /// A `cc::Build` configured for C++11 with libjxl's expected flags.
+    ///
+    /// Exceptions stay enabled: the shims catch them, so that a failed C++
+    /// allocation becomes an error instead of unwinding into Rust.
     fn base_build() -> cc::Build {
         let mut build = cc::Build::new();
         build
@@ -238,6 +250,10 @@ mod native {
             .flag_if_supported("-fno-rtti")
             // libjxl is warning-heavy; it is vendored code, not ours to fix.
             .warnings(false);
+        // MSVC runs destructors during unwinding only when asked to.
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            build.flag("/EHsc");
+        }
         build
     }
 

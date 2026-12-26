@@ -37,6 +37,9 @@ impl ButteraugliInput for Rgba16 {}
 /// The defaults match libjxl's own (`intensity_target = 80`,
 /// `hf_asymmetry = 1.0`) together with Butteraugli's canonical `pnorm = 3.0`,
 /// so [`ButteraugliOptions::default`] reproduces a standard Butteraugli score.
+///
+/// Every field must be finite and greater than zero; [`butteraugli`] returns
+/// [`Error::InvalidOption`] otherwise.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ButteraugliOptions {
     /// Display luminance, in nits, that an input value of `1.0` maps to. libjxl
@@ -66,6 +69,23 @@ impl Default for ButteraugliOptions {
     }
 }
 
+impl ButteraugliOptions {
+    /// Rejects values the metric is not defined for: it multiplies by
+    /// `intensity_target` and divides by `hf_asymmetry` and `pnorm`.
+    fn validate(&self) -> Result<()> {
+        for (name, value) in [
+            ("intensity_target", f64::from(self.intensity_target)),
+            ("hf_asymmetry", f64::from(self.hf_asymmetry)),
+            ("pnorm", self.pnorm),
+        ] {
+            if !(value.is_finite() && value > 0.0) {
+                return Err(Error::InvalidOption { name, value });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Computes the Butteraugli distance between `reference` and `distorted`.
 ///
 /// The distance is `0.0` for identical images and grows with perceived
@@ -78,7 +98,24 @@ impl Default for ButteraugliOptions {
 ///
 /// - [`Error::DimensionMismatch`] if the images differ in size.
 /// - [`Error::ImageTooSmall`] if either dimension is below 8 pixels.
-/// - [`Error::ButteraugliFailed`] if the native implementation reports failure.
+/// - [`Error::ImageTooLarge`] if the native implementation cannot address an
+///   image of this size.
+/// - [`Error::InvalidOption`] if a field of `opts` is not finite and positive.
+/// - [`Error::ButteraugliFailed`] if the native implementation reports failure,
+///   which includes a C++ exception such as a failed `new`.
+///
+/// # Aborts
+///
+/// Some native failures terminate the process and cannot be returned as an
+/// error, chiefly because libjxl traps when one of its internal checks fails:
+///
+/// - Memory for an image plane cannot be allocated. The metric needs many times
+///   the memory of the input, so limit the dimensions of untrusted images, or
+///   score them in a separate process.
+/// - The sRGB color transform cannot be set up, which in practice also means
+///   that memory ran out.
+///
+/// As elsewhere in Rust, a failed allocation on the Rust side aborts too.
 ///
 /// # Examples
 ///
@@ -118,6 +155,9 @@ pub fn butteraugli<F: ButteraugliInput>(
     if width < MIN_DIMENSION || height < MIN_DIMENSION {
         return Err(Error::ImageTooSmall(width, height, MIN_DIMENSION));
     }
+
+    ffi::check_size(width, height)?;
+    opts.validate()?;
 
     let orig = reference.to_rgb_f32_normalized();
     let dist = distorted.to_rgb_f32_normalized();

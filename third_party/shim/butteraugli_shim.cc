@@ -6,14 +6,18 @@
 // and pools it into a scalar distance with the caller's `pnorm`, so the
 // p-norm is configurable rather than fixed at Butteraugli's internal default.
 //
-// libjxl is compiled with `-fno-exceptions` and aborts on `JXL_CHECK`
-// failures, so all input validation happens here, before the reference code
-// is ever entered.
+// The vendored C++ fails in two ways. An exception, such as `std::bad_alloc`
+// from a container, is caught at the C boundary below and reported as `ok = 0`;
+// letting it unwind into Rust would be undefined behaviour. A failed `JXL_CHECK`
+// traps and cannot be caught, so Rust validates everything it can before
+// calling. What remains, chiefly a failed image allocation, still ends the
+// process.
 
 #include "butteraugli_shim.h"
 
 #include <cmath>
 #include <cstddef>
+#include <new>
 #include <utility>
 
 #include "lib/jxl/color_encoding_internal.h"
@@ -61,13 +65,14 @@ jxl::ImageBundle MakeBundle(const jxl::ImageMetadata* metadata,
   return bundle;
 }
 
-}  // namespace
+#ifdef IQA_SHIM_FAULTS
+thread_local bool throw_next = false;
+#endif
 
-extern "C" BaResult iqa_butteraugli_rgb_f32(const float* orig_rgb,
-                                            const float* dist_rgb,
-                                            unsigned width, unsigned height,
-                                            float intensity_target,
-                                            float hf_asymmetry, double pnorm) {
+// The computation itself. May throw.
+BaResult Compute(const float* orig_rgb, const float* dist_rgb, unsigned width,
+                 unsigned height, float intensity_target, float hf_asymmetry,
+                 double pnorm) {
   BaResult result = {0.0, 0};
   if (orig_rgb == nullptr || dist_rgb == nullptr) return result;
   // The reference algorithm requires at least 8x8; smaller inputs would hit a
@@ -77,6 +82,14 @@ extern "C" BaResult iqa_butteraugli_rgb_f32(const float* orig_rgb,
   jxl::ImageMetadata metadata;
   jxl::ImageBundle orig = MakeBundle(&metadata, orig_rgb, width, height);
   jxl::ImageBundle dist = MakeBundle(&metadata, dist_rgb, width, height);
+
+#ifdef IQA_SHIM_FAULTS
+  // After the bundles exist, so that unwinding has destructors to run.
+  if (throw_next) {
+    throw_next = false;
+    throw std::bad_alloc();
+  }
+#endif
 
   jxl::ButteraugliParams params;
   params.hf_asymmetry = hf_asymmetry;
@@ -95,3 +108,22 @@ extern "C" BaResult iqa_butteraugli_rgb_f32(const float* orig_rgb,
   result.ok = 1;
   return result;
 }
+
+}  // namespace
+
+extern "C" BaResult iqa_butteraugli_rgb_f32(const float* orig_rgb,
+                                            const float* dist_rgb,
+                                            unsigned width, unsigned height,
+                                            float intensity_target,
+                                            float hf_asymmetry, double pnorm) {
+  try {
+    return Compute(orig_rgb, dist_rgb, width, height, intensity_target,
+                   hf_asymmetry, pnorm);
+  } catch (...) {
+    return BaResult{0.0, 0};
+  }
+}
+
+#ifdef IQA_SHIM_FAULTS
+extern "C" void iqa_butteraugli_throw_next(void) { throw_next = true; }
+#endif

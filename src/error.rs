@@ -16,6 +16,20 @@ pub enum Error {
     #[error("image too small: {0}x{1}, minimum is {2}x{2}")]
     ImageTooSmall(u32, u32, u32),
 
+    /// An image is larger than the native libjxl code behind SSIMULACRA2 and
+    /// Butteraugli can address.
+    #[error("image too large for the native implementation: {0}x{1}")]
+    ImageTooLarge(u32, u32),
+
+    /// A metric option is outside its valid range.
+    #[error("invalid {name}: {value}, must be finite and greater than zero")]
+    InvalidOption {
+        /// Name of the rejected option field.
+        name: &'static str,
+        /// The rejected value.
+        value: f64,
+    },
+
     /// A sample buffer's length does not match the declared dimensions.
     #[error("buffer size mismatch: expected {expected} samples, got {actual}")]
     BufferSize {
