@@ -401,7 +401,7 @@ dependencies = [
 
 [[package]]
 name = "iqa"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "cc",
  "gamut-core",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "iqa-cli"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "clap",
