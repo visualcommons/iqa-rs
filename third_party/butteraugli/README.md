@@ -40,8 +40,22 @@ lib/jxl/enc_comparator.{cc,h}
 lib/jxl/enc_gamma_correct.h
 ```
 
+`LICENSE` is libjxl's own, also copied verbatim, which makes 16 files in total.
+
 `convolve.h` and every other header these sources include are provided by the
 ssimulacra2 libjxl subset (and are not duplicated here).
+
+## Integrity
+
+[`SHA256SUMS`](./SHA256SUMS) records the hash of all 16 files as they are in
+libjxl v0.8.2. CI runs `scripts/check-vendored.sh`, which fails if a file is
+altered, missing, or added without a hash. Do not edit these files. To move to
+another libjxl version, copy them from its release tag, then regenerate the
+hashes from this directory:
+
+```sh
+find LICENSE lib -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS
+```
 
 ## License
 
