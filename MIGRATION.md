@@ -88,7 +88,11 @@ These public types are now `#[non_exhaustive]`, so that later additions do not b
 - `Error`, `BitDepth`, `Channels`, `PsnrMode`, `SsimMode`, and `PsnrHvsMode`: a `match` needs a
   `_` arm. `BitDepth` has gained 10, 12, and floating-point bits, `Channels` gray with alpha, and
   the three modes `Luma`.
-- All option structs: they cannot be built with a struct literal, see [Options](#options).
+- All option structs: they cannot be built with a struct literal, see [Options](#options), and a
+  pattern needs `..`, as in `let PsnrOptions { mode, .. } = options`.
+
+Casting `Channels` or `BitDepth` with `as` still compiles but can give another number:
+`Channels::Rgb as u8` was 1 and is 2.
 
 `ColorSpace` no longer implements `Eq` and `Hash`, because it holds floating-point numbers. It
 still implements `PartialEq`.
@@ -189,7 +193,11 @@ now being generic:
 - Other references that used to convert to `&Image<F>`, such as `&Arc<Image<F>>`,
   `&Box<Image<F>>`, `&&Image<F>`, and `&mut Image<F>`, no longer do. Call `view()`, which works
   on all of them.
-- A metric cannot be coerced to a function pointer that takes any `&Image`. Use a closure.
+- A metric named as a value no longer works for every `&Image`. It cannot be coerced to a
+  function pointer over `&Image`, passed as `impl Fn(&Image<F>, &Image<F>, ..)`, or boxed as
+  `Box<dyn Fn(..)>`. After `let metric = psnr::<F>;`, `metric` cannot be called again once an
+  image it was called with is dropped. Use a closure such as
+  `|a: &Image<F>, b: &Image<F>, options| psnr(a, b, options)`.
 
 ```rust,ignore
 use std::sync::Arc;
@@ -365,6 +373,7 @@ file has, and refuses it where it would have to guess:
 | File                                                   | 1.x                             | 2.0                                                                    |
 | ------------------------------------------------------ | ------------------------------- | ---------------------------------------------------------------------- |
 | 16-bit PNG, or PNM of more than 8 bits                 | Reduced to 8 bits               | Scored at its depth                                                    |
+| PNM with a maximum below 255 that does not divide 255  | Rounded to 8 bits               | Stretched to 16 bits, which changes scores slightly                    |
 | Alpha                                                  | Dropped                         | Used by SSIMULACRA2 and Butteraugli, ignored by the others             |
 | Declares a color                                       | Taken to be sRGB                | Scored in that color                                                   |
 | Declares no color                                      | Taken to be sRGB                | The same, with a note                                                  |
@@ -378,9 +387,10 @@ file has, and refuses it where it would have to guess:
 - A PNG file with only a `gAMA` chunk of 1/2.2 declares a power law, not sRGB. It is therefore
   refused against a file without color data.
 - `--color srgb` takes both files to be sRGB whatever they declare, as 1.x did. To get the scores of
-  1.x for files with alpha or more than 8 bits, convert them to 8-bit RGB first.
+  1.x for files with alpha, more than 8 bits, or such a PNM maximum, convert them to 8-bit RGB
+  first.
 
-Scores of 8-bit files without alpha in sRGB change only as listed
+Scores of other 8-bit files without alpha in sRGB change only as listed
 [above](#scores-that-change). Examples of the others, with the files in `tests/fixtures/ssimulacra2`:
 
 | Files                | Metric        | 1.x     | 2.0      |
