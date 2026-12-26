@@ -120,7 +120,14 @@ pub fn parse_color(text: &str) -> Result<ColorSpace> {
 /// Every set of primaries this CLI knows. A file stores rounded numbers, so a set
 /// that matches one of these up to rounding is replaced by it: two files that
 /// both mean Display P3 then declare the same color.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff", feature = "exr"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "tiff",
+    feature = "exr",
+    feature = "avif",
+    feature = "jxl"
+))]
 fn known_primaries() -> impl Iterator<Item = Primaries> {
     [adobe_rgb(), prophoto_rgb()].into_iter().chain(
         [1, 12, 9, 11, 4, 5, 6, 8, 22]
@@ -130,7 +137,14 @@ fn known_primaries() -> impl Iterator<Item = Primaries> {
 }
 
 /// The primaries with these chromaticities, or the known set they round to.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff", feature = "exr"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "tiff",
+    feature = "exr",
+    feature = "avif",
+    feature = "jxl"
+))]
 pub fn nearest_primaries(red: Xy, green: Xy, blue: Xy, white: Xy) -> Result<Primaries> {
     /// Far below the distance between any two known sets.
     const TOLERANCE: f64 = 5e-4;
@@ -147,11 +161,36 @@ pub fn nearest_primaries(red: Xy, green: Xy, blue: Xy, white: Xy) -> Result<Prim
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff"))]
+/// The decoding exponent for a stored encoding exponent, which is `scale` times its
+/// reciprocal. Rounded where that gives the same value, to two decimals or else to the
+/// 256ths of ICC profiles: of 100,000, 45,455 means 2.2, and 45,471 the 563/256 of Adobe RGB.
+#[cfg(any(feature = "png", feature = "jxl"))]
+pub fn exponent(encoding: f64, scale: f64) -> f64 {
+    let exact = scale / encoding;
+    [100.0, 256.0]
+        .into_iter()
+        .map(|parts| (exact * parts).round() / parts)
+        .find(|short| (scale / short).round() == encoding)
+        .unwrap_or(exact)
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "tiff",
+    feature = "avif",
+    feature = "jxl"
+))]
 pub use profile::from_icc;
 
 /// ICC profiles (ICC.1:2022).
-#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "tiff",
+    feature = "avif",
+    feature = "jxl"
+))]
 mod profile {
     use anyhow::{Context, Result, anyhow, bail};
     use iqa::{ColorSpace, Primaries, TransferFunction};

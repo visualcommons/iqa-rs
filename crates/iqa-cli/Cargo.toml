@@ -35,13 +35,21 @@ png = { version = "0.18", optional = true }
 image = { version = "0.25", default-features = false, optional = true }
 # Parses ICC profiles. `image` depends on it too.
 moxcms = { version = "0.8", default-features = false, optional = true }
-# Decode TIFF. `gamut-tiff` does not re-export the pixel types of `gamut-core` that it
-# takes, and does not pass on the color tags, which `gamut-ifd` reads.
-gamut-tiff = { version = "2.0", optional = true }
+# The pixel types that the decoders of the `gamut` crates take, and do not re-export.
 gamut-core = { version = "4.0", optional = true }
+# Decode TIFF. `gamut-tiff` does not pass on the color tags, which `gamut-ifd` reads.
+gamut-tiff = { version = "2.0", optional = true }
 gamut-ifd = { version = "4.0", features = ["bigtiff"], optional = true }
 # Decodes OpenEXR. Without its default feature, which adds threads.
 exr = { version = "1.74", default-features = false, optional = true }
+# Decode AVIF. `gamut-avif` does not re-export the container's property types, which are
+# needed for files that state their color only as an ICC profile.
+gamut-avif = { version = "3.0", optional = true }
+gamut-isobmff = { version = "4.0", optional = true }
+# Decode JPEG XL, without the encoder, which is C++. `gamut-jxl` does not pass on the color
+# that files state other than as an ICC profile, which `jxl`, the decoder it wraps, reads.
+gamut-jxl = { version = "1.0", default-features = false, features = ["decode"], optional = true }
+jxl = { version = "0.8", default-features = false, optional = true }
 
 [features]
 default = ["png", "jpeg", "pnm"]
@@ -52,6 +60,8 @@ pnm = ["dep:image", "image/pnm"]
 # Not in `default`, so that nobody builds a decoder they did not ask for.
 tiff = ["dep:gamut-tiff", "dep:gamut-core", "dep:gamut-ifd", "dep:moxcms"]
 exr = ["dep:exr"]
+avif = ["dep:gamut-avif", "dep:gamut-core", "dep:gamut-isobmff", "dep:moxcms"]
+jxl = ["dep:gamut-jxl", "dep:gamut-core", "dep:jxl", "dep:moxcms"]
 # The PSNR-HVS-M metric. Not a default because its license restricts commercial use;
 # see the README and THIRD-PARTY-NOTICES.md.
 psnr-hvs-m = ["iqa/psnr-hvs-m"]

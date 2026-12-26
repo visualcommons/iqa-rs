@@ -1,0 +1,205 @@
+//! AVIF files with one image of 8, 10, or 12 bits.
+
+use anyhow::{Context, Result, bail};
+use gamut_avif::{Av1, AvifContainer, ChromaSubsampling, DecodeOptions, HeifImage, HeifItem};
+use gamut_avif::{ItemKind, SequenceHeader};
+use gamut_core::Cicp;
+use gamut_isobmff::{ColourInformation, Property, PropertyKind};
+use iqa::{BitDepth, Channels};
+
+use super::{Declared, Decoded, FullScale, Samples, gain_map_note, rescale};
+use crate::icc::{from_cicp, from_icc};
+
+/// The types of auxiliary images that are alpha (ISO/IEC 23000-22 and 23008-12).
+const ALPHA: [&str; 2] = [
+    "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha",
+    "urn:mpeg:hevc:2015:auxid:1",
+];
+const APPLE_GAIN_MAP: &str = "urn:com:apple:photo:2020:aux:hdrgainmap";
+
+/// The H.273 code point for a property that is unknown.
+const UNSPECIFIED: u16 = 2;
+
+pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
+    let container = AvifContainer::parse(bytes)?;
+    if container.has_image_sequence() {
+        bail!("animated AVIF files are not supported");
+    }
+    let image = container.image();
+    let lineage = lineage(image)?;
+    let coded = lineage[lineage.len() - 1];
+    let header = container.av1_sequence_header(coded.id())?;
+    let nclx = lineage.iter().find_map(nclx);
+    let cicp = nclx.unwrap_or(header.color.cicp);
+    let gray = header.color.subsampling == ChromaSubsampling::Cs400;
+    if cicp.matrix_coefficients == 0 && !cicp.full_range && !gray {
+        // The decoder would take the samples as full range.
+        bail!("AVIF files with limited-range RGB samples are not supported");
+    }
+
+    let alphas = image
+        .items()
+        .filter(|item| item.auxiliary_type().is_some_and(|t| ALPHA.contains(&t)));
+    let alpha_depths = alphas
+        .map(|alpha| Ok(container.av1_sequence_header(alpha.id())?.color.bit_depth))
+        .collect::<Result<Vec<_>>>()?;
+    let channels = match (gray, !alpha_depths.is_empty()) {
+        (true, false) => Channels::Gray,
+        (true, true) => Channels::GrayAlpha,
+        (false, false) => Channels::Rgb,
+        (false, true) => Channels::Rgba,
+    };
+    let depth = if alpha_depths.iter().all(|&d| d == header.color.bit_depth) {
+        stored_depth(&header)?
+    } else {
+        // Holds both.
+        BitDepth::Sixteen
+    };
+
+    let id = image.primary_item().id();
+    let stated = lineage.iter().find(|item| item.colour().is_some());
+    let patched;
+    let image = if stated.is_some_and(|item| self::nclx(item).is_none()) {
+        // The decoder refuses an image that states only an ICC profile, as that does not say
+        // how to convert its samples to RGB.
+        patched = with_nclx(image, id, cicp)?;
+        &patched
+    } else {
+        image
+    };
+    let options = DecodeOptions::default();
+    let mut left_out = Vec::from_iter(gain_map_note(has_gain_map(image)));
+    if is_premultiplied(image) && exceeds_alpha(image, id, options)? {
+        left_out.push(
+            "has color multiplied by alpha that is greater than alpha, which is clipped".into(),
+        );
+    }
+
+    let (width, height, samples) = if depth == BitDepth::Eight {
+        let rgba = image.decode_item_rgba8::<Av1>(id, &Default::default(), options)?;
+        let (width, height) = (rgba.width(), rgba.height());
+        let samples = Samples::U8(pick(rgba.into_samples(), channels));
+        (width, height, samples)
+    } else {
+        let rgba = image.decode_item_rgba16::<Av1>(id, &Default::default(), options)?;
+        let (width, height) = (rgba.width(), rgba.height());
+        let mut samples = pick(rgba.into_samples(), channels);
+        // The decoder stretched them to 16 bits. This gives back what it stretched.
+        let full = depth.max_value() as u32;
+        for sample in &mut samples {
+            *sample = rescale((*sample).into(), 65_535, full);
+        }
+        (width, height, Samples::U16(samples, depth))
+    };
+    Ok(Decoded {
+        width,
+        height,
+        channels,
+        samples,
+        color: color(stated.and_then(HeifItem::icc_profile), cicp, gray),
+        full_scale: FullScale::Peak,
+        left_out: (!left_out.is_empty()).then(|| left_out.join("; it ")),
+    })
+}
+
+/// The primary image, what it is made from, and so on, up to the first with AV1 data. The
+/// tiles of a grid are alike, so the first stands for all.
+fn lineage(image: &HeifImage) -> Result<Vec<HeifItem<'_>>> {
+    /// As many as the decoder follows.
+    const MOST: usize = 8;
+
+    let mut item = image.primary_item();
+    let mut lineage = vec![item];
+    while !matches!(item.kind(), ItemKind::CodedImage { .. }) {
+        if !matches!(item.kind(), ItemKind::Grid | ItemKind::Identity) {
+            bail!("the main image of the AVIF file is of a kind that is not supported");
+        }
+        let source = item.derivation_target_ids().first();
+        item = source
+            .and_then(|&id| image.item(id))
+            .filter(|_| lineage.len() < MOST)
+            .context("the main image of the AVIF file is made from others that are not there")?;
+        lineage.push(item);
+    }
+    Ok(lineage)
+}
+
+fn nclx(item: &HeifItem) -> Option<Cicp> {
+    match item.presentation_colour()? {
+        ColourInformation::Nclx(cicp) => Some(*cicp),
+        _ => None,
+    }
+}
+
+fn stored_depth(header: &SequenceHeader) -> Result<BitDepth> {
+    Ok(match header.color.bit_depth {
+        gamut_avif::BitDepth::Eight => BitDepth::Eight,
+        gamut_avif::BitDepth::Ten => BitDepth::Ten,
+        gamut_avif::BitDepth::Twelve => BitDepth::Twelve,
+        other => bail!("AVIF files with {other:?} bits are not supported"),
+    })
+}
+
+/// The color of the image: its ICC profile, or else its code points.
+fn color(icc: Option<&[u8]>, cicp: Cicp, gray: bool) -> Declared {
+    if let Some(icc) = icc {
+        return from_icc(icc, gray).into();
+    }
+    let (primaries, transfer) = (cicp.color_primaries, cicp.transfer_characteristics);
+    if (primaries, transfer) == (UNSPECIFIED, UNSPECIFIED) {
+        return Declared::Nothing;
+    }
+    let code = |code: u16| u8::try_from(code).context("its H.273 code points are out of range");
+    // The decoded samples are full-range RGB, whatever the stored ones are.
+    code(primaries)
+        .and_then(|primaries| from_cicp(primaries, code(transfer)?, 0, true))
+        .into()
+}
+
+/// A copy of the image in which the item `id` has these code points as well.
+fn with_nclx(image: &HeifImage, id: u32, cicp: Cicp) -> Result<HeifImage> {
+    let mut inner = image.as_isobmff().clone();
+    let nclx = PropertyKind::Colour(ColourInformation::Nclx(cicp));
+    for item in inner.items.iter_mut().filter(|item| item.id == id) {
+        item.properties.push(Property::new(false, nclx.clone()));
+    }
+    Ok(HeifImage::new(inner)?)
+}
+
+/// Whether the file has a gain map: as ISO 21496-1 stores it, or as Apple does.
+fn has_gain_map(image: &HeifImage) -> bool {
+    image.items().any(|item| {
+        item.kind() == ItemKind::Unknown(*b"tmap") || item.auxiliary_type() == Some(APPLE_GAIN_MAP)
+    })
+}
+
+fn is_premultiplied(image: &HeifImage) -> bool {
+    let mut references = image.items().flat_map(|i| &i.as_isobmff_item().references);
+    references.any(|reference| reference.reference_type == *b"prem")
+}
+
+/// Whether color that is multiplied by alpha is greater than it anywhere. No color and alpha
+/// express that, but lossy compression causes it.
+fn exceeds_alpha(image: &HeifImage, id: u32, options: DecodeOptions) -> Result<bool> {
+    let options = options.with_unpremultiply(false);
+    let stored = image.decode_item_rgba16::<Av1>(id, &Default::default(), options)?;
+    let (pixels, _) = stored.as_samples().as_chunks::<4>();
+    Ok(pixels.iter().any(|&[r, g, b, a]| r.max(g).max(b) > a))
+}
+
+/// The samples of these channels from RGBA pixels. Those of gray images are equal in R, G,
+/// and B.
+fn pick<T: Copy>(rgba: Vec<T>, channels: Channels) -> Vec<T> {
+    let wanted: &[usize] = match channels {
+        Channels::Gray => &[0],
+        Channels::GrayAlpha => &[0, 3],
+        Channels::Rgb => &[0, 1, 2],
+        _ => return rgba,
+    };
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let mut out = Vec::with_capacity(pixels.len() * wanted.len());
+    for pixel in pixels {
+        out.extend(wanted.iter().map(|&channel| pixel[channel]));
+    }
+    out
+}
