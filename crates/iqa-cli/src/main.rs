@@ -207,6 +207,23 @@ fn round_score(score: f64, decimals: u8) -> f64 {
     rounded + 0.0
 }
 
+/// Converts `score` to the JSON number to print, rounded when `decimals` is
+/// given. Non-finite scores become `null`.
+fn score_value(score: f64, decimals: Option<u8>) -> Value {
+    let Some(decimals) = decimals else {
+        return Value::from(score);
+    };
+    let rounded = round_score(score, decimals);
+    // `serde_json` prints a whole `f64` as `12.0`, one place more than zero
+    // decimals allows, so print an integer. Scores beyond `i64` stay `f64`:
+    // they print in exponent form, without a trailing `.0`.
+    if decimals == 0 && rounded.abs() < i64::MAX as f64 {
+        Value::from(rounded as i64)
+    } else {
+        Value::from(rounded)
+    }
+}
+
 /// Computes the named metrics and returns them as a JSON object, with finite
 /// scores rounded when `decimals` is given. Non-finite scores serialize as
 /// `null` (`serde_json` maps non-finite floats to null).
@@ -226,8 +243,7 @@ fn compute(
         })?;
         let score =
             (def.compute)(reference, distorted).with_context(|| format!("{name} failed"))?;
-        let score = decimals.map_or(score, |n| round_score(score, n));
-        out.insert(def.name.to_string(), Value::from(score));
+        out.insert(def.name.to_string(), score_value(score, decimals));
     }
     Ok(Value::Object(out))
 }
@@ -423,6 +439,22 @@ mod tests {
     }
 
     #[test]
+    fn zero_decimals_prints_integers() {
+        let print = |score, decimals| score_value(score, decimals).to_string();
+        assert_eq!(print(87.6, Some(0)), "88");
+        assert_eq!(print(-12.3, Some(0)), "-12");
+        assert_eq!(print(-0.2, Some(0)), "0");
+        assert_eq!(print(1e300, Some(0)), "1e+300");
+        assert_eq!(print(i64::MAX as f64, Some(0)), "9.223372036854776e+18");
+        for non_finite in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(print(non_finite, Some(0)), "null");
+        }
+        // Only zero decimals changes how a whole score prints.
+        assert_eq!(print(12.0, Some(1)), "12.0");
+        assert_eq!(print(12.0, None), "12.0");
+    }
+
+    #[test]
     fn decimals_flag_rounds_the_printed_scores() {
         let dir = std::env::temp_dir().join(format!("iqa-cli-decimals-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -437,11 +469,13 @@ mod tests {
             run(&Args::try_parse_from(argv).unwrap()).unwrap()
         };
         let (full, rounded) = (output(&[]), output(&["--decimals", "2"]));
+        let whole = output(&["--decimals", "0"]);
         std::fs::remove_dir_all(&dir).unwrap();
 
         let score = compute_psnr(&sample(), &distorted()).unwrap();
         assert_eq!(full, format!("{{\"psnr\":{score}}}"));
         assert_eq!(rounded, format!("{{\"psnr\":{}}}", round_score(score, 2)));
         assert_ne!(full, rounded);
+        assert_eq!(whole, format!("{{\"psnr\":{score:.0}}}"));
     }
 }
