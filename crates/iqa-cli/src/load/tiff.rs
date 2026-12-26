@@ -366,6 +366,29 @@ pub(super) mod tests {
         }
     }
 
+    /// If another entry than the one the decoder takes were marked as straight, the decoder
+    /// would divide the color too.
+    #[test]
+    fn a_repeated_extra_samples_tag_divides_color_once() {
+        // `Ifd` keeps one entry per tag, so the first is written as the tag before it.
+        const PLACEHOLDER: u16 = tags::EXTRA_SAMPLES - 1;
+        let ifd = with(page(1, &[8; 4], RGB), PLACEHOLDER, Value::Short(vec![2]));
+        let ifd = with(ifd, tags::EXTRA_SAMPLES, Value::Short(vec![1]));
+        let mut bytes = little(ifd, &[2, 4, 6, 51]);
+        // The tag, the type SHORT, and a count of 1.
+        let entry = [&PLACEHOLDER.to_le_bytes()[..], &[3, 0, 1, 0, 0, 0]].concat();
+        let places: Vec<_> = (0..bytes.len())
+            .filter(|&at| bytes[at..].starts_with(&entry))
+            .collect();
+        let [at] = places[..] else {
+            panic!("the placeholder is at {places:?}");
+        };
+        bytes[at..at + 2].copy_from_slice(&tags::EXTRA_SAMPLES.to_le_bytes());
+
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.samples, Samples::U8(vec![10, 20, 30, 51]));
+    }
+
     /// The decoder would cut it off, or make it black where alpha is 0.
     #[test]
     fn premultiplied_color_above_alpha_is_refused() {
