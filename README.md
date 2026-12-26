@@ -236,6 +236,10 @@ pairs of depths are compared in floating point.
 - The image of an EXR file is its display window. Pixels without samples are black, and
   transparent if there is alpha. Color is divided by alpha, by which EXR files multiply
   it; light in a fully transparent pixel is an error.
+- TIFF color that is marked as multiplied by alpha (`ExtraSamples` 1) is divided by it.
+  Color greater than alpha, such as any light in a fully transparent pixel, is an error.
+- An RGB TIFF file with a fourth sample that is not marked as alpha is refused, as that
+  may be anything, such as infrared or a mask.
 - Of a TIFF file with several pages or an EXR file with several parts, only the first is
   scored, and a note says so.
 - TIFF files with floating-point samples, CMYK, or JPEG compression are refused, and so

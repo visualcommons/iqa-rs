@@ -1,9 +1,10 @@
 //! TIFF files with integer samples of 1, 8, or 16 bits.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use gamut_core::convert::unpremultiply_alpha;
 use gamut_core::{Gray8, Gray16, GrayAlpha8, GrayAlpha16, Pixel, Rgb8, Rgb16, Rgba8, Rgba16};
-use gamut_ifd::Ifd;
-use gamut_tiff::{DecodeLimits, PhotometricInterpretation, TiffDecoder, tags};
+use gamut_ifd::{Ifd, IfdReader};
+use gamut_tiff::{DecodeLimits, ExtraSample, PhotometricInterpretation, TiffDecoder, tags};
 use iqa::{BitDepth, Channels, ColorSpace, TransferFunction};
 
 use super::{Declared, Decoded, FullScale, Samples};
@@ -34,15 +35,33 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         (PhotometricInterpretation::WhiteIsZero | PhotometricInterpretation::BlackIsZero, _) => {
             Channels::Gray
         }
-        (PhotometricInterpretation::Rgb, 4) => Channels::Rgba,
+        (PhotometricInterpretation::Rgb, 4) => match info.extra_sample {
+            Some(ExtraSample::AssociatedAlpha | ExtraSample::UnassociatedAlpha) => Channels::Rgba,
+            // The decoder would divide color by it, but it can be anything, such as infrared.
+            _ => bail!(
+                "the TIFF file does not say what the fourth sample of its pixels is \
+                 (ExtraSamples); mark it as alpha, or remove it"
+            ),
+        },
         // Palettes become RGB. The decoder refuses everything else.
         _ => Channels::Rgb,
     };
+    let associated =
+        channels.has_alpha() && info.extra_sample == Some(ExtraSample::AssociatedAlpha);
+    let straight;
+    let stored = if associated {
+        straight = marked_straight(bytes)?;
+        &straight
+    } else {
+        bytes
+    };
     let samples = if info.bits_per_sample == 16 {
-        let samples = samples::<Gray16, GrayAlpha16, Rgb16, Rgba16>(&decoder, bytes, channels)?;
+        let samples =
+            samples::<Gray16, GrayAlpha16, Rgb16, Rgba16>(&decoder, stored, channels, associated)?;
         Samples::U16(samples, BitDepth::Sixteen)
     } else {
-        let samples = samples::<Gray8, GrayAlpha8, Rgb8, Rgba8>(&decoder, bytes, channels)?;
+        let samples =
+            samples::<Gray8, GrayAlpha8, Rgb8, Rgba8>(&decoder, stored, channels, associated)?;
         Samples::U8(samples)
     };
 
@@ -59,13 +78,46 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
     })
 }
 
+/// A copy of the file that marks its alpha as straight where it is associated.
+///
+/// The decoder divides associated color by alpha, and gives no sign where color exceeds alpha
+/// and is lost. From this copy it gives the samples as they are stored.
+fn marked_straight(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut reader = IfdReader::open(bytes)?;
+    let page = reader.read_ifd(reader.first_ifd_offset())?;
+    // Of a repeated tag, the decoder takes the last.
+    let mut entries = page.entries.iter();
+    let place = entries
+        .rfind(|entry| entry.tag == tags::EXTRA_SAMPLES)
+        .and_then(|entry| {
+            // A value that fits is at the end of its entry.
+            let variant = reader.variant();
+            let inline = (variant.entry_size() - variant.inline_threshold()) as u64;
+            let start = reader.value_offset(entry).unwrap_or(entry.offset + inline);
+            Some((start, entry.field_type()?.size()))
+        });
+    let (start, size) = place.context("the ExtraSamples tag of the TIFF file is damaged")?;
+    let mut copy = bytes.to_vec();
+    let code = usize::try_from(start)
+        .ok()
+        .and_then(|start| copy.get_mut(start..)?.get_mut(..size))
+        .context("the ExtraSamples tag of the TIFF file is damaged")?;
+    // The code is 1, so in any byte order and size one byte is 1 and the others are 0.
+    for byte in code.iter_mut().filter(|byte| **byte == 1) {
+        *byte = 2;
+    }
+    Ok(copy)
+}
+
 /// The samples of the first page, in whichever of the four layouts has these channels.
-/// The decoder refuses one that would lose something.
+/// The decoder refuses one that would lose something. Color that is `associated` with alpha
+/// is divided by it.
 fn samples<G, Ga, Rgb, Rgba>(
     decoder: &TiffDecoder,
     bytes: &[u8],
     channels: Channels,
-) -> gamut_core::Result<Vec<G::Sample>>
+    associated: bool,
+) -> Result<Vec<G::Sample>>
 where
     G: Pixel,
     Ga: Pixel<Sample = G::Sample>,
@@ -74,10 +126,32 @@ where
 {
     Ok(match channels.count() {
         1 => decoder.decode_page_as::<G>(bytes, 0)?.into_samples(),
-        2 => decoder.decode_page_as::<Ga>(bytes, 0)?.into_samples(),
+        2 => with_alpha::<Ga>(decoder, bytes, associated)?,
         3 => decoder.decode_page_as::<Rgb>(bytes, 0)?.into_samples(),
-        _ => decoder.decode_page_as::<Rgba>(bytes, 0)?.into_samples(),
+        _ => with_alpha::<Rgba>(decoder, bytes, associated)?,
     })
+}
+
+fn with_alpha<P: Pixel>(
+    decoder: &TiffDecoder,
+    bytes: &[u8],
+    associated: bool,
+) -> Result<Vec<P::Sample>> {
+    let mut image = decoder.decode_page_as::<P>(bytes, 0)?;
+    if associated {
+        let exceeds = |pixel: &[P::Sample]| {
+            let (alpha, colors) = pixel.split_last().expect("a pixel has channels");
+            colors.iter().any(|color| color > alpha)
+        };
+        if image.as_samples().chunks_exact(P::CHANNELS).any(exceeds) {
+            bail!(
+                "the TIFF file marks its color as multiplied by alpha, but some of it is \
+                 greater than alpha, which cannot be expressed as color and alpha"
+            );
+        }
+        unpremultiply_alpha(&mut image);
+    }
+    Ok(image.into_samples())
 }
 
 /// Whether the page is a smaller version of another one.
@@ -268,15 +342,62 @@ pub(super) mod tests {
     /// The other metrics ignore alpha, so they need the color without it.
     #[test]
     fn premultiplied_color_is_divided_by_alpha() {
-        for extra in [None, Some(1)] {
-            let mut ifd = page(3, &[8; 4], RGB);
-            if let Some(code) = extra {
-                ifd.set(tags::EXTRA_SAMPLES, Value::Short(vec![code]));
-            }
+        let expected = [50, 100, 255, 51, 9, 9, 9, 255, 0, 0, 0, 0];
+        // The last does not fit in its entry. Only the first of its codes is used.
+        for code in [
+            Value::Byte(vec![1]),
+            Value::Short(vec![1]),
+            Value::Short(vec![1, 0, 0]),
+        ] {
+            let ifd = with(page(3, &[8; 4], RGB), tags::EXTRA_SAMPLES, code);
             let strip = [10, 20, 51, 51, 9, 9, 9, 255, 0, 0, 0, 0];
             let decoded = decode(&little(ifd, &strip)).unwrap();
-            let expected = [50, 100, 255, 51, 9, 9, 9, 255, 0, 0, 0, 0];
             assert_eq!(decoded.samples, Samples::U8(expected.to_vec()));
+        }
+        for variant in [Variant::Classic, Variant::Big] {
+            for order in [ByteOrder::LittleEndian, ByteOrder::BigEndian] {
+                let code = Value::Short(vec![1]);
+                let ifd = with(page(1, &[16; 2], BLACK_IS_ZERO), tags::EXTRA_SAMPLES, code);
+                let strip = [1000, 4000].map(|v| order.pack_u16(v)).concat();
+                let decoded = decode(&file(order, variant, &[(ifd, strip)])).unwrap();
+                let expected = Samples::U16(vec![16_384, 4000], BitDepth::Sixteen);
+                assert_eq!(decoded.samples, expected, "{order:?} {variant:?}");
+            }
+        }
+    }
+
+    /// The decoder would cut it off, or make it black where alpha is 0.
+    #[test]
+    fn premultiplied_color_above_alpha_is_refused() {
+        for (bits, photometric, strip) in [
+            (&[8; 4][..], RGB, &[0, 0, 101, 100][..]),
+            (&[8; 4], RGB, &[1, 0, 0, 0]),
+            (&[8; 2], BLACK_IS_ZERO, &[1, 0]),
+            (&[16; 2], BLACK_IS_ZERO, &[1, 1, 0, 1]),
+        ] {
+            let code = Value::Short(vec![1]);
+            let ifd = with(page(1, bits, photometric), tags::EXTRA_SAMPLES, code);
+            let error = format!("{:#}", decode(&little(ifd, strip)).unwrap_err());
+            assert!(error.contains("greater than alpha"), "{strip:?}: {error}");
+        }
+    }
+
+    /// The decoder would take it for alpha and divide the color by it.
+    #[test]
+    fn an_extra_sample_without_a_stated_meaning_is_refused() {
+        for extra in [None, Some(0)] {
+            for (bits, photometric, reason) in [
+                (&[8; 4][..], RGB, "what the fourth sample of its pixels is"),
+                (&[16; 4], RGB, "what the fourth sample of its pixels is"),
+                (&[8; 2], BLACK_IS_ZERO, "combination not supported"),
+            ] {
+                let mut ifd = page(1, bits, photometric);
+                if let Some(code) = extra {
+                    ifd.set(tags::EXTRA_SAMPLES, Value::Short(vec![code]));
+                }
+                let error = format!("{:#}", decode(&little(ifd, &[0; 8])).unwrap_err());
+                assert!(error.contains(reason), "{extra:?} {bits:?}: {error}");
+            }
         }
     }
 
