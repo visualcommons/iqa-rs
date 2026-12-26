@@ -1,5 +1,6 @@
 # cargo-deny configuration - https://embarkstudios.github.io/cargo-deny/
-# Run with `cargo deny check`. Covers Rust dependencies only; the vendored C and
+# Run with `cargo deny --workspace check`; without the flag, only the root package
+# `iqa` is checked, not iqa-cli. Covers Rust dependencies only; the vendored C and
 # C++ is tracked in THIRD-PARTY-NOTICES.md.
 
 [graph]

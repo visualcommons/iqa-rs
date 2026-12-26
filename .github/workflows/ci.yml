@@ -208,7 +208,9 @@ jobs:
         with:
           tool: cargo-deny
       - name: Check advisories, licences, bans and sources
-        run: cargo deny check
+        # The root manifest is a package too, so without `--workspace` only `iqa` is
+        # checked and the dependencies of iqa-cli are not.
+        run: cargo deny --workspace check
 
   coverage:
     name: Coverage
