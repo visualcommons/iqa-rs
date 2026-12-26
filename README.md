@@ -614,7 +614,7 @@ matrices, no epsilon in powers, contrast in the darkest areas, and black added t
 light. With these changed to match, it agrees with `iqa` to 0.00001. `iqa` follows the
 original.
 
-It has not been optimized. This is the median time for a pair of 8-bit images on a Ryzen 7
+`iqa::cvvdp` has not been optimized. This is the median time for a pair of 8-bit images on a Ryzen 7
 7800X3D, limited to 4 cores and with other programs running, so take it as a rough guide:
 
 | Program       | Threads | 512x512 | 1920x1080 |
