@@ -1,0 +1,317 @@
+name: Release binaries
+
+# Builds the `iqa-cli` archives and runs each one on the platform it is for. This
+# workflow only reads the repository and keeps its results as workflow artifacts.
+# release-plz.yml calls it before it publishes and attaches the archives to the
+# GitHub release; on a pull request it is a dry run.
+
+on:
+  workflow_call:
+  pull_request:
+    branches: [master]
+    # What decides how the archives are built and what is in them. ci.yml tests the
+    # code itself on every pull request.
+    paths:
+      - ".github/workflows/release-binaries.yml"
+      - ".github/workflows/release-plz.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/iqa-cli/Cargo.toml"
+      - "build.rs"
+      - "rust-toolchain.toml"
+      - "third_party/**"
+      - ".gitmodules"
+      - "LICENSE-*"
+      - "THIRD-PARTY-NOTICES.md"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Every file format of iqa-cli, and nothing else: PSNR-HVS-M must stay out of the
+  # archives, because its license restricts commercial use.
+  FEATURES: png,jpeg,pnm,tiff,exr,avif,jxl
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # What all five archives have in common: the version and the license texts.
+  notices:
+    name: Collect licenses
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Read the features and the version of iqa-cli
+        id: version
+        run: |
+          cargo metadata --locked --format-version 1 --manifest-path crates/iqa-cli/Cargo.toml \
+            --no-default-features --features "$FEATURES" > "$RUNNER_TEMP/metadata.json"
+          # A new feature has to be added to FEATURES, or here if it must stay out.
+          jq -e --arg features "$FEATURES" '
+            .packages[] | select(.name == "iqa-cli") | .features | keys
+            | . == ($features | split(",") + ["default", "psnr-hvs-m"] | sort)
+          ' "$RUNNER_TEMP/metadata.json" || {
+            echo "::error::FEATURES does not account for every feature of iqa-cli"
+            exit 1
+          }
+          version=$(jq -r '.packages[] | select(.name == "iqa-cli") | .version' "$RUNNER_TEMP/metadata.json")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Verify that PSNR-HVS-M is left out
+        run: |
+          tree=$(cargo tree --locked -p iqa-cli --no-default-features --features "$FEATURES" \
+            --target all --edges no-dev --format '{p} {f}')
+          if grep psnr-hvs-m <<< "$tree"; then
+            echo "::error::the archives would contain psnr-hvs-m"
+            exit 1
+          fi
+      # The archives hold compiled code of all of these, whose licenses ask for their
+      # text to come with it. The list is that of all targets together.
+      - name: Collect the license texts
+        run: |
+          mkdir -p notices/licenses
+          cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md notices/
+          # The vendored C and C++: the files that the notices name, at the same paths.
+          grep -oE 'third_party/[^`]*(LICENSE|PATENTS)[^`]*' THIRD-PARTY-NOTICES.md | sort -u \
+            | xargs cp --parents -t notices
+          # The Rust standard library.
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" \
+            notices/licenses/rust-standard-library.html
+          # The Rust crates.
+          tree=$(cargo tree --locked -p iqa-cli --no-default-features --features "$FEATURES" \
+            --target all --edges normal --prefix none --format '{p}')
+          awk '$1 != "iqa" && $1 != "iqa-cli" { print $1, substr($2, 2) }' <<< "$tree" | sort -u > "$RUNNER_TEMP/crates"
+          while read -r name version; do
+            IFS=$'\t' read -r manifest license repository < <(
+              jq -r --arg name "$name" --arg version "$version" '
+                .packages[] | select(.name == $name and .version == $version)
+                | [.manifest_path, .license // "unknown", .repository // "unknown"] | @tsv
+              ' "$RUNNER_TEMP/metadata.json"
+            )
+            mapfile -t files < <(
+              find "$(dirname "$manifest")" -maxdepth 1 -type f \
+                -iregex '.*/\(licen[sc]e\|unlicense\|copying\|copyright\|notice\|patents\)[^/]*'
+            )
+            note=""
+            if [ ${#files[@]} -gt 0 ]; then
+              mkdir "notices/licenses/$name-$version"
+              cp "${files[@]}" "notices/licenses/$name-$version/"
+            elif [ "$license" = "MIT OR Apache-2.0" ]; then
+              note="; the package has no license file, so see LICENSE-APACHE"
+            else
+              echo "::error::$name $version ($license) has no license file"
+              exit 1
+            fi
+            echo "$name $version: $license, $repository$note" >> notices/licenses/rust-crates.txt
+          done < "$RUNNER_TEMP/crates"
+          cat notices/licenses/rust-crates.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: iqa-cli-notices
+          path: notices
+          if-no-files-found: error
+          # A re-run replaces what an earlier attempt uploaded.
+          overwrite: true
+
+  build:
+    name: Archive (${{ matrix.target }})
+    needs: notices
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Linux binaries are built in the images that Python wheels are built
+          # in: AlmaLinux 8, which has glibc 2.28, with a recent GCC. The images of
+          # the two architectures are of the same date.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            image: quay.io/pypa/manylinux_2_28_x86_64:2026.12.19-1@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64:2026.12.19-1@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6
+          # GitHub has no Intel runner under a `latest` label.
+          - target: x86_64-apple-darwin
+            runner: macos-26-intel
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    env:
+      TARGET: ${{ matrix.target }}
+      IMAGE: ${{ matrix.image }}
+      NAME: iqa-cli-v${{ needs.notices.outputs.version }}-${{ matrix.target }}
+      VERSION: ${{ needs.notices.outputs.version }}
+      # The oldest macOS that the binaries run on, for the Rust and the C++ code.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Links the C and C++ runtimes into the binary, so that Windows users do not need
+      # the Visual C++ Redistributable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Build
+        run: |
+          build=(build --locked --release -p iqa-cli --target "$TARGET" --no-default-features --features "$FEATURES")
+          if [ -n "$IMAGE" ]; then
+            # The toolchain of the runner, with the compiler and the libraries of the image.
+            docker run --rm -v "$(rustc --print sysroot):/rust:ro" -v "$PWD:$PWD" -w "$PWD" \
+              -e CARGO_HOME="$PWD/target/cargo-home" -e CARGO_TERM_COLOR "$IMAGE" \
+              bash -c 'PATH="/rust/bin:$PATH" exec cargo "$@"' cargo "${build[@]}"
+          else
+            cargo "${build[@]}"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iqa-cli-notices
+          path: staging/${{ env.NAME }}
+      - name: Pack the archive
+        run: |
+          mkdir dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/$TARGET/release/iqa-cli.exe" "staging/$NAME/"
+            (cd staging && 7z a "../dist/$NAME.zip" "$NAME")
+          else
+            cp "target/$TARGET/release/iqa-cli" "staging/$NAME/"
+            tar -C staging -czf "dist/$NAME.tar.gz" "$NAME"
+          fi
+      # From here on, everything uses what a user gets from the archive.
+      - name: Unpack the archive
+        run: |
+          mkdir unpacked
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -ounpacked "dist/$NAME.zip"
+            exe="unpacked/$NAME/iqa-cli.exe"
+          else
+            tar -C unpacked -xzf "dist/$NAME.tar.gz"
+            exe="unpacked/$NAME/iqa-cli"
+          fi
+          echo "EXE=$exe" >> "$GITHUB_ENV"
+          for file in LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md third_party/lcms2/LICENSE \
+            licenses/rust-crates.txt licenses/rust-standard-library.html; do
+            test -s "unpacked/$NAME/$file" || { echo "::error::$file is missing"; exit 1; }
+          done
+      - name: Run the binary
+        run: |
+          # Runs the checks on the given command line of iqa-cli.
+          check() {
+            local got want metrics error
+            got=$("$@" --version | tr -d '\r')
+            [ "$got" = "iqa-cli $VERSION" ] || { echo "::error::unexpected version: $got"; return 1; }
+
+            # PSNR-HVS-M is not listed, and asking for it says that it was not built.
+            metrics=$("$@" --list-metrics)
+            echo "$metrics"
+            grep ssimulacra2 <<< "$metrics" > /dev/null || { echo "::error::no metrics listed"; return 1; }
+            if grep -i hvs <<< "$metrics"; then
+              echo "::error::the binary lists PSNR-HVS-M"
+              return 1
+            fi
+            if error=$("$@" -r tests/fixtures/ssimulacra2/p3_ref.png \
+              -d tests/fixtures/ssimulacra2/p3_dist.png -m psnr-hvs-m); then
+              echo "::error::the binary computes PSNR-HVS-M: $error"
+              return 1
+            fi
+            grep 'built without PSNR-HVS-M' <<< "$error" > /dev/null || {
+              echo "::error::unexpected answer to a request for PSNR-HVS-M: $error"
+              return 1
+            }
+
+            # A pair of files of every format. Whole numbers show that the files are
+            # decoded and scored whatever the rounding of the CPU; the tests of ci.yml
+            # compare the scores with those of the reference tools.
+            while read -r reference distorted want; do
+              got=$("$@" -r "$reference" -d "$distorted" -m ssimulacra2,butteraugli,psnr \
+                --peak-luminance 80 --decimals 0 | tr -d '\r')
+              echo "$distorted: $got"
+              [ "$got" = "$want" ] || { echo "::error::$distorted: expected $want, got $got"; return 1; }
+            done < <(grep . <<< "$scores")
+          }
+          scores='
+            tests/fixtures/ssimulacra2/p3_ref.png tests/fixtures/ssimulacra2/p3_dist.png {"butteraugli":2,"psnr":28,"ssimulacra2":29}
+            crates/iqa-cli/tests/fixtures/p3_ref.jpg crates/iqa-cli/tests/fixtures/p3_dist.jpg {"butteraugli":1,"psnr":44,"ssimulacra2":91}
+            tests/fixtures/ssimulacra2/odd_rect_ref.ppm tests/fixtures/ssimulacra2/odd_rect_dist.ppm {"butteraugli":2,"psnr":28,"ssimulacra2":34}
+            crates/iqa-cli/tests/fixtures/p3_ref.tif crates/iqa-cli/tests/fixtures/p3_dist.tif {"butteraugli":2,"psnr":28,"ssimulacra2":29}
+            crates/iqa-cli/tests/fixtures/linear_ref.exr crates/iqa-cli/tests/fixtures/linear_dist.exr {"butteraugli":4,"psnr":28,"ssimulacra2":37}
+            crates/iqa-cli/tests/fixtures/p3_ref.avif crates/iqa-cli/tests/fixtures/p3_dist.avif {"butteraugli":2,"psnr":28,"ssimulacra2":29}
+            crates/iqa-cli/tests/fixtures/p3_ref.jxl crates/iqa-cli/tests/fixtures/p3_dist.jxl {"butteraugli":2,"psnr":28,"ssimulacra2":29}'
+
+          check "$EXE" || exit 1
+          # Also where the libraries are as old as the oldest that are supported.
+          if [ -n "$IMAGE" ]; then
+            check docker run --rm -v "$PWD:$PWD:ro" -w "$PWD" "$IMAGE" "$PWD/$EXE" || exit 1
+          fi
+      # The runner has libraries that a user may not have, so running the binary there
+      # does not show that it does without them.
+      - name: Check what the binary needs (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          tools="$(cygpath -u "$(rustc --print sysroot)")/lib/rustlib/$TARGET/bin"
+          needed=$("$tools/llvm-readobj" --needed-libs "$EXE")
+          echo "$needed"
+          grep -i kernel32 <<< "$needed" > /dev/null
+          if grep -iE 'vcruntime|msvcp|api-ms-win-crt' <<< "$needed"; then
+            echo "::error::the binary needs the Visual C++ Redistributable"
+            exit 1
+          fi
+      - name: Check what the binary needs (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          otool -L "$EXE"
+          libraries=$(otool -L "$EXE" | tail -n +2)
+          if grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)' <<< "$libraries"; then
+            echo "::error::the binary needs a library that is not part of macOS"
+            exit 1
+          fi
+          commands=$(otool -l "$EXE")
+          grep -wF "minos $MACOSX_DEPLOYMENT_TARGET" <<< "$commands" || {
+            echo "::error::the binary is not for macOS $MACOSX_DEPLOYMENT_TARGET"
+            exit 1
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.NAME }}
+          path: dist
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  # The files to attach to a release, as one artifact.
+  assets:
+    name: Checksums
+    needs: [notices, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: iqa-cli-v${{ needs.notices.outputs.version }}-*
+          path: assets
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: assets
+        run: |
+          count=$(find . -type f | wc -l)
+          [ "$count" -eq 5 ] || { echo "::error::expected five archives, got $count"; exit 1; }
+          sha256sum -- * > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          tee -a "$GITHUB_STEP_SUMMARY" < SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-assets
+          path: assets
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
