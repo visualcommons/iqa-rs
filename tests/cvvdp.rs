@@ -314,13 +314,12 @@ fn both_sides_need_two_pixels() {
 
 #[test]
 fn scores_can_fall_below_zero() {
-    let display = CvvdpDisplay::STANDARD_HDR_LINEAR_ZOOM;
-    let color = lit(display.color_space(), 10_000.0);
-    let gray = declared_as(&Rgb8::solid(32, 32, 128.0), color);
-    let on_or_off = |i: u32| (i.wrapping_mul(2_654_435_761) >> 31) as u8 * 255;
-    let noise = (0..32 * 32 * 3).map(on_or_off).collect();
-    let noise = Image::<Rgb8>::new(32, 32, noise, color).unwrap();
-    let score = cvvdp(&gray, &noise, CvvdpOptions::new(display)).unwrap();
+    let display = CvvdpDisplay::STANDARD_HDR_PQ;
+    let solid = |rgb: [u8; 3]| {
+        Image::<Rgb8>::new(32, 32, rgb.repeat(32 * 32), display.color_space()).unwrap()
+    };
+    let (yellow, blue) = (solid([255, 255, 0]), solid([0, 0, 255]));
+    let score = cvvdp(&yellow, &blue, CvvdpOptions::new(display)).unwrap();
     assert!(score < 0.0, "{score}");
 }
 

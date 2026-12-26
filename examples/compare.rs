@@ -137,6 +137,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         ),
         "    (1.0 = identical)",
     );
+    // This one needs to know the display and how it is viewed, too.
+    report(
+        "CVVDP (on a 4K monitor)",
+        iqa::cvvdp(
+            &reference,
+            &distorted,
+            iqa::CvvdpOptions::new(iqa::CvvdpDisplay::STANDARD_4K),
+        ),
+        "JOD (10 = identical)",
+    );
     report(
         "SSIMULACRA2",
         iqa::ssimulacra2(&reference, &distorted),

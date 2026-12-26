@@ -103,6 +103,21 @@ pub const PSNR_HVS_M: Scale = Scale::Published {
 pub const BUTTERAUGLI: Scale =
     Scale::None("libjxl's thresholds are for the maximum norm, and this is the 3-norm");
 
+/// The README of ColorVideoVDP describes the ends of the scale. In between it only says what
+/// a difference of two scores means.
+pub const CVVDP: Scale = Scale::Published {
+    bands: &[
+        band(
+            At::Below(0.0),
+            "very strong distortion",
+            "as between two unrelated images",
+        ),
+        band(At::Exactly(10.0), "no difference", ""),
+    ],
+    source: "https://github.com/gfxdisp/ColorVideoVDP/blob/\
+             4883a8b2a251f1a82c5a7e1d5878e5dc239ec4c8/README.md",
+};
+
 pub const PSNR: Scale = Scale::None("no standard that gives any was found");
 pub const SSIM: Scale = Scale::None("the authors' paper and page give none");
 pub const DSSIM: Scale = Scale::None("it is derived from SSIM, whose authors give none");
