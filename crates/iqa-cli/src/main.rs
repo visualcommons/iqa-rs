@@ -317,14 +317,13 @@ fn resolve_color(
 struct Report {
     /// The JSON line for standard output.
     json: String,
-    /// Remarks for standard error.
-    notes: Vec<String>,
     /// Why the run failed although it has output, if it did.
     failure: Option<String>,
 }
 
-/// Loads the inputs and computes the requested metrics.
-fn run(args: &Args) -> Result<Report> {
+/// Loads the inputs and computes the requested metrics. Adds remarks for standard
+/// error to `notes`, also where it fails later: they can help to see why.
+fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
     if args.format != "json" {
         bail!("unsupported --format '{}' (only 'json')", args.format);
     }
@@ -332,7 +331,6 @@ fn run(args: &Args) -> Result<Report> {
     let reference_path = args.reference.as_ref().context("--reference is required")?;
     let distorted_path = args.distorted.as_ref().context("--distorted is required")?;
 
-    let mut notes = Vec::new();
     let mut open = |path: &Path| -> Result<(Decoded, ColorSpace)> {
         let mut image = load::load(path)?;
         if image.gain_map {
@@ -342,7 +340,7 @@ fn run(args: &Args) -> Result<Report> {
             ));
         }
         let declared = std::mem::replace(&mut image.color, Declared::Nothing);
-        let color = resolve_color(path, declared, args.color, &mut notes)?;
+        let color = resolve_color(path, declared, args.color, notes)?;
         Ok((image, color))
     };
     let (reference, color) = open(reference_path)?;
@@ -370,7 +368,6 @@ fn run(args: &Args) -> Result<Report> {
         .then(|| format!("not scored: {}", failed.join(", ")));
     Ok(Report {
         json: json.to_string(),
-        notes,
         failure,
     })
 }
@@ -392,10 +389,12 @@ fn main() -> Result<ExitCode> {
         print_metric_list();
         return Ok(ExitCode::SUCCESS);
     }
-    let report = run(&args)?;
-    for note in &report.notes {
+    let mut notes = Vec::new();
+    let report = run(&args, &mut notes);
+    for note in &notes {
         eprintln!("note: {note}");
     }
+    let report = report?;
     println!("{}", report.json);
     Ok(match report.failure {
         None => ExitCode::SUCCESS,
@@ -669,6 +668,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "png")]
     fn decimals_flag_rounds_the_printed_scores() {
         let dir = std::env::temp_dir().join(format!("iqa-cli-decimals-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -680,7 +680,9 @@ mod tests {
             let mut argv = vec!["iqa-cli", "-r", r.to_str().unwrap(), "-d"];
             argv.extend([d.to_str().unwrap(), "-m", "psnr"]);
             argv.extend(extra);
-            run(&Args::try_parse_from(argv).unwrap()).unwrap().json
+            run(&Args::try_parse_from(argv).unwrap(), &mut Vec::new())
+                .unwrap()
+                .json
         };
         let (full, rounded) = (output(&[]), output(&["--decimals", "2"]));
         let whole = output(&["--decimals", "0"]);

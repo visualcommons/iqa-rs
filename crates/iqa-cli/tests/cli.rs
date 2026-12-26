@@ -92,19 +92,41 @@ fn fewer_bits(name: &str, bits: u32) -> Bytes {
     out
 }
 
-/// A pair of files, with the scores the reference tools give it.
+/// A pair of files.
 struct Case {
     label: &'static str,
     extension: &'static str,
     reference: Bytes,
     distorted: Bytes,
     args: &'static [&'static str],
-    /// `ssimulacra2` 2.1. It does not read `cICP`, so those cases have none.
-    ssimulacra2: Option<f64>,
-    /// `butteraugli_main` of libjxl 0.8.2, built with lcms2: the 3-norm. For PQ
-    /// and HLG it was given the intensity target.
-    butteraugli: Option<f64>,
 }
+
+/// The scores that the reference tools print for [`cases`]: the label, that of
+/// `ssimulacra2` 2.1, and that of `butteraugli_main`.
+///
+/// `ssimulacra2` is built from `third_party/ssimulacra2`. It does not read `cICP`,
+/// so it has no score there. `butteraugli_main` is that of libjxl 0.8.2, built with
+/// lcms2. Its score is the 3-norm, with `--intensity_target` 10000 for PQ and 1000
+/// for HLG. Both read the files with libpng and libjpeg-turbo.
+const GOLDENS: &[(&str, Option<f64>, f64)] = &[
+    ("p3", Some(29.11994603), 2.348288),
+    ("adobe", Some(27.00894923), 2.445607),
+    ("bt2020", Some(18.42799383), 2.600585),
+    ("prophoto", Some(20.61567632), 4.892220),
+    ("linear", Some(36.67488300), 3.652895),
+    ("alpha", Some(-13.78623817), 46.398856),
+    ("p3_alpha", Some(-18.80655052), 46.963676),
+    ("icc_p3", Some(29.12353057), 2.348185),
+    ("icc_adobe", Some(27.00175059), 2.446319),
+    ("icc_p3_alpha", Some(-18.80284910), 46.962137),
+    ("cicp_p3", None, 2.348288),
+    ("cicp_pq", None, 9.704525),
+    ("cicp_pq_alpha", None, 116.688677),
+    ("cicp_hlg", None, 5.882261),
+    ("ten_bit", Some(33.54281001), 2.254665),
+    ("twelve_bit", Some(33.53460663), 2.255767),
+    ("jpeg", Some(90.89647075), 0.628898),
+];
 
 fn cases() -> Vec<Case> {
     let case = |label, extension, make: &dyn Fn(&str) -> Bytes| Case {
@@ -113,8 +135,6 @@ fn cases() -> Vec<Case> {
         reference: make("ref"),
         distorted: make("dist"),
         args: &[],
-        ssimulacra2: None,
-        butteraugli: None,
     };
     let as_is =
         |label: &'static str| case(label, "png", &|side| shared(&format!("{label}_{side}.png")));
@@ -136,7 +156,7 @@ fn cases() -> Vec<Case> {
         as_is("p3_alpha"),
         png("icc_p3", "p3", icc("DisplayP3-v4")),
         png("icc_adobe", "bt2020", icc("AdobeCompat-v2")),
-        png("icc_p3_alpha", "p3_alpha", icc("DisplayP3Compat-v4")),
+        png("icc_p3_alpha", "p3_alpha", icc("DisplayP3-v4")),
         png("cicp_p3", "p3", cicp([12, 13, 0, 1])),
         png("cicp_pq", "bt2020", cicp([9, 16, 0, 1])),
         png("cicp_pq_alpha", "p3_alpha", cicp([9, 16, 0, 1])),
@@ -216,13 +236,18 @@ fn scores_match_the_reference_tools() {
         let output = files.run(&case.reference, &case.distorted, case.args);
         let label = case.label;
         assert!(output.success, "{label}: {}", output.stderr);
+        let &(_, ssimulacra2, butteraugli) = GOLDENS.iter().find(|g| g.0 == label).unwrap();
+        // As in the crate's own reference tests, except that JPEG decoders may round
+        // samples differently.
+        let tolerance = if label == "jpeg" { 0.05 } else { 0.025 };
+        // Relative. The tools take rounded numbers in color chunks and profiles at
+        // face value: 55,556 in `gAMA` as an exponent of 1.79999, and not 1.8.
+        let butteraugli_tolerance = butteraugli * 3e-4;
         for (metric, golden, tolerance) in [
-            ("ssimulacra2", case.ssimulacra2, 0.025),
-            ("butteraugli", case.butteraugli, 1e-4),
+            ("ssimulacra2", ssimulacra2, tolerance),
+            ("butteraugli", Some(butteraugli), butteraugli_tolerance),
         ] {
             let Some(golden) = golden else { continue };
-            // Decoders may round JPEG samples differently.
-            let tolerance = if label == "jpeg" { 0.05 } else { tolerance };
             let ours = output.json[metric].as_f64().unwrap_or(f64::NAN);
             let delta = (ours - golden).abs();
             eprintln!("{label} {metric}: ours={ours:.8} tool={golden} (Δ={delta:.1e})");
@@ -313,13 +338,20 @@ fn images_of_different_colors_are_not_compared() {
     assert!(!output.success);
     assert_eq!(output.json, Value::Null);
     assert!(output.stderr.contains("different colors"));
+    // The notes help to see where the difference comes from.
+    let output = files.run(&p3, &colored(vec![]), &["-m", "psnr"]);
+    assert!(output.stderr.contains("different colors"));
+    assert!(output.stderr.contains("distorted declares no color"));
 
     let output = files.run(&p3, &srgb, &["-m", "psnr", "--color", "srgb"]);
     assert!(output.success);
     assert_eq!(output.json["psnr"], "Infinity");
-    let replaced = "reference declares";
     assert_eq!(output.stderr.lines().count(), 1, "{}", output.stderr);
-    assert!(output.stderr.contains(replaced), "{}", output.stderr);
+    assert!(
+        output.stderr.contains("reference declares"),
+        "{}",
+        output.stderr
+    );
 }
 
 /// Three ways to declare Display P3 are the same color.

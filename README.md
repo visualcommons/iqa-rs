@@ -155,8 +155,7 @@ viewing conditions it assumes, with the source.
 ## Command-line interface
 
 The companion [`iqa-cli`](https://crates.io/crates/iqa-cli) crate is a thin
-front-end: it decodes two images with the
-[`image`](https://crates.io/crates/image) crate, computes the requested metrics,
+front-end: it decodes two PNG, JPEG, or PNM files, computes the requested metrics,
 and prints them as a JSON object keyed by metric name. It is versioned and
 released in lockstep with `iqa`.
 
@@ -169,19 +168,64 @@ iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 Every metric in the `iqa` crate is exposed: `psnr`, `ssim`, `dssim`, `ms-ssim`,
 `iw-ssim`, `psnr-hvs-m`, `ciede2000`, `ssimulacra2`, and `butteraugli`. With no `--metric`,
 every available metric is computed; `--list-metrics` prints the full set and each
-metric's direction. Non-finite scores (the PSNR of two pixel-identical images is
-`+inf`) are emitted as JSON `null`.
+metric's direction.
 
-| Flag                 | Short | Meaning                                                            |
-| -------------------- | ----- | ------------------------------------------------------------------ |
-| `--reference <PATH>` | `-r`  | Reference (original) image                                         |
-| `--distorted <PATH>` | `-d`  | Distorted image to compare against the reference                   |
-| `--metric <LIST>`    | `-m`  | Comma-separated metrics to compute; defaults to all                |
-| `--format <FORMAT>`  | `-f`  | Output format; only `json` is supported                            |
-| `--list-metrics`     | `-l`  | List the available metrics and their direction                     |
-| `--decimals <N>`     |       | Round finite scores to at most `N` decimals; unrounded by default  |
-| `--help`             | `-h`  | Print help                                                         |
-| `--version`          | `-V`  | Print version                                                      |
+| In place of a number      | Meaning                                                             |
+| ------------------------- | ------------------------------------------------------------------- |
+| `"Infinity"`              | The score is infinite, such as the PSNR of two identical images     |
+| `null`                    | The score is undefined                                              |
+| `{"error": "the reason"}` | The metric cannot score these images. The others are still computed |
+
+The exit status is non-zero if a metric named with `--metric` has an error, or if all
+metrics do. Remarks go to standard error, so standard output is always one line of
+JSON, or empty if nothing could be scored.
+
+| Flag                      | Short | Meaning                                                           |
+| ------------------------- | ----- | ----------------------------------------------------------------- |
+| `--reference <PATH>`      | `-r`  | Reference (original) image                                        |
+| `--distorted <PATH>`      | `-d`  | Distorted image to compare against the reference                  |
+| `--metric <LIST>`         | `-m`  | Comma-separated metrics to compute; defaults to all               |
+| `--format <FORMAT>`       | `-f`  | Output format; only `json` is supported                           |
+| `--list-metrics`          | `-l`  | List the available metrics and their direction                    |
+| `--decimals <N>`          |       | Round finite scores to at most `N` decimals; unrounded by default |
+| `--color <COLOR>`         |       | Color of both images, replacing what the files declare            |
+| `--peak-luminance <NITS>` |       | Luminance of a full-scale sample, in cd/m²                        |
+| `--help`                  | `-h`  | Print help                                                        |
+| `--version`               | `-V`  | Print version                                                     |
+
+### What the files declare
+
+Samples are scored as they are stored, with their bit depth, alpha, and gray or RGB
+layout. Where the two files differ in these, both take on what holds either without
+loss: gray becomes RGB, a missing alpha channel is opaque, and 8 bits become 16. Other
+pairs of depths are compared in floating point.
+
+| File | Samples                                             | Color, the first that is present               |
+| ---- | --------------------------------------------------- | ---------------------------------------------- |
+| PNG  | 8 or 16 bits; fewer and palettes become 8           | `cICP`, `iCCP`, `sRGB`, then `gAMA` and `cHRM` |
+| JPEG | 8 bits, gray or color; CMYK is refused              | ICC profile                                    |
+| PNM  | 8, 10, 12, or 16 bits; others are scaled to 8 or 16 | None                                           |
+
+- **A file that declares no color is treated as sRGB**, and a note says so.
+- An ICC profile is used if it has a `cicp` tag, or a matrix and one curve that is
+  sRGB, BT.709, linear, or a power law. Chromaticities that equal a standard set up to
+  rounding become that set.
+- Any other profile, such as one based on tables, is an error, and so are code points
+  `iqa` does not have and damaged color data. State the color with `--color` then.
+- Two files that declare different colors are not compared. Convert one, or state the
+  color of both with `--color`.
+- An HDR gain map is not applied. A note says that only the base image is scored.
+- `--color` takes `srgb`, `display-p3`, `adobe-rgb`, `prophoto-rgb`, `bt709`, `bt2020`,
+  `bt2100-pq`, `bt2100-hlg`, or two ITU-T H.273 code points for primaries and transfer
+  function, such as `9/16`.
+- Butteraugli needs `--peak-luminance` for HLG. For SDR it is the brightness of the
+  display, 80 if it is not given.
+- JPEG decoders may round samples and smooth subsampled color differently. Scores of
+  JPEG files can therefore differ from those of tools that use another decoder. Decode
+  to PNG first where that matters.
+
+The sizes of images are limited only by memory. Each format is a Cargo feature, `png`,
+`jpeg`, and `pnm`, and all are on by default.
 
 ## Metrics
 

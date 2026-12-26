@@ -37,6 +37,10 @@ impl From<Result<ColorSpace>> for Declared {
 
 /// Interleaved samples, in full range.
 #[derive(Debug, PartialEq)]
+#[cfg_attr(
+    not(any(feature = "png", feature = "pnm")),
+    allow(dead_code, reason = "JPEG files have 8 bits")
+)]
 pub enum Samples {
     U8(Vec<u8>),
     /// With this many significant bits.

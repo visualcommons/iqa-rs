@@ -13,6 +13,10 @@ categories = ["multimedia::images", "command-line-utilities"]
 name = "iqa-cli"
 path = "src/main.rs"
 
+[[test]]
+name = "cli"
+required-features = ["png", "jpeg", "pnm"]
+
 [dependencies]
 # All metric math comes from the iqa crate; this CLI only decodes inputs and
 # serializes results. iqa's default features enable PSNR, SSIM, SSIMULACRA2 and
