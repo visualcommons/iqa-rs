@@ -26,11 +26,41 @@ inline jxl::CIExy ToXy(const double xy[2]) {
   return out;
 }
 
+// Whether libjxl takes both coordinates. It treats zero as invalid, and its
+// `Customxy` holds millionths, of which it can encode -2^21 to 2^21 - 1.
+inline bool IsEncodable(const double xy[2]) {
+  for (int i = 0; i < 2; ++i) {
+    if (!(xy[i] != 0.0 && -2.097152 <= xy[i] && xy[i] <= 2.097151)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Sets `out` to `color`. Returns false if libjxl cannot convert that color to
 // linear sRGB, which the metrics would otherwise find out in a `JXL_CHECK` that
 // ends the process.
 inline bool MakeEncoding(const IqaColor& color, float intensity_target,
                          jxl::ColorEncoding* out) {
+  // libjxl refuses these itself, but it prints each refusal to stderr unless it
+  // is compiled with `NDEBUG`. The calls below still check for, and print, what
+  // is left: colors so extreme that they do not survive the ICC profile, such as
+  // a coordinate that rounding there moves past the limit.
+  if (!IsEncodable(color.red) || !IsEncodable(color.green) ||
+      !IsEncodable(color.blue) || !IsEncodable(color.white)) {
+    return false;
+  }
+  // `AdaptToXYZD50` in color_encoding_internal.cc.
+  if (color.white[0] < 0.0 || color.white[0] > 1.0 || color.white[1] < 0.0 ||
+      color.white[1] > 1.0) {
+    return false;
+  }
+  // `kMaxGamma` in color_encoding_internal.cc.
+  if (color.transfer == IQA_TRANSFER_GAMMA &&
+      !(1.0 <= color.gamma && color.gamma <= 8192.0)) {
+    return false;
+  }
+
   out->SetColorSpace(jxl::ColorSpace::kRGB);
   jxl::PrimariesCIExy primaries;
   primaries.r = ToXy(color.red);

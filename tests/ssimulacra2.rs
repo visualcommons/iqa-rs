@@ -68,6 +68,11 @@ fn colors_libjxl_cannot_convert_are_refused() {
 }
 
 #[test]
+fn refusing_a_color_prints_nothing() {
+    check_silent("colors_libjxl_cannot_convert_are_refused");
+}
+
+#[test]
 fn converted_scores_ignore_row_padding() {
     check_row_padding::<Ssim2>();
 }

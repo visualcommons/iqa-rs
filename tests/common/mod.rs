@@ -1235,17 +1235,40 @@ pub fn check_unconvertible_colors<M: Metric<Rgb8>>() {
         (0.0001, -0.0770),
         (0.32168, 0.33767),
     );
-    let far = custom((5.0, 0.33), (0.3, 0.6), (0.15, 0.06), d65);
-    let colors = [
-        (ap0, TransferFunction::Linear),
-        (far, TransferFunction::Srgb),
-        (Primaries::BT709, TransferFunction::Gamma(0.5)),
-        (Primaries::BT709, TransferFunction::Gamma(10_000.0)),
-    ];
-    for (primaries, transfer) in colors {
+    // libjxl stores coordinates in millionths and stops at about ±2^21 of them.
+    let red_x = |x| custom((x, 0.33), (0.3, 0.6), (0.15, 0.06), d65);
+    let blue_y = |y| custom((0.64, 0.33), (0.3, 0.6), (0.15, y), d65);
+    let white = |white| custom((2.0, -0.5), (0.3, 2.0), (-1.0, -0.5), white);
+    let compute = |primaries, transfer| {
         let color = ColorSpace::new(primaries, transfer).unwrap();
         let img = declared_as(&Rgb8::base(16, 16), color);
-        let result = M::compute(&img, &img);
+        (color, M::compute(&img, &img))
+    };
+
+    for (primaries, transfer) in [
+        (red_x(2.09), TransferFunction::Srgb),
+        (blue_y(-2.09), TransferFunction::Srgb),
+        (white((0.99, 0.33)), TransferFunction::Srgb),
+        (white((0.33, 0.99)), TransferFunction::Srgb),
+        (Primaries::BT709, TransferFunction::Gamma(1.0)),
+        (Primaries::BT709, TransferFunction::Gamma(8192.0)),
+    ] {
+        let (color, result) = compute(primaries, transfer);
+        assert_eq!(result.unwrap(), M::IDENTITY_SCORE, "{color:?}");
+    }
+
+    for (primaries, transfer) in [
+        (ap0, TransferFunction::Linear),
+        (red_x(2.1), TransferFunction::Srgb),
+        (red_x(5.0), TransferFunction::Srgb),
+        (blue_y(-2.1), TransferFunction::Srgb),
+        (white((1.01, 0.33)), TransferFunction::Srgb),
+        (white((0.33, 1.01)), TransferFunction::Srgb),
+        (white((-0.01, 0.33)), TransferFunction::Srgb),
+        (Primaries::BT709, TransferFunction::Gamma(0.99)),
+        (Primaries::BT709, TransferFunction::Gamma(8193.0)),
+    ] {
+        let (color, result) = compute(primaries, transfer);
         assert!(
             matches!(
                 result,
@@ -1255,6 +1278,20 @@ pub fn check_unconvertible_colors<M: Metric<Rgb8>>() {
             "{color:?}: {result:?}",
         );
     }
+}
+
+/// Runs `test`, another test of the calling file, in a process of its own and
+/// asserts that it passes and writes nothing to standard error.
+pub fn check_silent(test: &str) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .output()
+        .unwrap();
+    let [stdout, stderr] =
+        [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes));
+    assert!(output.status.success(), "{test} failed: {stderr}");
+    assert!(stdout.contains("1 passed"), "{test} did not run: {stdout}");
+    assert!(stderr.is_empty(), "{test} wrote to stderr: {stderr}");
 }
 
 /// The color conversion and the blending of alpha allocate images of their own.
