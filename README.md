@@ -195,10 +195,64 @@ JSON, or empty if nothing could be scored.
 | `--format <FORMAT>`       | `-f`  | Output format; only `json` is supported                           |
 | `--list-metrics`          | `-l`  | List the available metrics and their direction                    |
 | `--decimals <N>`          |       | Round finite scores to at most `N` decimals; unrounded by default |
+| `--interpret`             |       | Add the published description of each score, see below            |
 | `--color <COLOR>`         |       | Color of both images, replacing what the files declare            |
 | `--peak-luminance <NITS>` |       | Luminance of a full-scale sample, in cd/m²                        |
 | `--help`                  | `-h`  | Print help                                                        |
 | `--version`               | `-V`  | Print version                                                     |
+
+### What the scores mean
+
+`--interpret` prints each score as an object that also has the description its source
+gives it. `iqa-cli --list-metrics --interpret` lists all of them.
+
+```sh
+iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr --decimals 1 --interpret
+# -> {"psnr":{"interpretation":"no published interpretation","score":38.1},"ssimulacra2":{"interpretation":"between excellent quality (85) and visually lossless (90)","score":87.4}}
+```
+
+Only descriptions that a metric's authors or a standard have published are shown:
+
+| Metric        | Score    | Published description                                                                 |
+| ------------- | -------- | ------------------------------------------------------------------------------------- |
+| `psnr-hvs-m`  | infinite | visually indistinguishable                                                            |
+| `ssimulacra2` | below 0  | extremely low quality: very strong distortion                                         |
+| `ssimulacra2` | 10       | very low quality: very obvious and annoying artifacts                                 |
+| `ssimulacra2` | 30       | low quality: obvious and annoying artifacts                                           |
+| `ssimulacra2` | 50       | medium quality: slightly annoying artifacts                                           |
+| `ssimulacra2` | 70       | high quality: artifacts are perceptible, but not annoying                             |
+| `ssimulacra2` | 80       | very high quality: an average observer notices no distortion side by side at 1:1      |
+| `ssimulacra2` | 85       | excellent quality: an average observer notices no distortion in place at 1:1          |
+| `ssimulacra2` | 90       | visually lossless: an average observer notices no distortion in a flicker test at 1:1 |
+| `ssimulacra2` | 100      | mathematically lossless                                                               |
+
+Sources: [`psnr-hvs-m`](https://web.archive.org/web/20240719160746/https://ponomarenko.info/psnrhvsm.m)
+and [`ssimulacra2`](https://github.com/cloudinary/ssimulacra2/blob/81feacf6a5b0bbd7ec11b4a881a4615033ab0b10/README.md#usage).
+
+- SSIMULACRA2's authors describe single scores, not ranges. A score between two of them
+  is given as that, such as "between high quality (70) and very high quality (80)".
+  Their tests at 1:1 are from a normal viewing distance.
+- PSNR-HVS-M's authors describe only the score of images whose differences are all
+  masked, 100000 in their program and infinite here. For any other score the
+  interpretation is "not described by the source".
+- `--decimals` does not affect the description: 69.96 is below 70 even if it prints as 70.
+- An undefined score has `null` for both, and a metric with an error only has the `error`.
+
+The other metrics have "no published interpretation":
+
+| Metric        | Why no description is shown                                                      |
+| ------------- | -------------------------------------------------------------------------------- |
+| `psnr`        | no standard that gives any was found                                             |
+| `ssim`        | the authors' paper and page give none                                            |
+| `dssim`       | it is derived from SSIM, whose authors give none                                 |
+| `ms-ssim`     | the authors' paper gives none                                                    |
+| `iw-ssim`     | the authors' paper and page give none                                            |
+| `ciede2000`   | none was found, but the text of the standard, ISO/CIE 11664-6, was not available |
+| `butteraugli` | libjxl's thresholds are for the maximum norm, and this is the 3-norm             |
+
+[libjxl](https://github.com/libjxl/libjxl/blob/v0.8.2/lib/jxl/butteraugli/butteraugli.h#L72-L77)
+names a threshold below which two images look the same, and one above which a difference
+can be seen. They are for the largest local difference, which `iqa-cli` does not print.
 
 ### What the files declare
 

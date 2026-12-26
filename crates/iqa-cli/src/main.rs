@@ -29,10 +29,12 @@
 //! non-zero if that happens to a metric named with `--metric`, or to all of them.
 //!
 //! With no `--metric`, every available metric is computed; `--list-metrics` prints
-//! them and each metric's direction.
+//! them and each metric's direction. `--interpret` adds what the source of a metric
+//! says its score means, and lists all of that together with `--list-metrics`.
 //!
 //! [`iqa`]: https://crates.io/crates/iqa
 
+mod bands;
 mod icc;
 mod load;
 
@@ -40,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
+use bands::Scale;
 use clap::Parser;
 use iqa::{
     ButteraugliOptions, Ciede2000Options, ColorSpace, DssimOptions, Image, IwssimOptions,
@@ -91,6 +94,8 @@ struct MetricDef {
     higher_is_better: bool,
     /// The metric, or why this build does not have it.
     metric: Result<Metric, &'static str>,
+    /// What is published about the meaning of its scores.
+    scale: &'static Scale,
 }
 
 #[cfg(feature = "psnr-hvs-m")]
@@ -110,48 +115,57 @@ const METRICS: &[MetricDef] = &[
         name: "psnr",
         higher_is_better: true,
         metric: Ok(Metric::Psnr),
+        scale: &bands::PSNR,
     },
     MetricDef {
         name: "ssim",
         higher_is_better: true,
         metric: Ok(Metric::Ssim),
+        scale: &bands::SSIM,
     },
     MetricDef {
         name: "dssim",
         // Structural dissimilarity `(1 - SSIM) / 2`; 0.0 is identical.
         higher_is_better: false,
         metric: Ok(Metric::Dssim),
+        scale: &bands::DSSIM,
     },
     MetricDef {
         name: "ms-ssim",
         higher_is_better: true,
         metric: Ok(Metric::MsSsim),
+        scale: &bands::MS_SSIM,
     },
     MetricDef {
         name: "iw-ssim",
         higher_is_better: true,
         metric: Ok(Metric::IwSsim),
+        scale: &bands::IW_SSIM,
     },
     MetricDef {
         name: "psnr-hvs-m",
         higher_is_better: true,
         metric: PSNR_HVS_M,
+        scale: &bands::PSNR_HVS_M,
     },
     MetricDef {
         name: "ciede2000",
         // CIEDE2000 (ΔE₀₀) perceptual color difference; 0.0 is identical.
         higher_is_better: false,
         metric: Ok(Metric::Ciede2000),
+        scale: &bands::CIEDE2000,
     },
     MetricDef {
         name: "ssimulacra2",
         higher_is_better: true,
         metric: Ok(Metric::Ssimulacra2),
+        scale: &bands::SSIMULACRA2,
     },
     MetricDef {
         name: "butteraugli",
         higher_is_better: false,
         metric: Ok(Metric::Butteraugli),
+        scale: &bands::BUTTERAUGLI,
     },
 ];
 
@@ -205,6 +219,11 @@ struct Args {
     /// sample of 1, and otherwise assumes 80. Not for PQ, which fixes it.
     #[arg(long, value_name = "NITS")]
     peak_luminance: Option<f32>,
+
+    /// Print each score as an object that also has the description its source gives
+    /// it. With `--list-metrics`, list those descriptions and their sources.
+    #[arg(long)]
+    interpret: bool,
 
     /// List the available metrics and their direction, then exit.
     #[arg(short, long)]
@@ -272,12 +291,16 @@ fn score_value(score: f64, decimals: Option<u8>) -> Value {
 /// Computes the metrics and returns the scores as a JSON object, with finite ones
 /// rounded when `decimals` is given, and the names of the metrics that failed.
 ///
+/// With `interpret`, a score is an object that also has its `interpretation`, which is
+/// that of the score before rounding.
+///
 /// A metric that cannot be computed does not stop the others. Its value is an
 /// object whose `error` says why.
 fn compute(
     pair: &dyn Pair,
     metrics: &[&'static MetricDef],
     decimals: Option<u8>,
+    interpret: bool,
 ) -> (Value, Vec<&'static str>) {
     let mut out = Map::new();
     let mut failed = Vec::new();
@@ -287,6 +310,10 @@ fn compute(
             Err(reason) => Err(reason.to_string()),
         };
         let value = match score {
+            Ok(score) if interpret => json!({
+                "score": score_value(score, decimals),
+                "interpretation": def.scale.interpret(score),
+            }),
             Ok(score) => score_value(score, decimals),
             Err(e) => {
                 failed.push(def.name);
@@ -383,7 +410,7 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
     };
     let pair = load::pair(reference, distorted, color)?;
 
-    let (json, failed) = compute(pair.as_ref(), &metrics, args.decimals);
+    let (json, failed) = compute(pair.as_ref(), &metrics, args.decimals, args.interpret);
     // Without `--metric`, a metric that cannot score this kind of image is expected.
     let all_failed = !metrics.is_empty() && failed.len() == metrics.len();
     let failure = (!failed.is_empty() && (args.metric.is_some() || all_failed))
@@ -394,21 +421,29 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
     })
 }
 
-fn print_metric_list() {
+/// The metrics and their direction, and what their scores mean if `interpret`.
+fn metric_list(interpret: bool) -> String {
+    let mut out = String::new();
     for m in available() {
         let dir = if m.higher_is_better {
             "higher is better"
         } else {
             "lower is better"
         };
-        println!("{:<14} {dir}", m.name);
+        out += &format!("{:<14} {dir}\n", m.name);
+        if interpret {
+            for line in m.scale.listing() {
+                out += &format!("    {line}\n");
+            }
+        }
     }
+    out
 }
 
 fn main() -> Result<ExitCode> {
     let args = Args::parse();
     if args.list_metrics {
-        print_metric_list();
+        print!("{}", metric_list(args.interpret));
         return Ok(ExitCode::SUCCESS);
     }
     let mut notes = Vec::new();
@@ -501,7 +536,7 @@ mod tests {
             })
         });
         for decimals in [None, Some(0), Some(2)] {
-            let (json, failed) = compute(&pair, &defs("psnr,ssimulacra2,ssim"), decimals);
+            let (json, failed) = compute(&pair, &defs("psnr,ssimulacra2,ssim"), decimals, false);
             let expected = r#"{"psnr":"Infinity","ssim":null,"ssimulacra2":"-Infinity"}"#;
             assert_eq!(json.to_string(), expected);
             assert!(failed.is_empty());
@@ -514,11 +549,51 @@ mod tests {
             Metric::Ssim => Err(iqa::Error::ImageTooSmall(4, 4, 11)),
             _ => Ok(0.5),
         });
-        let (json, failed) = compute(&pair, &defs("psnr,ssim,dssim"), None);
+        let (json, failed) = compute(&pair, &defs("psnr,ssim,dssim"), None, false);
         let reason = "image too small: 4x4, minimum is 11x11";
         let expected = json!({ "psnr": 0.5, "ssim": { "error": reason }, "dssim": 0.5 });
         assert_eq!(json, expected);
         assert_eq!(failed, ["ssim"]);
+    }
+
+    #[test]
+    fn interpret_puts_a_description_next_to_each_score() {
+        let pair = Scores(|metric| match metric {
+            Metric::Ssim => Err(iqa::Error::ImageTooSmall(4, 4, 11)),
+            Metric::Ssimulacra2 => Ok(69.96),
+            Metric::Dssim => Ok(f64::NAN),
+            _ => Ok(f64::INFINITY),
+        });
+        let metrics = defs("psnr,ssim,dssim,ssimulacra2");
+        let (json, failed) = compute(&pair, &metrics, Some(0), true);
+        let between = "between medium quality (50) and high quality (70)";
+        let expected = json!({
+            "psnr": { "score": "Infinity", "interpretation": "no published interpretation" },
+            "ssim": { "error": "image too small: 4x4, minimum is 11x11" },
+            "dssim": { "score": null, "interpretation": null },
+            // The score before rounding is below 70.
+            "ssimulacra2": { "score": 70, "interpretation": between },
+        });
+        assert_eq!(json, expected);
+        assert_eq!(failed, ["ssim"]);
+    }
+
+    #[test]
+    fn list_adds_the_descriptions_only_when_asked() {
+        let plain = metric_list(false);
+        assert_eq!(plain.lines().count(), available().count());
+        assert!(plain.starts_with("psnr           higher is better\nssim "));
+        let full = metric_list(true);
+        for def in METRICS {
+            let entry = format!("\n{:<14} ", def.name);
+            assert_eq!(format!("\n{full}").contains(&entry), def.metric.is_ok());
+        }
+        assert!(full.contains("\n    70        high quality: artifacts are perceptible"));
+        assert!(full.contains("\n    no published interpretation: "));
+        // Without the added lines, it is the plain list.
+        let mut kept: Vec<_> = full.lines().collect();
+        kept.retain(|line| !line.starts_with(' '));
+        assert_eq!(kept, plain.lines().collect::<Vec<_>>());
     }
 
     #[test]
@@ -648,6 +723,7 @@ mod tests {
             "-f, --format",
             "-l, --list-metrics",
             "--decimals <N>",
+            "--interpret",
             "--color <COLOR>",
             "--peak-luminance <NITS>",
             "-h, --help",
