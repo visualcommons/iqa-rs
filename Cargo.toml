@@ -78,6 +78,9 @@ delta-e-itp = []
 # light in a perceptually uniform encoding, for HDR and SDR. Pure Rust; SSIM is that of
 # `ssim`, which it therefore enables.
 pu21 = ["ssim"]
+# CVVDP (ColorVideoVDP, Mantiuk et al. 2024) for still images: visible differences on a
+# given display, in JOD, for HDR and SDR. Pure Rust.
+cvvdp = []
 # Structural dissimilarity, `(1 - SSIM) / 2`. Pure Rust; a thin transform over
 # `ssim`, which it therefore enables.
 dssim = ["ssim"]
