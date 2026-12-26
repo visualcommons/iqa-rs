@@ -32,6 +32,10 @@ const MIN_DIMENSION: u32 = 8;
 ///   [`Error::ColorMismatch`] if the images differ in size, bit depth, or color
 ///   space.
 /// - [`Error::UnsupportedColor`] if they are not sRGB.
+/// - [`Error::SampleOutOfRange`] if a floating-point color sample is negative or
+///   above 65,504, the largest 16-bit float. A single such sample can ruin the
+///   score of the whole image. Clamp small undershoots, such as those of a
+///   sharpening resize filter, to zero.
 /// - [`Error::ImageTooSmall`] if either dimension is below 8 pixels.
 /// - [`Error::ImageTooLarge`] if the native implementation cannot address an
 ///   image of this size.
@@ -82,6 +86,8 @@ pub fn ssimulacra2<'a, F: PixelFormat>(
     reference.check_min_size(MIN_DIMENSION)?;
     let (width, height) = reference.dimensions();
     ffi::check_size(width, height)?;
+    reference.check_native_range("SSIMULACRA2")?;
+    distorted.check_native_range("SSIMULACRA2")?;
 
     let orig = reference.to_rgb_f32_normalized();
     let dist = distorted.to_rgb_f32_normalized();

@@ -60,7 +60,8 @@ pub enum Error {
     #[error("bit depth {0:?} does not fit the sample type")]
     InvalidBitDepth(BitDepth),
 
-    /// A sample exceeds its declared bit depth, or is not a finite number.
+    /// A sample exceeds its declared bit depth, is not a finite number, or is
+    /// floating-point alpha outside `0.0..=1.0`.
     #[error("sample {index} is {value}, which is not valid at bit depth {bit_depth:?}")]
     InvalidSample {
         /// Position of the first such sample in the buffer.
@@ -69,6 +70,20 @@ pub enum Error {
         value: f64,
         /// The declared bit depth.
         bit_depth: BitDepth,
+    },
+
+    /// A floating-point color sample is valid, but outside the range in which the
+    /// metric gives a meaningful score.
+    #[error("{metric} cannot score sample {index}, which is {value}: it must be from 0 to {max}")]
+    SampleOutOfRange {
+        /// Name of the metric.
+        metric: &'static str,
+        /// Position of the first such sample in the buffer.
+        index: usize,
+        /// The rejected value.
+        value: f64,
+        /// The largest value the metric accepts. The smallest is zero.
+        max: f64,
     },
 
     /// An image has no pixels.

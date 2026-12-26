@@ -48,6 +48,11 @@ impl Sample for f32 {
 /// Every implementor is a zero-sized marker type. It says nothing about color,
 /// which is the image's [`ColorSpace`](crate::ColorSpace).
 ///
+/// In the formats with an alpha channel, alpha is *straight* (unassociated): the
+/// color samples are not multiplied by it. Divide premultiplied samples, which
+/// OpenEXR files usually hold, by their alpha first. Alpha is a linear share of
+/// coverage from zero to full scale, whatever the transfer function.
+///
 /// This trait is sealed; the crate defines every valid format.
 pub trait PixelFormat: private::Sealed + Copy + 'static {
     /// The storage sample type: [`u8`], [`u16`], or [`f32`].
@@ -90,19 +95,19 @@ pixel_format!(
     Channels::Gray
 );
 pixel_format!(
-    /// [`u8`] grayscale with alpha, two channels per pixel (gray, alpha).
+    /// [`u8`] grayscale with straight alpha, two channels per pixel (gray, alpha).
     GrayAlpha8,
     u8,
     Channels::GrayAlpha
 );
 pixel_format!(
-    /// [`u16`] grayscale with alpha, two channels per pixel (gray, alpha).
+    /// [`u16`] grayscale with straight alpha, two channels per pixel (gray, alpha).
     GrayAlpha16,
     u16,
     Channels::GrayAlpha
 );
 pixel_format!(
-    /// [`f32`] grayscale with alpha, two channels per pixel (gray, alpha).
+    /// [`f32`] grayscale with straight alpha, two channels per pixel (gray, alpha).
     GrayAlphaF32,
     f32,
     Channels::GrayAlpha
@@ -126,19 +131,19 @@ pixel_format!(
     Channels::Rgb
 );
 pixel_format!(
-    /// [`u8`] RGB with alpha, four channels per pixel (R, G, B, A).
+    /// [`u8`] RGB with straight alpha, four channels per pixel (R, G, B, A).
     Rgba8,
     u8,
     Channels::Rgba
 );
 pixel_format!(
-    /// [`u16`] RGB with alpha, four channels per pixel (R, G, B, A).
+    /// [`u16`] RGB with straight alpha, four channels per pixel (R, G, B, A).
     Rgba16,
     u16,
     Channels::Rgba
 );
 pixel_format!(
-    /// [`f32`] RGB with alpha, four channels per pixel (R, G, B, A).
+    /// [`f32`] RGB with straight alpha, four channels per pixel (R, G, B, A).
     RgbaF32,
     f32,
     Channels::Rgba

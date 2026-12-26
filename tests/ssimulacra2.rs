@@ -18,6 +18,11 @@ fn identical_image_scores_exactly_100() {
 }
 
 #[test]
+fn extreme_float_samples_are_refused() {
+    check_extreme_samples::<Ssim2>();
+}
+
+#[test]
 fn grayscale_input_is_accepted() {
     // Grayscale is replicated to R=G=B internally.
     let img = gray8(32, 32, |x, y| (x * 4 + y * 3) as u8);

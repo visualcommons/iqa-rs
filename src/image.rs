@@ -56,11 +56,11 @@ impl BitDepth {
 pub enum Channels {
     /// A single grayscale channel.
     Gray,
-    /// Two channels: gray, alpha.
+    /// Two channels: gray, straight alpha.
     GrayAlpha,
     /// Three channels: red, green, blue.
     Rgb,
-    /// Four channels: red, green, blue, alpha.
+    /// Four channels: red, green, blue, straight alpha.
     Rgba,
 }
 
@@ -80,6 +80,14 @@ impl Channels {
         matches!(self, Channels::GrayAlpha | Channels::Rgba)
     }
 }
+
+/// The largest sample the C++ metrics are given, where `1.0` is full scale: the
+/// largest finite 16-bit float.
+///
+/// Their arithmetic is single-precision and filters whole rows and columns, so
+/// one sample that overflows it ruins the score of the entire image. That starts
+/// between 1e9 and 1e10 at Butteraugli's default intensity target.
+const MAX_NATIVE_SAMPLE: f64 = 65_504.0;
 
 /// Everything an image declares besides its format and samples.
 #[derive(Debug, Clone, Copy)]
@@ -118,12 +126,16 @@ impl Info {
             color_space,
             bit_depth: <F::Sample as Sample>::BIT_DEPTH,
         };
-        info.with_bit_depth(info.bit_depth, data)
+        info.with_bit_depth::<F>(info.bit_depth, data)
     }
 
     /// Declares `bit_depth` for `data`, which must be valid at it.
-    fn with_bit_depth<S: Sample>(mut self, bit_depth: BitDepth, data: &[S]) -> Result<Self> {
-        let native = S::BIT_DEPTH;
+    fn with_bit_depth<F: PixelFormat>(
+        mut self,
+        bit_depth: BitDepth,
+        data: &[F::Sample],
+    ) -> Result<Self> {
+        let native = <F::Sample as Sample>::BIT_DEPTH;
         let narrows = native == BitDepth::Sixteen && bit_depth != BitDepth::Float;
         if bit_depth != native && !narrows {
             return Err(Error::InvalidBitDepth(bit_depth));
@@ -133,9 +145,13 @@ impl Info {
         let float = bit_depth == BitDepth::Float;
         if float || bit_depth != native {
             let max = bit_depth.max_value();
+            let channels = F::CHANNELS.count();
             for (index, &sample) in data.iter().enumerate() {
                 let value: f64 = sample.into();
-                let valid = if float {
+                let alpha = F::CHANNELS.has_alpha() && index % channels == channels - 1;
+                let valid = if float && alpha {
+                    (0.0..=max).contains(&value)
+                } else if float {
                     value.is_finite()
                 } else {
                     value <= max
@@ -158,7 +174,8 @@ impl Info {
 ///
 /// Sample data is row-major and tightly packed: each pixel stores
 /// `F::CHANNELS` samples of type `F::Sample`, with no padding. An image always
-/// has at least one pixel.
+/// has at least one pixel. Alpha, where present, is straight: the color samples
+/// are not multiplied by it.
 ///
 /// For sRGB, use one of the named constructors, such as [`Image::srgb8`] or
 /// [`Image::gray16`], which infer `F` for you. For any other color, state it
@@ -247,7 +264,9 @@ impl<F: PixelFormat> Image<F> {
     /// - [`Error::ImageTooLarge`] if the number of samples does not fit `usize`.
     /// - [`Error::BufferSize`] unless `data` holds exactly
     ///   `width * height * channels` samples.
-    /// - [`Error::InvalidSample`] if a floating-point sample is not finite.
+    /// - [`Error::InvalidSample`] if a floating-point color sample is not finite,
+    ///   or a floating-point alpha sample is outside `0.0..=1.0`. Color may exceed
+    ///   that range, as HDR and wide-gamut content does.
     ///
     /// # Examples
     ///
@@ -281,7 +300,7 @@ impl<F: PixelFormat> Image<F> {
     ///   only [`u16`] samples have a choice, of any integer depth.
     /// - [`Error::InvalidSample`] if a sample exceeds the depth's maximum.
     pub fn with_bit_depth(self, bit_depth: BitDepth) -> Result<Self> {
-        let info = self.info.with_bit_depth(bit_depth, &self.data)?;
+        let info = self.info.with_bit_depth::<F>(bit_depth, &self.data)?;
         Ok(Self { info, ..self })
     }
 
@@ -327,7 +346,7 @@ impl<'a, F: PixelFormat> ImageView<'a, F> {
     /// The same as for [`Image::with_bit_depth`], which also describes how the
     /// samples must be aligned.
     pub fn with_bit_depth(self, bit_depth: BitDepth) -> Result<Self> {
-        let info = self.info.with_bit_depth(bit_depth, self.data)?;
+        let info = self.info.with_bit_depth::<F>(bit_depth, self.data)?;
         Ok(Self { info, ..self })
     }
 
@@ -377,6 +396,33 @@ impl<F: PixelFormat> ImageView<'_, F> {
         let (width, height) = self.dimensions();
         if width < minimum || height < minimum {
             return Err(Error::ImageTooSmall(width, height, minimum));
+        }
+        Ok(())
+    }
+
+    /// Checks that the color samples are in the range the C++ metrics can score.
+    ///
+    /// Negative samples are refused as well as huge ones. They stand for negative
+    /// light, for which the opsin models of these metrics have no meaning:
+    /// Butteraugli's score jumps several-fold on a patch of -0.5 that both images
+    /// share.
+    pub(crate) fn check_native_range(&self, metric: &'static str) -> Result<()> {
+        if self.bit_depth() != BitDepth::Float {
+            return Ok(());
+        }
+        let channels = F::CHANNELS.count();
+        for (index, &sample) in self.data.iter().enumerate() {
+            let value: f64 = sample.into();
+            if index % channels < self.color_channels()
+                && !(0.0..=MAX_NATIVE_SAMPLE).contains(&value)
+            {
+                return Err(Error::SampleOutOfRange {
+                    metric,
+                    index,
+                    value,
+                    max: MAX_NATIVE_SAMPLE,
+                });
+            }
         }
         Ok(())
     }
@@ -644,6 +690,53 @@ mod tests {
                 Image::gray_f32(2, 1, vec![0.0, bad]),
                 Err(Error::InvalidSample { index: 1, .. })
             ));
+        }
+    }
+
+    #[test]
+    fn native_range_bounds_the_color_samples() {
+        for good in [0.0, 1.0, 65_504.0] {
+            let img = Image::gray_f32(2, 1, vec![0.5, good]).unwrap();
+            assert!(img.view().check_native_range("m").is_ok(), "{good}");
+        }
+        for bad in [-f32::EPSILON, 65_505.0, -1e10, 1e38] {
+            let img = Image::gray_alpha_f32(2, 1, vec![0.5, 1.0, bad, 1.0]).unwrap();
+            assert!(
+                matches!(
+                    img.view().check_native_range("m"),
+                    Err(Error::SampleOutOfRange { metric: "m", index: 2, value, max: 65_504.0 })
+                        if value == f64::from(bad)
+                ),
+                "{bad}"
+            );
+        }
+        // Integers are measured against their own full scale.
+        let img = Image::gray16(1, 1, vec![65_535]).unwrap();
+        assert!(img.view().check_native_range("m").is_ok());
+    }
+
+    #[test]
+    fn float_alpha_must_lie_between_zero_and_one() {
+        // Color beside it may leave that range, in either layout.
+        let gray = |alpha| Image::gray_alpha_f32(2, 1, vec![-0.5, 1.0, 12.0, alpha]);
+        let color = [-0.5, 12.0, 2.0];
+        let rgba = |alpha| {
+            let samples = [&color[..], &[1.0], &color, &[alpha]].concat();
+            ImageView::rgba_f32(2, 1, &samples).map(|v| v.bit_depth())
+        };
+        for good in [0.0, 0.5, 1.0] {
+            assert!(gray(good).is_ok(), "{good}");
+            assert!(rgba(good).is_ok(), "{good}");
+        }
+        for bad in [-3.0, -f32::EPSILON, 1.0 + f32::EPSILON, f32::NAN] {
+            assert!(
+                matches!(gray(bad), Err(Error::InvalidSample { index: 3, .. })),
+                "{bad}"
+            );
+            assert!(
+                matches!(rgba(bad), Err(Error::InvalidSample { index: 7, .. })),
+                "{bad}"
+            );
         }
     }
 }

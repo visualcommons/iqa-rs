@@ -103,6 +103,10 @@ impl ButteraugliOptions {
 ///   space.
 /// - [`Error::UnsupportedColor`] if they are not sRGB, or if they state a peak
 ///   luminance other than [`ButteraugliOptions::intensity_target`].
+/// - [`Error::SampleOutOfRange`] if a floating-point color sample is negative or
+///   above 65,504, the largest 16-bit float. A single such sample can ruin the
+///   score of the whole image. Clamp small undershoots, such as those of a
+///   sharpening resize filter, to zero.
 /// - [`Error::ImageTooSmall`] if either dimension is below 8 pixels.
 /// - [`Error::ImageTooLarge`] if the native implementation cannot address an
 ///   image of this size.
@@ -164,6 +168,8 @@ pub fn butteraugli<'a, F: PixelFormat>(
             reason: "the stated peak luminance differs from the `intensity_target` option",
         });
     }
+    reference.check_native_range("Butteraugli")?;
+    distorted.check_native_range("Butteraugli")?;
 
     let orig = reference.to_rgb_f32_normalized();
     let dist = distorted.to_rgb_f32_normalized();

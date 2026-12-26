@@ -261,6 +261,8 @@ impl_fixture!(RgbaF32, rgba_f32, f32);
 pub trait Metric<F: PixelFormat> {
     /// Human-readable name, used in assertion messages.
     const NAME: &'static str;
+    /// Name the metric gives itself in [`Error::UnsupportedColor`].
+    const ERROR_NAME: &'static str;
     /// Score returned for two pixel-identical images.
     const IDENTITY_SCORE: f64;
     /// Whether a numerically higher score means better quality.
@@ -284,6 +286,7 @@ pub struct PsnrRgbAvg;
 #[cfg(feature = "psnr")]
 impl<F: PixelFormat> Metric<F> for PsnrRgbAvg {
     const NAME: &'static str = "psnr (rgb-averaged)";
+    const ERROR_NAME: &'static str = "PSNR";
     const IDENTITY_SCORE: f64 = f64::INFINITY;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
@@ -304,6 +307,7 @@ pub struct PsnrLuma;
 #[cfg(feature = "psnr")]
 impl<F: PixelFormat> Metric<F> for PsnrLuma {
     const NAME: &'static str = "psnr (luma709)";
+    const ERROR_NAME: &'static str = "PSNR";
     const IDENTITY_SCORE: f64 = f64::INFINITY;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
@@ -324,6 +328,7 @@ pub struct SsimRgbAvg;
 #[cfg(feature = "ssim")]
 impl<F: PixelFormat> Metric<F> for SsimRgbAvg {
     const NAME: &'static str = "ssim (rgb-averaged)";
+    const ERROR_NAME: &'static str = "SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
@@ -344,6 +349,7 @@ pub struct SsimLuma;
 #[cfg(feature = "ssim")]
 impl<F: PixelFormat> Metric<F> for SsimLuma {
     const NAME: &'static str = "ssim (luma709)";
+    const ERROR_NAME: &'static str = "SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
@@ -364,6 +370,7 @@ pub struct DssimRgbAvg;
 #[cfg(feature = "dssim")]
 impl<F: PixelFormat> Metric<F> for DssimRgbAvg {
     const NAME: &'static str = "dssim (rgb-averaged)";
+    const ERROR_NAME: &'static str = "DSSIM";
     // DSSIM = (1 - SSIM)/2: a perfect match is 0.0, and lower is better.
     const IDENTITY_SCORE: f64 = 0.0;
     const HIGHER_IS_BETTER: bool = false;
@@ -386,6 +393,7 @@ pub struct DssimLuma;
 #[cfg(feature = "dssim")]
 impl<F: PixelFormat> Metric<F> for DssimLuma {
     const NAME: &'static str = "dssim (luma709)";
+    const ERROR_NAME: &'static str = "DSSIM";
     const IDENTITY_SCORE: f64 = 0.0;
     const HIGHER_IS_BETTER: bool = false;
     const SYMMETRIC: bool = true;
@@ -406,6 +414,7 @@ pub struct MsssimRgbAvg;
 #[cfg(feature = "ms-ssim")]
 impl<F: PixelFormat> Metric<F> for MsssimRgbAvg {
     const NAME: &'static str = "ms-ssim (rgb-averaged)";
+    const ERROR_NAME: &'static str = "MS-SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     // A weighted product of bit-exactly symmetric per-scale SSIM terms.
@@ -427,6 +436,7 @@ pub struct PsnrHvsMRgbAvg;
 #[cfg(feature = "psnr-hvs-m")]
 impl<F: PixelFormat> Metric<F> for PsnrHvsMRgbAvg {
     const NAME: &'static str = "psnr-hvs-m (rgb-averaged)";
+    const ERROR_NAME: &'static str = "PSNR-HVS-M";
     const IDENTITY_SCORE: f64 = f64::INFINITY;
     const HIGHER_IS_BETTER: bool = true;
     // The masking threshold is max(reference, distorted), so it is symmetric.
@@ -448,6 +458,7 @@ pub struct MsssimLuma;
 #[cfg(feature = "ms-ssim")]
 impl<F: PixelFormat> Metric<F> for MsssimLuma {
     const NAME: &'static str = "ms-ssim (luma709)";
+    const ERROR_NAME: &'static str = "MS-SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
@@ -468,6 +479,7 @@ pub struct IwssimRgbAvg;
 #[cfg(feature = "iw-ssim")]
 impl<F: PixelFormat> Metric<F> for IwssimRgbAvg {
     const NAME: &'static str = "iw-ssim (rgb-averaged)";
+    const ERROR_NAME: &'static str = "IW-SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     // IW-SSIM's pooling weights come from a model of the *reference*, so swapping
@@ -490,6 +502,7 @@ pub struct IwssimLuma;
 #[cfg(feature = "iw-ssim")]
 impl<F: PixelFormat> Metric<F> for IwssimLuma {
     const NAME: &'static str = "iw-ssim (luma709)";
+    const ERROR_NAME: &'static str = "IW-SSIM";
     const IDENTITY_SCORE: f64 = 1.0;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = false;
@@ -510,6 +523,7 @@ pub struct PsnrHvsMLuma;
 #[cfg(feature = "psnr-hvs-m")]
 impl<F: PixelFormat> Metric<F> for PsnrHvsMLuma {
     const NAME: &'static str = "psnr-hvs-m (luma709)";
+    const ERROR_NAME: &'static str = "PSNR-HVS-M";
     const IDENTITY_SCORE: f64 = f64::INFINITY;
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
@@ -530,6 +544,7 @@ pub struct Ciede2000;
 #[cfg(feature = "ciede2000")]
 impl<F: PixelFormat> Metric<F> for Ciede2000 {
     const NAME: &'static str = "ciede2000";
+    const ERROR_NAME: &'static str = "CIEDE2000";
     // A perfect match is color difference zero, and lower is better.
     const IDENTITY_SCORE: f64 = 0.0;
     const HIGHER_IS_BETTER: bool = false;
@@ -549,6 +564,7 @@ pub struct Ssim2;
 #[cfg(feature = "ssimulacra2")]
 impl<F: PixelFormat> Metric<F> for Ssim2 {
     const NAME: &'static str = "ssimulacra2";
+    const ERROR_NAME: &'static str = "SSIMULACRA2";
     const IDENTITY_SCORE: f64 = 100.0;
     const HIGHER_IS_BETTER: bool = true;
     // SSIMULACRA2 is deliberately asymmetric in reference vs distorted.
@@ -566,6 +582,7 @@ pub struct Butteraugli;
 #[cfg(feature = "butteraugli")]
 impl<F: PixelFormat> Metric<F> for Butteraugli {
     const NAME: &'static str = "butteraugli";
+    const ERROR_NAME: &'static str = "Butteraugli";
     // A perfect match is distance zero, and lower is better.
     const IDENTITY_SCORE: f64 = 0.0;
     const HIGHER_IS_BETTER: bool = false;
@@ -739,10 +756,11 @@ fn check_unsupported_color<F: Fixture, M: Metric<F>>() {
         let img = declared_as(&base, color);
         let result = M::compute(&img, &img);
         assert!(
-            matches!(result, Err(Error::UnsupportedColor { .. })),
-            "{} [{}]: {color:?} should fail with UnsupportedColor, got {result:?}",
+            matches!(result, Err(Error::UnsupportedColor { metric, .. }) if metric == M::ERROR_NAME),
+            "{} [{}]: {color:?} should fail with UnsupportedColor naming {}, got {result:?}",
             M::NAME,
             fmt_name::<F>(),
+            M::ERROR_NAME,
         );
     }
 }
@@ -817,6 +835,47 @@ where
             );
         }
     }
+}
+
+/// Samples the C++ metrics cannot represent must be refused in either image, and
+/// the largest one they accept must not hide the distortion around it.
+///
+/// The tests of the C++ metrics call this once each.
+pub fn check_extreme_samples<M: Metric<RgbF32>>() {
+    let pair = [
+        RgbF32::base(64, 64),
+        RgbF32::distort(&RgbF32::base(64, 64), 40.0),
+    ];
+    let index = (32 * 64 + 32) * 3 + 1;
+    let with = |img: &Image<RgbF32>, value| {
+        let mut samples = img.samples().to_vec();
+        samples[index] = value;
+        Image::srgb_f32(64, 64, samples).unwrap()
+    };
+
+    for bad in [1e10, 1e20, f32::MAX, -0.5, -1e10] {
+        let [a, b] = [with(&pair[0], bad), with(&pair[1], bad)];
+        for (x, y) in [(&a, &b), (&a, &pair[1]), (&pair[0], &b)] {
+            let result = M::compute(x, y);
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::SampleOutOfRange { metric, index: i, value, .. })
+                        if metric == M::ERROR_NAME && i == index && value == f64::from(bad)
+                ),
+                "{}: a sample of {bad} should be refused, got {result:?}",
+                M::NAME,
+            );
+        }
+    }
+
+    let plain = M::compute(&pair[0], &pair[1]).unwrap();
+    let largest = M::compute(&with(&pair[0], 65_504.0), &with(&pair[1], 65_504.0)).unwrap();
+    assert!(
+        (largest - plain).abs() <= 0.1 * (plain - M::IDENTITY_SCORE).abs(),
+        "{}: one shared sample moved the score from {plain} to {largest}",
+        M::NAME,
+    );
 }
 
 /// More distortion must never improve the score.
