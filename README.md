@@ -595,12 +595,22 @@ content near the edges.
 CVVDP is a Rust implementation of
 [ColorVideoVDP](https://github.com/gfxdisp/ColorVideoVDP) 0.5.8 for still images.
 `tests/cvvdp_reference.rs` compares it with that code (`scripts/gen-cvvdp-goldens.py`) on
-all of its displays, on others, and at every bit depth. The original computes in single
-precision. Run in double precision, it gives the same scores as `iqa`: in 2,800 random
-pairs from 2x2 to 199x199 pixels, none differed by more than 0.0000000000001. As published,
-it differed by up to 0.00001, and by up to 0.0003 for PQ, whose decoding loses most digits.
-Two differences are deliberate:
+all of its displays, on others, at every bit depth, and with every transfer function. It
+was also compared on 12,520 random pairs from 2x2 to 199x199 pixels: every transfer
+function with each of its 17 sets of primaries, on its displays and on random ones. The
+original computes in single precision. Run in double precision, it gives the same scores as
+`iqa` for the primaries of BT.709, BT.2020, and Display P3: none of those 4,139 pairs
+differed by more than 0.0000000000001. As published, it differed on them by up to 0.00002,
+and by up to 0.0003 for PQ, whose decoding loses most digits. These differences remain:
 
+- For other primaries, such as Adobe RGB and ProPhoto RGB, `iqa` derives the matrix to CIE
+  XYZ from the chromaticities. The original has a table of matrices whose white is rounded
+  differently, which moved scores by up to 0.01 JOD in the other 8,381 pairs. Given the
+  derived matrix, it gives the same scores there too.
+- `iqa` decodes `Bt709` with a power of 2.4, the display curve of BT.1886. The original
+  gives the color space it calls `BT.709` the sRGB curve. For its scores, state sRGB. On
+  186 random pairs the choice of curve moved the score by 0.03 JOD in the median and by 5
+  at most.
 - The original uses the luminance of a gray file as its two color channels as well. `iqa`
   scores gray as the same image in RGB.
 - `iqa` refuses images that do not fit the display, PQ and HLG samples outside 0 to 1, and
