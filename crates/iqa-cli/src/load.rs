@@ -1,0 +1,755 @@
+//! Reads image files with their bit depth, channels, and declared color, and makes
+//! pairs of them that the `iqa` metrics can score.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use iqa::{
+    BitDepth, Channels, ColorSpace, Gray8, Gray16, GrayAlpha8, GrayAlpha16, GrayAlphaF32, GrayF32,
+    Image, PixelFormat, Rgb8, Rgb16, RgbF32, Rgba8, Rgba16, RgbaF32,
+};
+
+use crate::Metric;
+
+/// What a file says about its color.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(
+    not(any(feature = "png", feature = "jpeg")),
+    allow(dead_code, reason = "only PNG and JPEG files can declare a color")
+)]
+pub enum Declared {
+    /// Nothing.
+    Nothing,
+    /// This color.
+    Color(ColorSpace),
+    /// A color that cannot be used, and why.
+    Unusable(String),
+}
+
+impl From<Result<ColorSpace>> for Declared {
+    fn from(color: Result<ColorSpace>) -> Self {
+        match color {
+            Ok(color) => Self::Color(color),
+            Err(e) => Self::Unusable(format!("{e:#}")),
+        }
+    }
+}
+
+/// Interleaved samples, in full range.
+#[derive(Debug, PartialEq)]
+pub enum Samples {
+    U8(Vec<u8>),
+    /// With this many significant bits.
+    U16(Vec<u16>, BitDepth),
+}
+
+/// A decoded image file.
+#[derive(Debug)]
+pub struct Decoded {
+    pub width: u32,
+    pub height: u32,
+    pub channels: Channels,
+    pub samples: Samples,
+    pub color: Declared,
+    /// The file also holds an HDR gain map, which is not applied.
+    pub gain_map: bool,
+}
+
+/// Reads and decodes an image file. The content decides its format, not its name.
+pub fn load(path: &Path) -> Result<Decoded> {
+    let bytes =
+        std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    decode(&bytes).with_context(|| format!("failed to decode image: {}", path.display()))
+}
+
+fn decode(bytes: &[u8]) -> Result<Decoded> {
+    match bytes {
+        #[cfg(feature = "png")]
+        [0x89, b'P', b'N', b'G', ..] => png::decode(bytes),
+        #[cfg(not(feature = "png"))]
+        [0x89, b'P', b'N', b'G', ..] => not_built("PNG", "png"),
+        #[cfg(feature = "jpeg")]
+        [0xFF, 0xD8, 0xFF, ..] => jpeg::decode(bytes),
+        #[cfg(not(feature = "jpeg"))]
+        [0xFF, 0xD8, 0xFF, ..] => not_built("JPEG", "jpeg"),
+        #[cfg(feature = "pnm")]
+        [b'P', b'1'..=b'7', ..] => pnm::decode(bytes),
+        #[cfg(not(feature = "pnm"))]
+        [b'P', b'1'..=b'7', ..] => not_built("PNM", "pnm"),
+        _ => bail!("not a PNG, JPEG, or PNM file"),
+    }
+}
+
+#[cfg(not(all(feature = "png", feature = "jpeg", feature = "pnm")))]
+fn not_built(format: &str, feature: &str) -> Result<Decoded> {
+    bail!("this iqa-cli was built without {format} support; enable its `{feature}` feature")
+}
+
+/// A zeroed buffer, or an error where the memory for it is not available.
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pnm"))]
+fn buffer(len: Option<usize>) -> Result<Vec<u8>> {
+    let len = len.context("the image is too large for this platform")?;
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(len)
+        .with_context(|| format!("not enough memory for {len} bytes of samples"))?;
+    buffer.resize(len, 0);
+    Ok(buffer)
+}
+
+#[cfg(feature = "png")]
+mod png {
+    use std::io::Cursor;
+
+    use anyhow::{Context, Result, anyhow};
+    use iqa::{BitDepth, Channels, ColorSpace, TransferFunction};
+    use png::{ColorType, Decoder, Info, Limits, Transformations};
+
+    use super::{Declared, Decoded, Samples, buffer};
+    use crate::icc::{from_cicp, from_icc, nearest_primaries};
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
+        // Bounds one row and the metadata, such as a compressed ICC profile. The
+        // samples are not counted.
+        let limits = Limits { bytes: 1 << 30 };
+        let mut decoder = Decoder::new_with_limits(Cursor::new(bytes), limits);
+        // Palettes and depths below 8 become 8-bit samples, which is exact, and a
+        // transparent color becomes an alpha channel.
+        decoder.set_transformations(Transformations::EXPAND);
+        let mut reader = decoder.read_info()?;
+        let mut samples = buffer(reader.output_buffer_size())?;
+        let frame = reader.next_frame(&mut samples)?;
+
+        let channels = match frame.color_type {
+            ColorType::Grayscale => Channels::Gray,
+            ColorType::GrayscaleAlpha => Channels::GrayAlpha,
+            ColorType::Rgb | ColorType::Indexed => Channels::Rgb,
+            ColorType::Rgba => Channels::Rgba,
+        };
+        let samples = if frame.bit_depth == png::BitDepth::Sixteen {
+            let (pairs, _) = samples.as_chunks::<2>();
+            let samples = pairs.iter().map(|&pair| u16::from_be_bytes(pair));
+            Samples::U16(samples.collect(), BitDepth::Sixteen)
+        } else {
+            Samples::U8(samples)
+        };
+        let chunks = chunks(bytes);
+        Ok(Decoded {
+            width: frame.width,
+            height: frame.height,
+            channels,
+            samples,
+            color: color(reader.info(), &chunks),
+            // As written by Skia.
+            gain_map: chunks.contains(b"gmAP"),
+        })
+    }
+
+    /// The types of all chunks. The decoder skips a damaged color chunk without an
+    /// error, and this is how that is noticed.
+    fn chunks(bytes: &[u8]) -> Vec<[u8; 4]> {
+        let mut types = Vec::new();
+        let mut rest = bytes.get(8..).unwrap_or_default();
+        while let Some(([l0, l1, l2, l3, kind @ ..], _)) = rest.split_first_chunk::<8>() {
+            types.push(*kind);
+            let length = u32::from_be_bytes([*l0, *l1, *l2, *l3]) as usize;
+            // Length, type, and checksum are four bytes each.
+            rest = rest.get(length.saturating_add(12)..).unwrap_or_default();
+        }
+        types
+    }
+
+    /// The color the chunks declare, in the precedence of the PNG specification
+    /// (third edition, 4.3).
+    fn color(info: &Info, chunks: &[[u8; 4]]) -> Declared {
+        let damaged =
+            |kind: &str| Declared::Unusable(format!("its {kind} chunk is damaged or misplaced"));
+        if let Some(cicp) = &info.coding_independent_code_points {
+            return from_cicp(
+                cicp.color_primaries,
+                cicp.transfer_function,
+                cicp.matrix_coefficients,
+                cicp.is_video_full_range_image,
+            )
+            .into();
+        }
+        if chunks.contains(b"cICP") {
+            return damaged("cICP");
+        }
+        if let Some(icc) = &info.icc_profile {
+            let gray = matches!(
+                info.color_type,
+                ColorType::Grayscale | ColorType::GrayscaleAlpha
+            );
+            return from_icc(icc, gray).into();
+        }
+        if chunks.contains(b"iCCP") {
+            return damaged("iCCP");
+        }
+        // Its content is only a rendering intent, which does not matter here.
+        if chunks.contains(b"sRGB") {
+            return Declared::Color(ColorSpace::SRGB);
+        }
+        if info.gama_chunk.is_none() && chunks.contains(b"gAMA") {
+            return damaged("gAMA");
+        }
+        if info.chrm_chunk.is_none() && chunks.contains(b"cHRM") {
+            return damaged("cHRM");
+        }
+        if info.gama_chunk.is_none() && info.chrm_chunk.is_none() {
+            return Declared::Nothing;
+        }
+        gama_chrm(info).into()
+    }
+
+    /// The color of the `gAMA` and `cHRM` chunks. Where one is missing, its half is
+    /// that of sRGB, as in libjxl.
+    fn gama_chrm(info: &Info) -> Result<ColorSpace> {
+        let transfer = match info.gama_chunk.map(|gamma| gamma.into_scaled()) {
+            None => TransferFunction::Srgb,
+            Some(100_000) => TransferFunction::Linear,
+            Some(encoding) => TransferFunction::Gamma(exponent(encoding)),
+        };
+        let primaries = match &info.chrm_chunk {
+            None => ColorSpace::SRGB.primaries(),
+            Some(c) => {
+                let xy = |(x, y): (png::ScaledFloat, png::ScaledFloat)| {
+                    (
+                        f64::from(x.into_scaled()) / 1e5,
+                        f64::from(y.into_scaled()) / 1e5,
+                    )
+                };
+                nearest_primaries(xy(c.red), xy(c.green), xy(c.blue), xy(c.white))
+                    .context("its cHRM chunk is invalid")?
+            }
+        };
+        ColorSpace::new(primaries, transfer).map_err(|e| anyhow!("its gAMA chunk is invalid: {e}"))
+    }
+
+    /// The decoding exponent for a `gAMA` value, which is 100,000 times its
+    /// reciprocal. Rounded to two decimals where that gives the same value: 45,455
+    /// means 2.2.
+    fn exponent(encoding: u32) -> f64 {
+        let exact = 1e5 / f64::from(encoding);
+        let short = (exact * 100.0).round() / 100.0;
+        if (1e5 / short).round() == f64::from(encoding) {
+            short
+        } else {
+            exact
+        }
+    }
+}
+
+#[cfg(feature = "jpeg")]
+mod jpeg {
+    use std::io::Cursor;
+
+    use anyhow::{Result, bail};
+    use image::codecs::jpeg::JpegDecoder;
+    use image::{ColorType, ImageDecoder};
+    use iqa::Channels;
+
+    use super::{Declared, Decoded, Samples, buffer};
+    use crate::icc::from_icc;
+
+    /// Strings that only files with a gain map contain: the XMP namespace of Ultra
+    /// HDR, the identifier of ISO 21496-1, and Apple's name for the extra image.
+    const GAIN_MAP: [&[u8]; 3] = [
+        b"http://ns.adobe.com/hdr-gain-map/1.0/",
+        b"urn:iso:std:iso:ts:21496:-1",
+        b"urn:com:apple:photo:2020:aux:hdrgainmap",
+    ];
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
+        let header = Header::read(bytes);
+        if header.components == Some(4) {
+            bail!("CMYK JPEG files are not supported");
+        }
+        let mut decoder = JpegDecoder::new(Cursor::new(bytes))?;
+        let (width, height) = decoder.dimensions();
+        let channels = match decoder.color_type() {
+            ColorType::L8 => Channels::Gray,
+            ColorType::Rgb8 => Channels::Rgb,
+            other => bail!("JPEG files with {other:?} samples are not supported"),
+        };
+        let color = match decoder.icc_profile()? {
+            Some(icc) => from_icc(&icc, channels == Channels::Gray).into(),
+            None if header.icc => Declared::Unusable("its ICC profile is incomplete".into()),
+            None => Declared::Nothing,
+        };
+        let mut samples = buffer(decoder.total_bytes().try_into().ok())?;
+        decoder.read_image(&mut samples)?;
+        Ok(Decoded {
+            width,
+            height,
+            channels,
+            samples: Samples::U8(samples),
+            color,
+            gain_map: GAIN_MAP
+                .iter()
+                .any(|name| bytes.windows(name.len()).any(|window| window == *name)),
+        })
+    }
+
+    /// What the segments before the first scan say that the decoder does not pass on.
+    #[derive(Debug, Default, PartialEq)]
+    struct Header {
+        components: Option<u8>,
+        /// Whether there is an ICC profile, complete or not.
+        icc: bool,
+    }
+
+    impl Header {
+        fn read(bytes: &[u8]) -> Self {
+            const START_OF_SCAN: u8 = 0xDA;
+            let mut header = Self::default();
+            // Skips the start-of-image marker.
+            let mut rest = bytes.get(2..).unwrap_or_default();
+            while let [0xFF, marker, tail @ ..] = rest {
+                if *marker == 0xFF {
+                    // A fill byte.
+                    rest = &rest[1..];
+                    continue;
+                }
+                let [high, low, ..] = tail else { break };
+                let length = usize::from(u16::from_be_bytes([*high, *low]));
+                let Some(body) = tail.get(2..length) else {
+                    break;
+                };
+                match marker {
+                    // DHT, JPG, and DAC share the range of the frame headers.
+                    0xC4 | 0xC8 | 0xCC => {}
+                    0xC0..=0xCF => header.components = body.get(5).copied(),
+                    0xE2 if body.starts_with(b"ICC_PROFILE\0") => header.icc = true,
+                    &START_OF_SCAN => break,
+                    _ => {}
+                }
+                rest = &tail[length..];
+            }
+            header
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Header;
+
+        #[test]
+        fn header_reads_segments_up_to_the_first_scan() {
+            let icc = b"\xFF\xD8\xFF\xE2\x00\x10ICC_PROFILE\0\x01\x02";
+            let table = b"\xFF\xC4\x00\x09\x01\x02\x03\x04\x05\x06\x07";
+            let frame = b"\xFF\xFF\xC2\x00\x08\x08\x00\x01\x00\x01\x04";
+            let scan = b"\xFF\xDA\x00\x02\xFF\xC0\x00\x08\x08\x00\x01\x00\x01\x03";
+            let file = [&icc[..], table, frame, scan].concat();
+            let expected = Header {
+                components: Some(4),
+                icc: true,
+            };
+            assert_eq!(Header::read(&file), expected);
+            let file = [&icc[..2], table, scan].concat();
+            assert_eq!(Header::read(&file), Header::default());
+        }
+
+        #[test]
+        fn header_stops_at_damage() {
+            for file in [
+                &b""[..],
+                b"\xFF\xD8",
+                b"\xFF\xD8\xFF\xE2",
+                b"\xFF\xD8\xFF\xE2\x00\x00ICC_PROFILE\0",
+                b"\xFF\xD8\xFF\xE2\xFF\xFFICC_PROFILE\0",
+            ] {
+                assert_eq!(Header::read(file), Header::default(), "{file:?}");
+            }
+        }
+    }
+}
+
+#[cfg(feature = "pnm")]
+mod pnm {
+    use std::io::Cursor;
+
+    use anyhow::{Result, bail};
+    use image::codecs::pnm::PnmDecoder;
+    use image::{ColorType, ExtendedColorType, ImageDecoder};
+    use iqa::{BitDepth, Channels};
+
+    use super::{Declared, Decoded, Samples, buffer};
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
+        let decoder = PnmDecoder::new(Cursor::new(bytes))?;
+        let (width, height) = decoder.dimensions();
+        let maximum = decoder.header().maximal_sample();
+        if maximum == 0 {
+            bail!("the maximum sample value is zero");
+        }
+        let bitmap = matches!(
+            decoder.original_color_type(),
+            ExtendedColorType::L1 | ExtendedColorType::La1
+        );
+        let (channels, wide) = match decoder.color_type() {
+            ColorType::L8 => (Channels::Gray, false),
+            ColorType::La8 => (Channels::GrayAlpha, false),
+            ColorType::Rgb8 => (Channels::Rgb, false),
+            ColorType::Rgba8 => (Channels::Rgba, false),
+            ColorType::L16 => (Channels::Gray, true),
+            ColorType::La16 => (Channels::GrayAlpha, true),
+            ColorType::Rgb16 => (Channels::Rgb, true),
+            ColorType::Rgba16 => (Channels::Rgba, true),
+            other => bail!("PNM files with {other:?} samples are not supported"),
+        };
+        let mut samples = buffer(decoder.total_bytes().try_into().ok())?;
+        decoder.read_image(&mut samples)?;
+        let samples = if wide {
+            let (pairs, _) = samples.as_chunks::<2>();
+            let samples = pairs.iter().map(|&pair| u16::from_ne_bytes(pair));
+            restore(samples, 65_535, maximum)
+        } else if bitmap || 255 % maximum == 0 {
+            // Stretched to 255 without rounding.
+            Samples::U8(samples)
+        } else {
+            restore(samples.into_iter().map(u16::from), 255, maximum)
+        };
+        Ok(Decoded {
+            width,
+            height,
+            channels,
+            samples,
+            // The format has no way to state one.
+            color: Declared::Nothing,
+            gain_map: false,
+        })
+    }
+
+    /// Takes back that `image` stretches samples from the file's maximum to `full`,
+    /// the largest value it stores them as.
+    ///
+    /// Where the maximum is not that of a bit depth, such as 100, they are stretched
+    /// to 16 bits instead, where rounding costs the least.
+    fn restore(samples: impl Iterator<Item = u16>, full: u32, maximum: u32) -> Samples {
+        let samples = samples.map(|v| rescale(v.into(), full, maximum));
+        let depth = match maximum {
+            1023 => BitDepth::Ten,
+            4095 => BitDepth::Twelve,
+            65_535 => BitDepth::Sixteen,
+            _ => {
+                let samples = samples.map(|v| rescale(v.into(), maximum, 65_535));
+                return Samples::U16(samples.collect(), BitDepth::Sixteen);
+            }
+        };
+        Samples::U16(samples.collect(), depth)
+    }
+
+    /// `value · to / from`, rounded. `value` is at most `from`.
+    fn rescale(value: u32, from: u32, to: u32) -> u16 {
+        ((value * to + from / 2) / from) as u16
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn decode_gray(maximum: u32, values: &[u16]) -> Samples {
+            let mut file = format!("P5 {} 1 {maximum}\n", values.len()).into_bytes();
+            for value in values {
+                let bytes = value.to_be_bytes();
+                file.extend(if maximum > 255 {
+                    &bytes[..]
+                } else {
+                    &bytes[1..]
+                });
+            }
+            decode(&file).unwrap().samples
+        }
+
+        #[test]
+        fn samples_keep_the_depth_their_maximum_states() {
+            for (maximum, depth) in [
+                (1023, BitDepth::Ten),
+                (4095, BitDepth::Twelve),
+                (65_535, BitDepth::Sixteen),
+            ] {
+                let values: Vec<u16> = (0..=maximum).map(|v| v as u16).collect();
+                let samples = decode_gray(maximum, &values);
+                assert!(samples == Samples::U16(values, depth), "{maximum}");
+            }
+            let samples = decode_gray(255, &[0, 1, 254, 255]);
+            assert_eq!(samples, Samples::U8(vec![0, 1, 254, 255]));
+        }
+
+        #[test]
+        fn other_maximums_are_stretched_to_full_scale() {
+            assert_eq!(decode_gray(15, &[0, 1, 15]), Samples::U8(vec![0, 17, 255]));
+            for maximum in [100u32, 127, 254, 511, 60_000] {
+                let values: Vec<u16> = (0..=maximum).map(|v| v as u16).collect();
+                let full = values
+                    .iter()
+                    .map(|&v| (f64::from(v) * 65_535.0 / f64::from(maximum)).round() as u16);
+                let expected = Samples::U16(full.collect(), BitDepth::Sixteen);
+                assert!(decode_gray(maximum, &values) == expected, "{maximum}");
+            }
+        }
+
+        #[test]
+        fn bitmaps_and_alpha_are_read() {
+            let bitmap = decode(b"P1 2 1\n1 0\n").unwrap();
+            assert_eq!(bitmap.channels, Channels::Gray);
+            assert_eq!(bitmap.samples, Samples::U8(vec![0, 255]));
+            let header = "P7\nWIDTH 1\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n";
+            let rgba = decode(&[header.as_bytes(), &[1, 2, 3, 4]].concat()).unwrap();
+            assert_eq!(rgba.channels, Channels::Rgba);
+            assert_eq!(rgba.samples, Samples::U8(vec![1, 2, 3, 4]));
+        }
+    }
+}
+
+/// Two images of the same kind.
+pub trait Pair {
+    /// Scores the second image against the first.
+    fn score(&self, metric: Metric) -> iqa::Result<f64>;
+}
+
+struct Images<F: PixelFormat> {
+    reference: Image<F>,
+    distorted: Image<F>,
+}
+
+impl<F: PixelFormat> Pair for Images<F> {
+    fn score(&self, metric: Metric) -> iqa::Result<f64> {
+        metric.compute(&self.reference, &self.distorted)
+    }
+}
+
+/// Makes a pair of two images that share a color.
+///
+/// Where they differ in channels or bit depth, both take on what holds either
+/// without loss: gray becomes RGB, a missing alpha channel is opaque, and 8 bits
+/// become 16. Depths that are not multiples of each other become `f32`.
+pub fn pair(reference: Decoded, distorted: Decoded, color: ColorSpace) -> Result<Box<dyn Pair>> {
+    let size = (reference.width, reference.height);
+    if size != (distorted.width, distorted.height) {
+        bail!(
+            "the images differ in size: {}x{} and {}x{}",
+            size.0,
+            size.1,
+            distorted.width,
+            distorted.height
+        );
+    }
+    let (a, b) = (reference.channels, distorted.channels);
+    let rgb = [a, b].iter().any(|&c| c.count() >= 3);
+    let channels = match (rgb, a.has_alpha() || b.has_alpha()) {
+        (false, false) => Channels::Gray,
+        (false, true) => Channels::GrayAlpha,
+        (true, false) => Channels::Rgb,
+        (true, true) => Channels::Rgba,
+    };
+    let images = Unbuilt {
+        size,
+        color,
+        channels,
+    };
+
+    use Samples::{U8, U16};
+    let (r, d) = (reference.samples, distorted.samples);
+    Ok(match (r, d) {
+        (U8(r), U8(d)) => {
+            images.build::<Gray8, GrayAlpha8, Rgb8, Rgba8>((r, a), (d, b), 255, BitDepth::Eight)?
+        }
+        (U16(r, depth), U16(d, other)) if depth == other => {
+            images.build_u16((r, a), (d, b), depth)?
+        }
+        (U8(r), U16(d, BitDepth::Sixteen)) => {
+            images.build_u16((widen(&r), a), (d, b), BitDepth::Sixteen)?
+        }
+        (U16(r, BitDepth::Sixteen), U8(d)) => {
+            images.build_u16((r, a), (widen(&d), b), BitDepth::Sixteen)?
+        }
+        (r, d) => images.build_f32((r.into_f32(), a), (d.into_f32(), b))?,
+    })
+}
+
+/// The same samples at 16 bits. 65,535 is 257 times 255.
+fn widen(samples: &[u8]) -> Vec<u16> {
+    samples.iter().map(|&v| u16::from(v) * 257).collect()
+}
+
+impl Samples {
+    /// The samples with a full scale of 1.
+    fn into_f32(self) -> Vec<f32> {
+        let normalize = |value: f64, depth: BitDepth| (value / depth.max_value()) as f32;
+        match self {
+            Self::U8(samples) => samples
+                .into_iter()
+                .map(|v| normalize(v.into(), BitDepth::Eight))
+                .collect(),
+            Self::U16(samples, depth) => samples
+                .into_iter()
+                .map(|v| normalize(v.into(), depth))
+                .collect(),
+        }
+    }
+}
+
+/// What the two images of a pair share.
+struct Unbuilt {
+    size: (u32, u32),
+    color: ColorSpace,
+    channels: Channels,
+}
+
+impl Unbuilt {
+    fn build_u16(
+        &self,
+        reference: (Vec<u16>, Channels),
+        distorted: (Vec<u16>, Channels),
+        depth: BitDepth,
+    ) -> iqa::Result<Box<dyn Pair>> {
+        let opaque = depth.max_value() as u16;
+        self.build::<Gray16, GrayAlpha16, Rgb16, Rgba16>(reference, distorted, opaque, depth)
+    }
+
+    fn build_f32(
+        &self,
+        reference: (Vec<f32>, Channels),
+        distorted: (Vec<f32>, Channels),
+    ) -> iqa::Result<Box<dyn Pair>> {
+        self.build::<GrayF32, GrayAlphaF32, RgbF32, RgbaF32>(
+            reference,
+            distorted,
+            1.0,
+            BitDepth::Float,
+        )
+    }
+
+    /// Builds the pair in whichever of the four formats has the shared channels.
+    fn build<G, Ga, Rgb, Rgba>(
+        &self,
+        reference: (Vec<G::Sample>, Channels),
+        distorted: (Vec<G::Sample>, Channels),
+        opaque: G::Sample,
+        depth: BitDepth,
+    ) -> iqa::Result<Box<dyn Pair>>
+    where
+        G: PixelFormat,
+        Ga: PixelFormat<Sample = G::Sample>,
+        Rgb: PixelFormat<Sample = G::Sample>,
+        Rgba: PixelFormat<Sample = G::Sample>,
+    {
+        let [reference, distorted] = [reference, distorted]
+            .map(|(samples, from)| convert(samples, from, self.channels, opaque));
+        match self.channels.count() {
+            1 => self.images::<G>(reference, distorted, depth),
+            2 => self.images::<Ga>(reference, distorted, depth),
+            3 => self.images::<Rgb>(reference, distorted, depth),
+            _ => self.images::<Rgba>(reference, distorted, depth),
+        }
+    }
+
+    fn images<F: PixelFormat>(
+        &self,
+        reference: Vec<F::Sample>,
+        distorted: Vec<F::Sample>,
+        depth: BitDepth,
+    ) -> iqa::Result<Box<dyn Pair>> {
+        let (width, height) = self.size;
+        let image =
+            |samples| Image::<F>::new(width, height, samples, self.color)?.with_bit_depth(depth);
+        Ok(Box::new(Images {
+            reference: image(reference)?,
+            distorted: image(distorted)?,
+        }))
+    }
+}
+
+/// Repeats gray as R, G, and B and adds opaque alpha, as far as `to` has them and
+/// `from` does not.
+fn convert<T: Copy>(samples: Vec<T>, from: Channels, to: Channels, opaque: T) -> Vec<T> {
+    if from == to {
+        return samples;
+    }
+    let colors = |channels: Channels| channels.count() - usize::from(channels.has_alpha());
+    let (stored, wanted) = (colors(from), colors(to));
+    let pixels = samples.chunks_exact(from.count());
+    let mut out = Vec::with_capacity(pixels.len() * to.count());
+    for pixel in pixels {
+        out.extend((0..wanted).map(|c| pixel[c.min(stored - 1)]));
+        if to.has_alpha() {
+            out.push(if from.has_alpha() {
+                pixel[stored]
+            } else {
+                opaque
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_adds_only_what_is_missing() {
+        use Channels::{Gray, GrayAlpha, Rgb, Rgba};
+        let two = vec![1, 2];
+        assert_eq!(convert(two.clone(), Gray, Gray, 9), [1, 2]);
+        assert_eq!(convert(two.clone(), Gray, GrayAlpha, 9), [1, 9, 2, 9]);
+        assert_eq!(convert(two.clone(), Gray, Rgb, 9), [1, 1, 1, 2, 2, 2]);
+        assert_eq!(
+            convert(two.clone(), Gray, Rgba, 9),
+            [1, 1, 1, 9, 2, 2, 2, 9]
+        );
+        assert_eq!(convert(two, GrayAlpha, Rgba, 9), [1, 1, 1, 2]);
+        assert_eq!(convert(vec![1, 2, 3], Rgb, Rgba, 9), [1, 2, 3, 9]);
+    }
+
+    fn gray(samples: Samples) -> Decoded {
+        Decoded {
+            width: 4,
+            height: 1,
+            channels: Channels::Gray,
+            samples,
+            color: Declared::Nothing,
+            gain_map: false,
+        }
+    }
+
+    /// The same signal at every depth has no error against itself at another.
+    #[test]
+    fn depths_are_compared_at_full_scale() {
+        let eight = || gray(Samples::U8(vec![0, 51, 204, 255]));
+        let at = |full: u32, depth| {
+            let fifths = [0, 1, 4, 5].map(|fifth| (full * fifth / 5) as u16);
+            gray(Samples::U16(fifths.to_vec(), depth))
+        };
+        let score = |a, b| {
+            pair(a, b, ColorSpace::SRGB)
+                .unwrap()
+                .score(Metric::Psnr)
+                .unwrap()
+        };
+        let sixteen = || at(65_535, BitDepth::Sixteen);
+        let twelve = || at(4095, BitDepth::Twelve);
+        assert_eq!(score(eight(), eight()), f64::INFINITY);
+        assert_eq!(score(eight(), sixteen()), f64::INFINITY);
+        assert_eq!(score(sixteen(), eight()), f64::INFINITY);
+        assert_eq!(score(twelve(), twelve()), f64::INFINITY);
+        assert_eq!(score(eight(), twelve()), f64::INFINITY);
+        assert_eq!(score(twelve(), sixteen()), f64::INFINITY);
+        // One step of 4095 at 12 bits stays that when the other image has 16.
+        let mut off = twelve();
+        off.samples = Samples::U16(vec![1, 819, 3276, 4095], BitDepth::Twelve);
+        let expected = 20.0 * 4095f64.log10() + 10.0 * 4f64.log10();
+        assert!((score(off, sixteen()) - expected).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sizes_must_match() {
+        let mut other = gray(Samples::U8(vec![0; 4]));
+        (other.width, other.height) = (2, 2);
+        let result = pair(gray(Samples::U8(vec![0; 4])), other, ColorSpace::SRGB);
+        let error = result.err().unwrap().to_string();
+        assert_eq!(error, "the images differ in size: 4x1 and 2x2");
+    }
+}
