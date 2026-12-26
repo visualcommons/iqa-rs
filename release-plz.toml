@@ -13,4 +13,4 @@ name = "iqa"
 # name every metric and the vendored backend. Once a release that accepts both
 # backends is the baseline, the list still keeps the release PR job free of a
 # system lcms2; a metric outside `full` has to be added here to be checked.
-semver_check_features = [["full", "vendored-lcms2"]]
+semver_check_features = [["full", "psnr-hvs-m", "vendored-lcms2"]]

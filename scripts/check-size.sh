@@ -35,6 +35,7 @@ COMBOS=(
   "psnr|--no-default-features --features psnr|pure"
   "ssim|--no-default-features --features ssim|pure"
   "dssim|--no-default-features --features dssim|pure"
+  "psnr-hvs-m|--no-default-features --features psnr-hvs-m|pure"
   "psnr+ssim|--no-default-features --features psnr,ssim|pure"
   "ssimulacra2|--no-default-features --features ssimulacra2,vendored-lcms2|ffi"
   "butteraugli|--no-default-features --features butteraugli,vendored-lcms2|ffi"
