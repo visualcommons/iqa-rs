@@ -407,7 +407,13 @@ iqa = { version = "1.2", default-features = false, features = ["psnr"] }
 `psnrhvsm.m`. That code may be used for education and research. It may not be "used,
 rewritten, or adapted as the basis of a commercial software or hardware product without
 first obtaining permission of the authors". The feature is therefore in neither
-`default` nor `full`, and nothing else enables it. If your use is permitted, opt in:
+`default` nor `full`, and nothing else enables it.
+
+**License scanners may not report this.** The `license` field of both crates, which
+crates.io and tools such as cargo-deny read, says MIT OR Apache-2.0. It does not cover
+`psnr-hvs-m`, whose source is in the published `iqa` package even when the feature is off.
+
+If your use is permitted, opt in:
 
 ```sh
 cargo add iqa --features psnr-hvs-m

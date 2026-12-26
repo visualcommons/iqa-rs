@@ -15,6 +15,9 @@ name = "iqa"
 version.workspace = true
 edition = "2024"
 description = "A single, ergonomic API over the patchwork of visual quality assessment metrics in the Rust ecosystem."
+# Does not cover third-party code. That includes the opt-in `psnr-hvs-m` feature,
+# whose license restricts commercial use. Tools that read only this field cannot
+# tell, so the README and THIRD-PARTY-NOTICES.md have to say it.
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/visualcommons/iqa-rs"
 keywords = ["iqa", "image-quality", "ssim", "psnr", "metrics"]

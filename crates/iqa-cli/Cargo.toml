@@ -4,6 +4,8 @@ version.workspace = true
 edition = "2024"
 rust-version.workspace = true
 description = "Command-line front-end to the iqa crate: compute image-quality metrics between two images and emit them as JSON."
+# Covers this crate's own code. A binary built with `psnr-hvs-m` also contains code
+# whose license restricts commercial use.
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/visualcommons/iqa-rs"
 keywords = ["iqa", "image-quality", "ssim", "psnr", "cli"]
