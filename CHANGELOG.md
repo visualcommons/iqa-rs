@@ -9,6 +9,42 @@ from [Conventional Commits](https://www.conventionalcommits.org).
 
 ## [Unreleased]
 
+## [2.0.0](https://github.com/visualcommons/iqa-rs/compare/iqa-v1.2.1...iqa-v2.0.0) - 2026-12-26
+
+### Added
+
+- add PU21-PSNR and PU21-SSIM for HDR ([#104](https://github.com/visualcommons/iqa-rs/pull/104))
+- add the ΔE ITP color difference for HDR ([#103](https://github.com/visualcommons/iqa-rs/pull/103))
+- convert images and color of gamut-core 4.x ([#102](https://github.com/visualcommons/iqa-rs/pull/102))
+- *(cli)* show published interpretations of scores ([#101](https://github.com/visualcommons/iqa-rs/pull/101))
+- *(cli)* read AVIF and JPEG XL files ([#97](https://github.com/visualcommons/iqa-rs/pull/97))
+- *(cli)* read TIFF and EXR files ([#95](https://github.com/visualcommons/iqa-rs/pull/95))
+- [**breaking**] score declared color and alpha with SSIMULACRA2 and Butteraugli ([#90](https://github.com/visualcommons/iqa-rs/pull/90))
+- score any declared depth and color with the native metrics ([#89](https://github.com/visualcommons/iqa-rs/pull/89))
+- [**breaking**] redesign the image model for depth, color and size ([#88](https://github.com/visualcommons/iqa-rs/pull/88))
+- *(cli)* add short flags and --decimals ([#86](https://github.com/visualcommons/iqa-rs/pull/86))
+
+### Fixed
+
+- [**breaking**] make psnr-hvs-m opt-in and disclose its license ([#94](https://github.com/visualcommons/iqa-rs/pull/94))
+- *(cli)* [**breaking**] honor bit depth, alpha and declared color ([#92](https://github.com/visualcommons/iqa-rs/pull/92))
+- keep the C++ metrics off SVE on aarch64 ([#87](https://github.com/visualcommons/iqa-rs/pull/87))
+- [**breaking**] contain C++ failures at the FFI boundary ([#84](https://github.com/visualcommons/iqa-rs/pull/84))
+- *(ms-ssim)* match msssim.m on odd sizes and five-scale weights ([#78](https://github.com/visualcommons/iqa-rs/pull/78))
+- *(build)* let system-lcms2 win when both lcms2 backends are enabled ([#75](https://github.com/visualcommons/iqa-rs/pull/75))
+
+### Other
+
+- attach iqa-cli binaries to releases ([#105](https://github.com/visualcommons/iqa-rs/pull/105))
+- score large images quickly and in bounded memory ([#100](https://github.com/visualcommons/iqa-rs/pull/100))
+- say that scored extreme colors may also print to stderr ([#93](https://github.com/visualcommons/iqa-rs/pull/93))
+- *(deps)* update lcms2 to 2.20 and verify vendored sources ([#85](https://github.com/visualcommons/iqa-rs/pull/85))
+- tighten reference tests to the precision the README claims ([#81](https://github.com/visualcommons/iqa-rs/pull/81))
+- test every promised configuration and gate publishing on it ([#77](https://github.com/visualcommons/iqa-rs/pull/77))
+- pin the Rust toolchain to 1.101.0 ([#74](https://github.com/visualcommons/iqa-rs/pull/74))
+- *(profile)* keep line tables for the workspace and no debug info for dependencies
+- update repository URLs to visualcommons organization
+
 ### Changed scores
 
 - *(ms-ssim)* MS-SSIM now matches the authors' `msssim.m` on sizes that do not

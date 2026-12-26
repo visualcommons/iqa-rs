@@ -5,7 +5,7 @@ resolver = "2"
 [workspace.package]
 # Single version shared by the `iqa` library and the `iqa-cli` binary; release-plz
 # bumps both crates together (see release-plz.toml).
-version = "1.2.1"
+version = "2.0.0"
 # Minimum supported Rust version, declared once for every crate. The MSRV job in
 # .github/workflows/ci.yml reads this line and tests the workspace on it.
 rust-version = "1.92"
@@ -108,7 +108,7 @@ gamut-core-4 = ["dep:gamut-core-4"]
 # above so a release only touches this file (`iqa-cli` inherits via
 # `iqa = { workspace = true }`). The `path` resolves to the root `iqa` crate for
 # local/workspace builds; the `version` is what crates.io publishes against.
-iqa = { path = ".", version = "1.2.1" }
+iqa = { path = ".", version = "2.0.0" }
 
 [dependencies]
 thiserror = "2.0.18"
