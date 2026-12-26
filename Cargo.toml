@@ -40,6 +40,8 @@ exclude = [
     "third_party/lcms2/Projects",
     "third_party/lcms2/utils",
     "third_party/lcms2/m4",
+    "third_party/lcms2/cmake",
+    "third_party/lcms2/fuzzers",
     "third_party/highway/g3doc",
     "third_party/highway/docs",
     "third_party/highway/debian",
