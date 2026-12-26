@@ -4,6 +4,7 @@
 //! decibels, where `MAX` is derived from the image bit depth and `MSE` is the
 //! mean squared error. Identical images yield [`f64::INFINITY`].
 
+use crate::color::ColorSpace;
 use crate::error::Result;
 use crate::format::PixelFormat;
 use crate::image::ImageView;
@@ -20,7 +21,26 @@ pub enum PsnrMode {
     /// Mean squared error of Rec.709 luma (`0.2126 R + 0.7152 G + 0.0722 B`).
     ///
     /// For grayscale images the gray channel is treated as luma directly.
+    /// Requires BT.709 primaries.
     Luma709,
+    /// Luma weighted for the declared primaries.
+    ///
+    /// The weights are those of ITU-R BT.709 or BT.2020 for these primaries, and
+    /// otherwise the luminance of each primary: for Display P3,
+    /// `0.2290 R + 0.6917 G + 0.0793 B`. They apply to the samples as encoded. For
+    /// grayscale images the gray channel is treated as luma directly.
+    Luma,
+}
+
+impl PsnrMode {
+    /// The luma weights of this mode, or `None` if it does not use luma.
+    fn luma_weights(self, color: ColorSpace, metric: &'static str) -> Result<Option<[f64; 3]>> {
+        match self {
+            Self::RgbAveraged => Ok(None),
+            Self::Luma => Ok(Some(color.primaries().luma_weights())),
+            Self::Luma709 => color.luma709_weights(metric).map(Some),
+        }
+    }
 }
 
 /// Options controlling a PSNR computation.
@@ -59,8 +79,8 @@ impl PsnrOptions {
 ///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
 ///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
-///   sRGB.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) in the `Luma709`
+///   mode if the primaries are not those of BT.709.
 ///
 /// # Examples
 ///
@@ -99,11 +119,11 @@ pub fn psnr<'a, F: PixelFormat>(
     opts: PsnrOptions,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
-    reference.check_pair(&distorted, "PSNR")?;
+    reference.check_same_kind(&distorted)?;
 
-    let mse = match opts.mode {
-        PsnrMode::RgbAveraged => mse_rgb(&reference, &distorted),
-        PsnrMode::Luma709 => mse_luma(&reference, &distorted),
+    let mse = match opts.mode.luma_weights(reference.color_space(), "PSNR")? {
+        None => mse_rgb(&reference, &distorted),
+        Some(weights) => mse_luma(&reference, &distorted, weights),
     };
 
     if mse == 0.0 {
@@ -129,13 +149,13 @@ fn mse_rgb<F: PixelFormat>(a: &ImageView<'_, F>, b: &ImageView<'_, F>) -> f64 {
     sum / count as f64
 }
 
-/// Mean squared error of Rec.709 luma.
-fn mse_luma<F: PixelFormat>(a: &ImageView<'_, F>, b: &ImageView<'_, F>) -> f64 {
+/// Mean squared error of luma with the given weights.
+fn mse_luma<F: PixelFormat>(a: &ImageView<'_, F>, b: &ImageView<'_, F>, weights: [f64; 3]) -> f64 {
     let mut sum = 0.0;
     let mut count = 0usize;
     for y in 0..a.height() {
         for x in 0..a.width() {
-            let d = a.luma709_at(x, y) - b.luma709_at(x, y);
+            let d = a.luma_at(x, y, weights) - b.luma_at(x, y, weights);
             sum += d * d;
             count += 1;
         }

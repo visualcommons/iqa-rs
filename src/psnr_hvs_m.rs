@@ -22,9 +22,13 @@
 //! channel, if present, is ignored, and each image must be at least 8x8 (one
 //! block).
 
-use crate::error::Result;
+use crate::color::{ColorSpace, TransferFunction};
+use crate::error::{Error, Result};
 use crate::format::PixelFormat;
 use crate::image::ImageView;
+
+/// The metric's name in errors.
+const METRIC: &str = "PSNR-HVS-M";
 
 /// Side length of the (square) DCT block.
 const BLOCK: usize = 8;
@@ -77,7 +81,26 @@ pub enum PsnrHvsMode {
     /// Computed on Rec.709 luma (`0.2126 R + 0.7152 G + 0.0722 B`).
     ///
     /// For grayscale images the gray channel is treated as luma directly.
+    /// Requires BT.709 primaries.
     Luma709,
+    /// Luma weighted for the declared primaries.
+    ///
+    /// The weights are those of ITU-R BT.709 or BT.2020 for these primaries, and
+    /// otherwise the luminance of each primary: for Display P3,
+    /// `0.2290 R + 0.6917 G + 0.0793 B`. They apply to the samples as encoded. For
+    /// grayscale images the gray channel is treated as luma directly.
+    Luma,
+}
+
+impl PsnrHvsMode {
+    /// The luma weights of this mode, or `None` if it does not use luma.
+    fn luma_weights(self, color: ColorSpace, metric: &'static str) -> Result<Option<[f64; 3]>> {
+        match self {
+            Self::RgbAveraged => Ok(None),
+            Self::Luma => Ok(Some(color.primaries().luma_weights())),
+            Self::Luma709 => color.luma709_weights(metric).map(Some),
+        }
+    }
 }
 
 /// Options controlling a PSNR-HVS-M computation.
@@ -117,8 +140,9 @@ impl PsnrHvsOptions {
 ///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
 ///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
-///   sRGB.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) for PQ, HLG, and
+///   linear samples, `Gamma(1.0)` included, and in the `Luma709` mode if the
+///   primaries are not those of BT.709.
 /// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
 ///   below 8 pixels.
 ///
@@ -159,7 +183,10 @@ pub fn psnr_hvs_m<'a, F: PixelFormat>(
     opts: PsnrHvsOptions,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
-    reference.check_pair(&distorted, "PSNR-HVS-M")?;
+    reference.check_same_kind(&distorted)?;
+    let color = reference.color_space();
+    check_transfer(color.transfer())?;
+    let luma = opts.mode.luma_weights(color, METRIC)?;
     reference.check_min_size(MIN_DIMENSION)?;
     let (width, height) = reference.dimensions();
 
@@ -170,17 +197,17 @@ pub fn psnr_hvs_m<'a, F: PixelFormat>(
 
     let mut sse = 0.0;
     let mut count = 0u64;
-    match opts.mode {
-        PsnrHvsMode::RgbAveraged => {
+    match luma {
+        None => {
             for c in 0..reference.color_channels() {
                 let r = channel_buffer(&reference, c, scale);
                 let d = channel_buffer(&distorted, c, scale);
                 accumulate(&r, &d, width, height, &basis, &mut sse, &mut count);
             }
         }
-        PsnrHvsMode::Luma709 => {
-            let r = luma_buffer(&reference, scale);
-            let d = luma_buffer(&distorted, scale);
+        Some(weights) => {
+            let r = luma_buffer(&reference, weights, scale);
+            let d = luma_buffer(&distorted, weights, scale);
             accumulate(&r, &d, width, height, &basis, &mut sse, &mut count);
         }
     }
@@ -190,6 +217,24 @@ pub fn psnr_hvs_m<'a, F: PixelFormat>(
         return Ok(f64::INFINITY);
     }
     Ok(10.0 * (255.0 * 255.0 / mse).log10())
+}
+
+/// Fails for samples whose steps are not those of an SDR display signal, which is
+/// what the CSF and masking tables weigh.
+fn check_transfer(transfer: TransferFunction) -> Result<()> {
+    let reason = match transfer {
+        TransferFunction::Pq | TransferFunction::Hlg => {
+            "its tables are for SDR; PQ and HLG samples are not supported"
+        }
+        TransferFunction::Linear | TransferFunction::Gamma(1.0) => {
+            "its tables are for gamma-encoded samples; linear ones are not supported"
+        }
+        _ => return Ok(()),
+    };
+    Err(Error::UnsupportedColor {
+        metric: METRIC,
+        reason,
+    })
 }
 
 /// Extracts channel `c` of `img` into a row-major `f64` buffer, scaled into the
@@ -205,14 +250,14 @@ fn channel_buffer<F: PixelFormat>(img: &ImageView<'_, F>, c: usize, scale: f64) 
     buf
 }
 
-/// Extracts the Rec.709 luma of `img` into a row-major `f64` buffer, scaled into
-/// the 8-bit value domain.
-fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>, scale: f64) -> Vec<f64> {
+/// Extracts the luma of `img` into a row-major `f64` buffer, scaled into the
+/// 8-bit value domain.
+fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>, weights: [f64; 3], scale: f64) -> Vec<f64> {
     let (width, height) = img.dimensions();
     let mut buf = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
         for x in 0..width {
-            buf.push(img.luma709_at(x, y) * scale);
+            buf.push(img.luma_at(x, y, weights) * scale);
         }
     }
     buf
@@ -360,7 +405,6 @@ fn vari(vals: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
     use crate::image::Image;
 
     fn opts() -> PsnrHvsOptions {

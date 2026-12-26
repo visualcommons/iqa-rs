@@ -367,9 +367,9 @@ impl<'a, F: PixelFormat> From<&'a Image<F>> for ImageView<'a, F> {
 // Each metric uses a different subset of these.
 #[allow(dead_code)]
 impl<F: PixelFormat> ImageView<'_, F> {
-    /// Checks that the two images can be compared and that both are sRGB, the
-    /// only color metrics handle so far.
-    pub(crate) fn check_pair(&self, other: &Self, metric: &'static str) -> Result<()> {
+    /// Checks that the two images can be compared: that their dimensions, bit
+    /// depths, and color spaces are the same.
+    pub(crate) fn check_same_kind(&self, other: &Self) -> Result<()> {
         if self.dimensions() != other.dimensions() {
             return Err(Error::DimensionMismatch {
                 a: self.dimensions(),
@@ -388,6 +388,13 @@ impl<F: PixelFormat> ImageView<'_, F> {
                 b: Box::new(other.color_space()),
             });
         }
+        Ok(())
+    }
+
+    /// [`Self::check_same_kind`], and that both images are sRGB, the only color
+    /// the C++ metrics handle so far.
+    pub(crate) fn check_pair(&self, other: &Self, metric: &'static str) -> Result<()> {
+        self.check_same_kind(other)?;
         self.color_space().require_srgb(metric)
     }
 
@@ -453,14 +460,14 @@ impl<F: PixelFormat> ImageView<'_, F> {
         }
     }
 
-    /// Rec.709 luma of the pixel at `(x, y)`, which for gray is the gray sample
-    /// itself.
-    pub(crate) fn luma709_at(&self, x: u32, y: u32) -> f64 {
+    /// Luma of the pixel at `(x, y)` with the given weights of R, G, and B. For
+    /// gray it is the gray sample itself.
+    pub(crate) fn luma_at(&self, x: u32, y: u32, weights: [f64; 3]) -> f64 {
         if self.color_channels() == 1 {
             return self.sample_at(x, y, 0);
         }
         let [r, g, b] = self.rgb_at(x, y);
-        0.2126 * r + 0.7152 * g + 0.0722 * b
+        weights[0] * r + weights[1] * g + weights[2] * b
     }
 
     /// Converts the image to tightly packed RGB `f32` samples in which `1.0` is

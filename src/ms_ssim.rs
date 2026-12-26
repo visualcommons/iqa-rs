@@ -102,8 +102,8 @@ impl MsssimOptions {
 ///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
 ///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
-///   sRGB.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) in the `Luma709`
+///   mode if the primaries are not those of BT.709.
 /// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
 ///   below 11 pixels.
 ///
@@ -144,7 +144,8 @@ pub fn msssim<'a, F: PixelFormat>(
     opts: MsssimOptions,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
-    reference.check_pair(&distorted, "MS-SSIM")?;
+    reference.check_same_kind(&distorted)?;
+    let luma = opts.mode.luma_weights(reference.color_space(), "MS-SSIM")?;
     reference.check_min_size(WINDOW as u32)?;
 
     let (width, height) = reference.dimensions();
@@ -152,8 +153,8 @@ pub fn msssim<'a, F: PixelFormat>(
     let c1 = (K1 * l).powi(2);
     let c2 = (K2 * l).powi(2);
 
-    let score = match opts.mode {
-        SsimMode::RgbAveraged => {
+    let score = match luma {
+        None => {
             let channels = reference.color_channels();
             let total: f64 = (0..channels)
                 .map(|c| {
@@ -164,9 +165,9 @@ pub fn msssim<'a, F: PixelFormat>(
                 .sum();
             total / channels as f64
         }
-        SsimMode::Luma709 => {
-            let r = luma_buffer(&reference);
-            let d = luma_buffer(&distorted);
+        Some(weights) => {
+            let r = luma_buffer(&reference, weights);
+            let d = luma_buffer(&distorted, weights);
             msssim_of_signal(&r, &d, width, height, c1, c2)
         }
     };
@@ -186,13 +187,13 @@ fn channel_buffer<F: PixelFormat>(img: &ImageView<'_, F>, c: usize) -> Vec<f64> 
     buf
 }
 
-/// Extracts the Rec.709 luma of `img` into a row-major `f64` buffer.
-fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>) -> Vec<f64> {
+/// Extracts the luma of `img` into a row-major `f64` buffer.
+fn luma_buffer<F: PixelFormat>(img: &ImageView<'_, F>, weights: [f64; 3]) -> Vec<f64> {
     let (width, height) = img.dimensions();
     let mut buf = Vec::with_capacity(width as usize * height as usize);
     for y in 0..height {
         for x in 0..width {
-            buf.push(img.luma709_at(x, y));
+            buf.push(img.luma_at(x, y, weights));
         }
     }
     buf

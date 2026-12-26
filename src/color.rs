@@ -10,6 +10,20 @@ use crate::error::{Error, Result};
 /// CIE 1931 `(x, y)` chromaticity of the D65 white, as rounded by BT.709.
 const D65: (f64, f64) = (0.3127, 0.3290);
 
+/// Weights of R, G, and B in Rec. 709 luma (ITU-R BT.709, item 3.2).
+const LUMA_709: [f64; 3] = [0.2126, 0.7152, 0.0722];
+
+/// Weights of R, G, and B in Rec. 2020 luma (ITU-R BT.2020, table 4).
+const LUMA_2020: [f64; 3] = [0.2627, 0.6780, 0.0593];
+
+/// The Bradford matrix, from CIE XYZ to sharpened cone responses (ICC.1:2022,
+/// annex E).
+const BRADFORD: [[f64; 3]; 3] = [
+    [0.8951, 0.2664, -0.1614],
+    [-0.7502, 1.7135, 0.0367],
+    [0.0389, -0.0685, 1.0296],
+];
+
 /// The luminance of a full-scale PQ signal, in cd/m² (SMPTE ST 2084).
 const PQ_PEAK_LUMINANCE: f32 = 10_000.0;
 
@@ -135,6 +149,82 @@ impl Primaries {
     }
 }
 
+// Each metric uses a different subset of these.
+#[allow(dead_code)]
+impl Primaries {
+    /// The matrix from linear RGB to CIE XYZ, scaled so that white has `Y = 1`
+    /// (SMPTE RP 177). Its middle row is the luminance of each primary.
+    fn to_xyz(self) -> Matrix {
+        let [r, g, b] = [self.red, self.green, self.blue].map(|(x, y)| [x, y, 1.0 - x - y]);
+        let columns = [[r[0], g[0], b[0]], [r[1], g[1], b[1]], [r[2], g[2], b[2]]];
+        let amounts = apply(&inverse(&columns), xyz_of(self.white));
+        columns.map(|row| [0, 1, 2].map(|i| row[i] * amounts[i]))
+    }
+
+    /// The matrix from linear RGB to CIE XYZ as seen under D65, and the XYZ of
+    /// that D65 white.
+    ///
+    /// Colors under another white are adapted with the linear Bradford transform,
+    /// as ICC profiles are. For a D65 white the transform changes nothing.
+    pub(crate) fn to_xyz_d65(self) -> (Matrix, [f64; 3]) {
+        let white = xyz_of(D65);
+        let (from, to) = (
+            apply(&BRADFORD, xyz_of(self.white)),
+            apply(&BRADFORD, white),
+        );
+        let scaled = [0, 1, 2].map(|i| BRADFORD[i].map(|v| v * (to[i] / from[i])));
+        let adapt = multiply(&inverse(&BRADFORD), &scaled);
+        (multiply(&adapt, &self.to_xyz()), white)
+    }
+
+    /// Weights of R, G, and B in luma.
+    ///
+    /// They are the ones the recommendation prints for BT.709 and BT.2020, and
+    /// otherwise the luminance of each primary, which is how those two were
+    /// derived too (ITU-T H.273, matrix coefficients 12).
+    pub(crate) fn luma_weights(self) -> [f64; 3] {
+        if self == Self::BT709 {
+            LUMA_709
+        } else if self == Self::BT2020 {
+            LUMA_2020
+        } else {
+            self.to_xyz()[1]
+        }
+    }
+}
+
+/// A 3x3 matrix, as rows.
+pub(crate) type Matrix = [[f64; 3]; 3];
+
+/// The CIE XYZ, with `Y = 1`, of an `(x, y)` chromaticity.
+#[allow(dead_code)]
+fn xyz_of((x, y): (f64, f64)) -> [f64; 3] {
+    [x / y, 1.0, (1.0 - x - y) / y]
+}
+
+/// The product of a matrix and a column vector.
+#[allow(dead_code)]
+pub(crate) fn apply(m: &Matrix, v: [f64; 3]) -> [f64; 3] {
+    m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+}
+
+#[allow(dead_code)]
+fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+    a.map(|row| [0, 1, 2].map(|c| row[0] * b[0][c] + row[1] * b[1][c] + row[2] * b[2][c]))
+}
+
+/// The inverse, by cofactors. Primaries that span a triangle have one.
+#[allow(dead_code)]
+fn inverse(m: &Matrix) -> Matrix {
+    // The cofactor at row `r`, column `c`: cyclic indices carry its sign.
+    let cofactor = |r: usize, c: usize| {
+        let (r1, r2, c1, c2) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
+        m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]
+    };
+    let det = m[0][0] * cofactor(0, 0) + m[0][1] * cofactor(0, 1) + m[0][2] * cofactor(0, 2);
+    [0, 1, 2].map(|r| [0, 1, 2].map(|c| cofactor(c, r) / det))
+}
+
 /// How sample values encode light.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -154,6 +244,73 @@ pub enum TransferFunction {
     /// Hybrid log-gamma (ITU-R BT.2100). The light it stands for depends on the
     /// display; see [`ColorSpace::with_peak_luminance`].
     Hlg,
+}
+
+/// A transfer function that turns samples into light relative to full scale: a
+/// linear segment up to `threshold`, then a power law.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Curve {
+    threshold: f64,
+    slope: f64,
+    offset: f64,
+    scale: f64,
+    exponent: f64,
+}
+
+#[allow(dead_code, reason = "used only by metrics that need light")]
+impl Curve {
+    /// The light of a sample whose full scale is `1.0`.
+    ///
+    /// Negative samples mirror positive ones, as in extended sRGB (CSS Color 4,
+    /// section 10.2) and scRGB-style signals.
+    pub(crate) fn decode(&self, value: f64) -> f64 {
+        let magnitude = value.abs();
+        let light = if magnitude <= self.threshold {
+            magnitude / self.slope
+        } else {
+            ((magnitude + self.offset) / self.scale).powf(self.exponent)
+        };
+        light.copysign(value)
+    }
+}
+
+#[allow(dead_code, reason = "used only by metrics that need light")]
+impl TransferFunction {
+    /// The curve from samples to relative light, or `None` for PQ and HLG, whose
+    /// light is not relative to a white of the same signal.
+    ///
+    /// `Bt709` is the inverse of the camera curve the recommendation defines, as
+    /// in libjxl. It is not the display curve of BT.1886, which is `Gamma(2.4)`.
+    pub(crate) fn sdr_curve(self) -> Option<Curve> {
+        let power = |exponent| Curve {
+            threshold: f64::NEG_INFINITY,
+            slope: 1.0,
+            offset: 0.0,
+            scale: 1.0,
+            exponent,
+        };
+        match self {
+            // IEC 61966-2-1
+            Self::Srgb => Some(Curve {
+                threshold: 0.04045,
+                slope: 12.92,
+                offset: 0.055,
+                scale: 1.055,
+                exponent: 2.4,
+            }),
+            // ITU-R BT.709, item 1.2, inverted
+            Self::Bt709 => Some(Curve {
+                threshold: 0.081,
+                slope: 4.5,
+                offset: 0.099,
+                scale: 1.099,
+                exponent: 1.0 / 0.45,
+            }),
+            Self::Gamma(gamma) => Some(power(gamma)),
+            Self::Linear => Some(power(1.0)),
+            Self::Pq | Self::Hlg => None,
+        }
+    }
 }
 
 /// Which code values carry the signal.
@@ -285,9 +442,22 @@ impl ColorSpace {
         }
     }
 
-    /// Fails unless the encoding is sRGB, the only one metrics handle so far. A
-    /// stated luminance is accepted: it does not change the encoding.
-    #[allow(dead_code, reason = "unused when no metric is enabled")]
+    /// The weights of Rec. 709 luma, for the modes that name it. Fails for any
+    /// other primaries, even for gray images, which need no weights.
+    #[allow(dead_code, reason = "unused when no metric has luma modes")]
+    pub(crate) fn luma709_weights(&self, metric: &'static str) -> Result<[f64; 3]> {
+        if self.primaries == Primaries::BT709 {
+            return Ok(LUMA_709);
+        }
+        Err(Error::UnsupportedColor {
+            metric,
+            reason: "the Luma709 mode needs BT.709 primaries; the Luma mode takes any",
+        })
+    }
+
+    /// Fails unless the encoding is sRGB, the only one the C++ metrics handle so
+    /// far. A stated luminance is accepted: it does not change the encoding.
+    #[allow(dead_code, reason = "unused when no C++ metric is enabled")]
     pub(crate) fn require_srgb(&self, metric: &'static str) -> Result<()> {
         if self.primaries == Primaries::BT709 && self.transfer == TransferFunction::Srgb {
             return Ok(());

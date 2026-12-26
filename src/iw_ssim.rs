@@ -113,8 +113,8 @@ impl IwssimOptions {
 ///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
 ///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) if they are not
-///   sRGB.
+/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) in the `Luma709`
+///   mode if the primaries are not those of BT.709.
 /// - [`Error::ImageTooSmall`](crate::Error::ImageTooSmall) if either dimension is
 ///   below 11 pixels.
 ///
@@ -146,7 +146,8 @@ pub fn iwssim<'a, F: PixelFormat>(
     opts: IwssimOptions,
 ) -> Result<f64> {
     let (reference, distorted) = (reference.into(), distorted.into());
-    reference.check_pair(&distorted, "IW-SSIM")?;
+    reference.check_same_kind(&distorted)?;
+    let luma = opts.mode.luma_weights(reference.color_space(), "IW-SSIM")?;
     reference.check_min_size(WINDOW as u32)?;
 
     // The reference's tolerances (`TOL`) are absolute and chosen for integer
@@ -161,8 +162,8 @@ pub fn iwssim<'a, F: PixelFormat>(
     let c2 = (K2 * l).powi(2);
     let sigma_nsq = SIGMA_NSQ_8BIT * (l / 255.0).powi(2);
 
-    let score = match opts.mode {
-        SsimMode::RgbAveraged => {
+    let score = match luma {
+        None => {
             let channels = reference.color_channels();
             let total: f64 = (0..channels)
                 .map(|c| {
@@ -173,9 +174,9 @@ pub fn iwssim<'a, F: PixelFormat>(
                 .sum();
             total / channels as f64
         }
-        SsimMode::Luma709 => {
-            let r = luma_plane(&reference, scale);
-            let d = luma_plane(&distorted, scale);
+        Some(weights) => {
+            let r = luma_plane(&reference, weights, scale);
+            let d = luma_plane(&distorted, weights, scale);
             iwssim_of_signal(&r, &d, c1, c2, sigma_nsq)
         }
     };
@@ -222,14 +223,14 @@ fn channel_plane<F: PixelFormat>(img: &ImageView<'_, F>, c: usize, scale: f64) -
     p
 }
 
-/// Extracts the Rec.709 luma of `img` into a [`Plane`], multiplied by `scale`.
-fn luma_plane<F: PixelFormat>(img: &ImageView<'_, F>, scale: f64) -> Plane {
+/// Extracts the luma of `img` into a [`Plane`], multiplied by `scale`.
+fn luma_plane<F: PixelFormat>(img: &ImageView<'_, F>, weights: [f64; 3], scale: f64) -> Plane {
     let (width, height) = img.dimensions();
     let (w, h) = (width as usize, height as usize);
     let mut p = Plane::new(w, h);
     for y in 0..height {
         for x in 0..width {
-            p.data[y as usize * w + x as usize] = img.luma709_at(x, y) * scale;
+            p.data[y as usize * w + x as usize] = img.luma_at(x, y, weights) * scale;
         }
     }
     p

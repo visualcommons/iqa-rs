@@ -67,6 +67,12 @@ mod psnr_luma709 {
     property_matrix!(PsnrLuma);
 }
 
+#[cfg(feature = "psnr")]
+mod psnr_luma {
+    use super::*;
+    property_matrix!(PsnrDeclaredLuma);
+}
+
 #[cfg(feature = "ssim")]
 mod ssim_rgb_averaged {
     use super::*;
@@ -77,6 +83,12 @@ mod ssim_rgb_averaged {
 mod ssim_luma709 {
     use super::*;
     property_matrix!(SsimLuma);
+}
+
+#[cfg(feature = "ssim")]
+mod ssim_luma {
+    use super::*;
+    property_matrix!(SsimDeclaredLuma);
 }
 
 #[cfg(feature = "dssim")]
@@ -91,6 +103,12 @@ mod dssim_luma709 {
     property_matrix!(DssimLuma);
 }
 
+#[cfg(feature = "dssim")]
+mod dssim_luma {
+    use super::*;
+    property_matrix!(DssimDeclaredLuma);
+}
+
 #[cfg(feature = "ms-ssim")]
 mod ms_ssim_rgb_averaged {
     use super::*;
@@ -101,6 +119,12 @@ mod ms_ssim_rgb_averaged {
 mod ms_ssim_luma709 {
     use super::*;
     property_matrix!(MsssimLuma);
+}
+
+#[cfg(feature = "ms-ssim")]
+mod ms_ssim_luma {
+    use super::*;
+    property_matrix!(MsssimDeclaredLuma);
 }
 
 #[cfg(feature = "iw-ssim")]
@@ -115,6 +139,12 @@ mod iw_ssim_luma709 {
     property_matrix!(IwssimLuma);
 }
 
+#[cfg(feature = "iw-ssim")]
+mod iw_ssim_luma {
+    use super::*;
+    property_matrix!(IwssimDeclaredLuma);
+}
+
 #[cfg(feature = "psnr-hvs-m")]
 mod psnr_hvs_m_rgb_averaged {
     use super::*;
@@ -125,6 +155,12 @@ mod psnr_hvs_m_rgb_averaged {
 mod psnr_hvs_m_luma709 {
     use super::*;
     property_matrix!(PsnrHvsMLuma);
+}
+
+#[cfg(feature = "psnr-hvs-m")]
+mod psnr_hvs_m_luma {
+    use super::*;
+    property_matrix!(PsnrHvsMDeclaredLuma);
 }
 
 #[cfg(feature = "ciede2000")]

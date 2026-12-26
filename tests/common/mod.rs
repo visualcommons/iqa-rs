@@ -271,12 +271,40 @@ pub trait Metric<F: PixelFormat> {
     const SYMMETRIC: bool;
     /// Smallest width/height the metric accepts.
     const MIN_DIM: u32;
+    /// Whether the metric scores images in `color`, rather than refusing them.
+    /// By default only sRGB, as the C++ metrics do.
+    fn supports(color: ColorSpace) -> bool {
+        is_709(color) && color.transfer() == TransferFunction::Srgb
+    }
     /// Runs the metric on borrowed images.
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64>;
     /// Runs the metric on owned images.
     fn compute(reference: &Image<F>, distorted: &Image<F>) -> iqa::Result<f64> {
         Self::compute_views(reference.into(), distorted.into())
     }
+}
+
+/// Whether `color` has the primaries the `Luma709` modes require.
+fn is_709(color: ColorSpace) -> bool {
+    color.primaries() == Primaries::BT709
+}
+
+/// Whether `color` is neither PQ nor HLG.
+fn is_sdr(color: ColorSpace) -> bool {
+    !matches!(
+        color.transfer(),
+        TransferFunction::Pq | TransferFunction::Hlg
+    )
+}
+
+/// Whether the samples of `color` are SDR and gamma-encoded, as the tables of
+/// PSNR-HVS-M assume.
+fn is_gamma_encoded_sdr(color: ColorSpace) -> bool {
+    is_sdr(color)
+        && !matches!(
+            color.transfer(),
+            TransferFunction::Linear | TransferFunction::Gamma(1.0)
+        )
 }
 
 /// PSNR in channel-pooled (`RgbAveraged`) mode.
@@ -291,6 +319,9 @@ impl<F: PixelFormat> Metric<F> for PsnrRgbAvg {
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 1;
+    fn supports(_: ColorSpace) -> bool {
+        true
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::psnr(
             reference,
@@ -312,6 +343,9 @@ impl<F: PixelFormat> Metric<F> for PsnrLuma {
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 1;
+    fn supports(color: ColorSpace) -> bool {
+        is_709(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::psnr(
             reference,
@@ -333,6 +367,9 @@ impl<F: PixelFormat> Metric<F> for SsimRgbAvg {
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
+    fn supports(_: ColorSpace) -> bool {
+        true
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::ssim(
             reference,
@@ -354,6 +391,9 @@ impl<F: PixelFormat> Metric<F> for SsimLuma {
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
+    fn supports(color: ColorSpace) -> bool {
+        is_709(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::ssim(
             reference,
@@ -377,6 +417,9 @@ impl<F: PixelFormat> Metric<F> for DssimRgbAvg {
     // DSSIM is a pure transform of SSIM, which is bit-exactly symmetric.
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
+    fn supports(_: ColorSpace) -> bool {
+        true
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::dssim(
             reference,
@@ -398,6 +441,9 @@ impl<F: PixelFormat> Metric<F> for DssimLuma {
     const HIGHER_IS_BETTER: bool = false;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
+    fn supports(color: ColorSpace) -> bool {
+        is_709(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::dssim(
             reference,
@@ -420,6 +466,9 @@ impl<F: PixelFormat> Metric<F> for MsssimRgbAvg {
     // A weighted product of bit-exactly symmetric per-scale SSIM terms.
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
+    fn supports(_: ColorSpace) -> bool {
+        true
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::msssim(
             reference,
@@ -442,6 +491,9 @@ impl<F: PixelFormat> Metric<F> for PsnrHvsMRgbAvg {
     // The masking threshold is max(reference, distorted), so it is symmetric.
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 8;
+    fn supports(color: ColorSpace) -> bool {
+        is_gamma_encoded_sdr(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::psnr_hvs_m(
             reference,
@@ -463,6 +515,9 @@ impl<F: PixelFormat> Metric<F> for MsssimLuma {
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 11;
+    fn supports(color: ColorSpace) -> bool {
+        is_709(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::msssim(
             reference,
@@ -486,6 +541,9 @@ impl<F: PixelFormat> Metric<F> for IwssimRgbAvg {
     // the arguments can change the score: it is deliberately asymmetric.
     const SYMMETRIC: bool = false;
     const MIN_DIM: u32 = 11;
+    fn supports(_: ColorSpace) -> bool {
+        true
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::iwssim(
             reference,
@@ -507,6 +565,9 @@ impl<F: PixelFormat> Metric<F> for IwssimLuma {
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = false;
     const MIN_DIM: u32 = 11;
+    fn supports(color: ColorSpace) -> bool {
+        is_709(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::iwssim(
             reference,
@@ -528,6 +589,9 @@ impl<F: PixelFormat> Metric<F> for PsnrHvsMLuma {
     const HIGHER_IS_BETTER: bool = true;
     const SYMMETRIC: bool = true;
     const MIN_DIM: u32 = 8;
+    fn supports(color: ColorSpace) -> bool {
+        is_709(color) && is_gamma_encoded_sdr(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::psnr_hvs_m(
             reference,
@@ -536,6 +600,106 @@ impl<F: PixelFormat> Metric<F> for PsnrHvsMLuma {
         )
     }
 }
+
+/// Defines a metric in its `Luma` mode, which differs from the `Luma709` one,
+/// `$base`, only in the color it accepts.
+macro_rules! declared_luma {
+    ($feature:literal, $token:ident, $base:ident, $name:literal, $supports:expr, $run:expr) => {
+        #[doc = concat!("The metric of [`", stringify!($base), "`], in its `Luma` mode.")]
+        #[cfg(feature = $feature)]
+        pub struct $token;
+
+        #[cfg(feature = $feature)]
+        impl<F: PixelFormat> Metric<F> for $token {
+            const NAME: &'static str = $name;
+            const ERROR_NAME: &'static str = <$base as Metric<F>>::ERROR_NAME;
+            const IDENTITY_SCORE: f64 = <$base as Metric<F>>::IDENTITY_SCORE;
+            const HIGHER_IS_BETTER: bool = <$base as Metric<F>>::HIGHER_IS_BETTER;
+            const SYMMETRIC: bool = <$base as Metric<F>>::SYMMETRIC;
+            const MIN_DIM: u32 = <$base as Metric<F>>::MIN_DIM;
+            fn supports(color: ColorSpace) -> bool {
+                $supports(color)
+            }
+            fn compute_views(
+                reference: ImageView<'_, F>,
+                distorted: ImageView<'_, F>,
+            ) -> iqa::Result<f64> {
+                $run(reference, distorted)
+            }
+        }
+    };
+}
+
+declared_luma!(
+    "psnr",
+    PsnrDeclaredLuma,
+    PsnrLuma,
+    "psnr (luma)",
+    |_| true,
+    |r, d| { iqa::psnr(r, d, iqa::PsnrOptions::new().with_mode(iqa::PsnrMode::Luma)) }
+);
+declared_luma!(
+    "ssim",
+    SsimDeclaredLuma,
+    SsimLuma,
+    "ssim (luma)",
+    |_| true,
+    |r, d| { iqa::ssim(r, d, iqa::SsimOptions::new().with_mode(iqa::SsimMode::Luma)) }
+);
+declared_luma!(
+    "dssim",
+    DssimDeclaredLuma,
+    DssimLuma,
+    "dssim (luma)",
+    |_| true,
+    |r, d| {
+        iqa::dssim(
+            r,
+            d,
+            iqa::DssimOptions::new().with_mode(iqa::SsimMode::Luma),
+        )
+    }
+);
+declared_luma!(
+    "ms-ssim",
+    MsssimDeclaredLuma,
+    MsssimLuma,
+    "ms-ssim (luma)",
+    |_| true,
+    |r, d| {
+        iqa::msssim(
+            r,
+            d,
+            iqa::MsssimOptions::new().with_mode(iqa::SsimMode::Luma),
+        )
+    }
+);
+declared_luma!(
+    "iw-ssim",
+    IwssimDeclaredLuma,
+    IwssimLuma,
+    "iw-ssim (luma)",
+    |_| true,
+    |r, d| {
+        iqa::iwssim(
+            r,
+            d,
+            iqa::IwssimOptions::new().with_mode(iqa::SsimMode::Luma),
+        )
+    }
+);
+declared_luma!(
+    "psnr-hvs-m",
+    PsnrHvsMDeclaredLuma,
+    PsnrHvsMLuma,
+    "psnr-hvs-m (luma)",
+    is_gamma_encoded_sdr,
+    |r, d| iqa::psnr_hvs_m(
+        r,
+        d,
+        iqa::PsnrHvsOptions::new().with_mode(iqa::PsnrHvsMode::Luma)
+    )
+);
 
 /// CIEDE2000 (mean ΔE₀₀).
 #[cfg(feature = "ciede2000")]
@@ -552,6 +716,9 @@ impl<F: PixelFormat> Metric<F> for Ciede2000 {
     const SYMMETRIC: bool = true;
     // A per-pixel metric with no windowing: it works at any size.
     const MIN_DIM: u32 = 1;
+    fn supports(color: ColorSpace) -> bool {
+        is_sdr(color)
+    }
     fn compute_views(reference: ImageView<'_, F>, distorted: ImageView<'_, F>) -> iqa::Result<f64> {
         iqa::ciede2000(reference, distorted, iqa::Ciede2000Options::default())
     }
@@ -741,28 +908,151 @@ fn check_color_mismatch<F: Fixture, M: Metric<F>>() {
     }
 }
 
-/// Every color but sRGB must be rejected, since no metric handles another yet.
+/// Every color must be either scored or refused with an error that names the
+/// metric, as [`Metric::supports`] says.
 fn check_unsupported_color<F: Fixture, M: Metric<F>>() {
     let base = F::base(24, 24);
-    let bt709 = |transfer| ColorSpace::new(Primaries::BT709, transfer).unwrap();
+    let distorted = F::distort(&base, 20.0);
+    let new = |primaries, transfer| ColorSpace::new(primaries, transfer).unwrap();
     for color in [
+        ColorSpace::SRGB,
+        ColorSpace::SRGB.with_peak_luminance(80.0).unwrap(),
         ColorSpace::DISPLAY_P3,
         ColorSpace::BT2100_PQ,
         ColorSpace::BT2100_HLG,
-        bt709(TransferFunction::Bt709),
-        bt709(TransferFunction::Gamma(2.2)),
-        bt709(TransferFunction::Linear),
+        adobe_rgb(),
+        prophoto_rgb(),
+        new(Primaries::BT2020, TransferFunction::Bt709),
+        new(Primaries::BT709, TransferFunction::Bt709),
+        new(Primaries::BT709, TransferFunction::Gamma(2.2)),
+        new(Primaries::BT709, TransferFunction::Gamma(1.0)),
+        new(Primaries::BT709, TransferFunction::Linear),
+        new(Primaries::BT709, TransferFunction::Pq),
+        new(Primaries::BT709, TransferFunction::Hlg),
     ] {
-        let img = declared_as(&base, color);
-        let result = M::compute(&img, &img);
+        // Butteraugli has its own rule for a stated luminance.
+        if M::ERROR_NAME == "Butteraugli" && color.peak_luminance() == Some(80.0) {
+            continue;
+        }
+        let result = M::compute(&declared_as(&base, color), &declared_as(&distorted, color));
+        let as_expected = match &result {
+            Ok(score) => {
+                M::supports(color)
+                    && strictly_better(M::HIGHER_IS_BETTER, M::IDENTITY_SCORE, *score)
+            }
+            Err(Error::UnsupportedColor { metric, .. }) => {
+                !M::supports(color) && *metric == M::ERROR_NAME
+            }
+            Err(_) => false,
+        };
         assert!(
-            matches!(result, Err(Error::UnsupportedColor { metric, .. }) if metric == M::ERROR_NAME),
-            "{} [{}]: {color:?} should fail with UnsupportedColor naming {}, got {result:?}",
+            as_expected,
+            "{} [{}]: {color:?} (supported: {}) gave {result:?}",
             M::NAME,
             fmt_name::<F>(),
-            M::ERROR_NAME,
+            M::supports(color),
         );
     }
+}
+
+/// Adobe RGB (1998), whose exponent is 563/256.
+pub fn adobe_rgb() -> ColorSpace {
+    let primaries =
+        Primaries::new((0.64, 0.33), (0.21, 0.71), (0.15, 0.06), (0.3127, 0.3290)).unwrap();
+    ColorSpace::new(primaries, TransferFunction::Gamma(563.0 / 256.0)).unwrap()
+}
+
+/// ProPhoto RGB without the linear toe of its curve. Its white is D50.
+pub fn prophoto_rgb() -> ColorSpace {
+    let primaries = Primaries::new(
+        (0.7347, 0.2653),
+        (0.1596, 0.8404),
+        (0.0366, 0.0001),
+        (0.3457, 0.3585),
+    )
+    .unwrap();
+    ColorSpace::new(primaries, TransferFunction::Gamma(1.8)).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// Color cases, shared by the reference tests
+// ---------------------------------------------------------------------------
+
+/// How a color case stores the 16-bit samples of its fixture.
+#[derive(Debug, Clone, Copy)]
+pub enum Store {
+    /// The top bits, as `u16` of this depth.
+    Depth(BitDepth),
+    /// `sample / 65535 * 1.25 - 0.125` as `f32`, so some leave 0 to 1.
+    Float,
+}
+
+/// `(case, color, storage)`: every depth and several primaries, each scored from
+/// the same 16-bit fixture. `COLOR_CASES` in the `scripts/gen-*-goldens.py`
+/// generators lists the same ones.
+pub fn color_cases() -> Vec<(&'static str, ColorSpace, Store)> {
+    let bt2020 = ColorSpace::new(Primaries::BT2020, TransferFunction::Bt709).unwrap();
+    vec![
+        (
+            "p3_10_bit",
+            ColorSpace::DISPLAY_P3,
+            Store::Depth(BitDepth::Ten),
+        ),
+        ("bt2020_12_bit", bt2020, Store::Depth(BitDepth::Twelve)),
+        ("adobe_16_bit", adobe_rgb(), Store::Depth(BitDepth::Sixteen)),
+        (
+            "prophoto_16_bit",
+            prophoto_rgb(),
+            Store::Depth(BitDepth::Sixteen),
+        ),
+        ("srgb_float", ColorSpace::SRGB, Store::Float),
+        ("p3_float", ColorSpace::DISPLAY_P3, Store::Float),
+    ]
+}
+
+/// Scores a pair of 16-bit RGB sample buffers as one color case, on a metric
+/// that is given as one closure for each sample type.
+pub fn score_color_case(
+    (width, height): (u32, u32),
+    pair: [&[u16]; 2],
+    (color, store): (ColorSpace, Store),
+    integer: impl Fn(&Image<Rgb16>, &Image<Rgb16>) -> iqa::Result<f64>,
+    float: impl Fn(&Image<RgbF32>, &Image<RgbF32>) -> iqa::Result<f64>,
+) -> f64 {
+    match store {
+        Store::Depth(depth) => {
+            let step = ((65_536.0 / (depth.max_value() + 1.0)) as u16).max(1);
+            let [a, b] = pair.map(|samples| {
+                let samples = samples.iter().map(|&s| s / step).collect();
+                Image::<Rgb16>::new(width, height, samples, color)
+                    .and_then(|image| image.with_bit_depth(depth))
+                    .unwrap()
+            });
+            integer(&a, &b)
+        }
+        Store::Float => {
+            let [a, b] = pair.map(|samples| {
+                let float = |&s| f32::from(s) / 65_535.0 * 1.25 - 0.125;
+                let samples = samples.iter().map(float).collect();
+                Image::<RgbF32>::new(width, height, samples, color).unwrap()
+            });
+            float(&a, &b)
+        }
+    }
+    .unwrap()
+}
+
+/// RGB samples made from one grayscale fixture: red is the plane, green the
+/// plane turned by 180 degrees, blue the plane mirrored left to right.
+pub fn planes_from_gray(width: u32, gray: &[u16]) -> Vec<u16> {
+    let width = width as usize;
+    let last = gray.len() - 1;
+    (0..gray.len())
+        .flat_map(|i| {
+            let mirrored = i / width * width + (width - 1 - i % width);
+            [gray[i], gray[last - i], gray[mirrored]]
+        })
+        .collect()
 }
 
 /// A view over a borrowed buffer must score exactly as the owned image does.
