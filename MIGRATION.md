@@ -308,6 +308,7 @@ For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 wer
 | ------------------------------- | ----------------------------------------------------- | ------------------------------------------- |
 | MS-SSIM                         | A width or height that is not divisible by 16         | 0.0006 from 176 pixels a side, 0.0021 below |
 | MS-SSIM                         | Others from 176 pixels a side, unless the score is 1  | 0.00002, always down                        |
+| IW-SSIM                         | Synthetic references, such as linear gradients        | 0.007, up or down                           |
 | SSIMULACRA2                     | Those with a pixel that is not opaque                 | 33.56 became -13.79                         |
 | Butteraugli                     | Those with a pixel that is not opaque                 | 2.26 became 46.41                           |
 | SSIM, DSSIM, IW-SSIM            | All, by rounding                                      | 0.00000000000003                            |
@@ -326,6 +327,10 @@ For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 wer
 - **Rounding** of SSIM, DSSIM, and IW-SSIM can add up to more on large, uniform images: up
   to 0.0000000005 for SSIM at 8000x6000, as measured in
   [#100](https://github.com/visualcommons/iqa-rs/pull/100).
+- **IW-SSIM** of a reference whose bands have a singular covariance, such as a linear gradient,
+  depended on rounding errors, so an image and the same one on its side could score differently.
+  It no longer does. The 0.007 was measured on gradients of 44x61 pixels. Other images keep
+  their scores.
 - **ARM:** on aarch64 CPUs with SVE, SSIMULACRA2 and Butteraugli of 1.x could give wrong scores or
   abort ([#82](https://github.com/visualcommons/iqa-rs/issues/82)). They no longer use SVE.
 
