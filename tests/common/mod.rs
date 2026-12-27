@@ -1385,13 +1385,15 @@ where
         "{name}: 8-bit samples score differently when stored as u16",
     );
 
-    // Floating-point samples are the only independent route to these depths.
+    // Floating-point samples are the only independent route to these depths. They are
+    // scaled as libjxl does it: SSIMULACRA2 tells a rounded quotient from that.
     for (step, depth, max) in [(4, BitDepth::Ten, 1023.0), (16, BitDepth::Twelve, 4095.0)] {
         let [a, b] = as_u16(step, depth);
         let score = M::compute(&a, &b).unwrap();
         let [fa, fb] = [&a, &b].map(|img| {
-            let samples = img.samples().iter().map(|&s| f32::from(s) / max).collect();
-            Image::<RgbF32>::new(32, 32, samples, color).unwrap()
+            let scale = 1.0 / max;
+            let samples = img.samples().iter().map(|&s| f32::from(s) * scale);
+            Image::<RgbF32>::new(32, 32, samples.collect(), color).unwrap()
         });
         let float = M::compute(&fa, &fb).unwrap();
         assert!(

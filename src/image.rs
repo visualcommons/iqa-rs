@@ -789,16 +789,17 @@ mod tests {
 
     #[test]
     fn native_pairs_carry_alpha_unless_all_of_it_is_opaque() {
-        let image = |alpha| Image::gray_alpha8(2, 1, vec![51, 255, 102, alpha]).unwrap();
+        const THIRD: f32 = 1.0 / 3.0;
+        let image = |alpha| Image::gray_alpha8(2, 1, vec![153, 255, 85, alpha]).unwrap();
         let native = |a, b| {
             let (a, b): (Image<_>, Image<_>) = (image(a), image(b));
             a.view().to_native_pair(b.view())
         };
-        for [a, b] in [native(255, 51), native(51, 255)] {
-            assert_eq!(a.rgb, [0.2, 0.2, 0.2, 0.4, 0.4, 0.4]);
+        for [a, b] in [native(255, 153), native(153, 255)] {
+            assert_eq!(a.rgb, [0.6, 0.6, 0.6, THIRD, THIRD, THIRD]);
             assert_eq!(b.rgb, a.rgb);
             let alpha = [a.alpha.unwrap(), b.alpha.unwrap()];
-            assert!(alpha.contains(&vec![1.0, 1.0]) && alpha.contains(&vec![1.0, 0.2]));
+            assert!(alpha.contains(&vec![1.0, 1.0]) && alpha.contains(&vec![1.0, 0.6]));
         }
         assert!(native(255, 255).iter().all(|image| image.alpha.is_none()));
 

@@ -392,8 +392,8 @@ file has, and refuses it where it would have to guess:
 - A PNG file with only a `gAMA` chunk of 1/2.2 declares a power law, not sRGB. It is therefore
   refused against a file without color data.
 - `--color srgb` takes both files to be sRGB whatever they declare, as 1.x did. To get the scores of
-  1.x, apart from the changes [above](#scores-that-change), for files with alpha, more than 8 bits, or such a PNM maximum, convert them to 8-bit RGB
-  first.
+  1.x, apart from the changes [above](#scores-that-change), for files with alpha, more than 8
+  bits, or such a PNM maximum, convert them to 8-bit RGB first.
 
 Scores of other 8-bit files without alpha in sRGB change only as listed
 [above](#scores-that-change). Examples of the others, with the files in `tests/fixtures/ssimulacra2`:
