@@ -390,6 +390,7 @@ file has, and refuses it where it would have to guess:
 | 16-bit PNG, or PNM of more than 8 bits                 | Reduced to 8 bits               | Scored at its depth                                                    |
 | PNM with a maximum below 255 that does not divide 255  | Rounded to 8 bits               | Stretched to 16 bits, which changes scores slightly                    |
 | Alpha                                                  | Dropped                         | Used by SSIMULACRA2 and Butteraugli, ignored by the others             |
+| JPEG or PNG with an orientation tag                    | Tag ignored                     | Turned as the tag says, with a note                                    |
 | Declares a color                                       | Taken to be sRGB                | Scored in that color                                                   |
 | Declares no color                                      | Taken to be sRGB                | The same, with a note                                                  |
 | The two declare different colors                       | Compared                        | **Refused**; one that declares none counts as sRGB                     |
@@ -403,9 +404,10 @@ file has, and refuses it where it would have to guess:
   refused against a file without color data.
 - `--color srgb` takes both files to be sRGB whatever they declare, as 1.x did. To get the scores of
   1.x, apart from the changes [above](#scores-that-change), for files with alpha, more than 8
-  bits, or such a PNM maximum, convert them to 8-bit RGB first.
+  bits, an orientation tag, or such a PNM maximum, convert them to 8-bit RGB without the tag
+  first.
 
-Scores of other 8-bit files without alpha in sRGB change only as listed
+Scores of other upright 8-bit files without alpha in sRGB change only as listed
 [above](#scores-that-change). Examples of the others, with the files in `tests/fixtures/ssimulacra2`:
 
 | Files                | Metric        | 1.x     | 2.0      |

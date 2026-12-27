@@ -81,8 +81,62 @@ pub struct Decoded {
     pub samples: Samples,
     pub color: Declared,
     pub full_scale: FullScale,
-    /// What the file also holds and the scores leave out, as a sentence about it.
+    /// What to know about the file, such as what it also holds and the scores leave out. A
+    /// sentence without its subject, which is the file.
     pub left_out: Option<String>,
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "tiff"))]
+impl Decoded {
+    /// Turns the image as the orientation tag of its file says (EXIF 3.0, 4.6.5.1.6). The
+    /// decoders for AVIF and JPEG XL do so on their own.
+    fn turned(mut self, orientation: u8) -> Self {
+        if !(2..=8).contains(&orientation) {
+            return self;
+        }
+        let (width, height) = (self.width as usize, self.height as usize);
+        let transposed = orientation >= 5;
+        let from_right = matches!(orientation, 2 | 3 | 7 | 8);
+        let from_bottom = matches!(orientation, 3 | 4 | 6 | 7);
+        // The stored pixel that is shown at this column and row.
+        let stored = move |column: usize, row: usize| {
+            let (x, y) = if transposed {
+                (row, column)
+            } else {
+                (column, row)
+            };
+            let x = if from_right { width - 1 - x } else { x };
+            let y = if from_bottom { height - 1 - y } else { y };
+            y * width + x
+        };
+        if transposed {
+            std::mem::swap(&mut self.width, &mut self.height);
+        }
+        let (columns, rows) = (self.width as usize, self.height as usize);
+        let channels = self.channels.count();
+        let order = (0..rows).flat_map(|row| (0..columns).map(move |column| stored(column, row)));
+        fn pick<T: Copy>(
+            samples: &[T],
+            channels: usize,
+            order: impl Iterator<Item = usize>,
+        ) -> Vec<T> {
+            order
+                .flat_map(|at| &samples[at * channels..][..channels])
+                .copied()
+                .collect()
+        }
+        self.samples = match self.samples {
+            Samples::U8(samples) => Samples::U8(pick(&samples, channels, order)),
+            Samples::U16(samples, depth) => Samples::U16(pick(&samples, channels, order), depth),
+            Samples::F32(samples) => Samples::F32(pick(&samples, channels, order)),
+        };
+        let note = "is turned as its orientation tag says";
+        self.left_out = Some(match self.left_out {
+            None => note.into(),
+            Some(other) => format!("{note}; it {other}"),
+        });
+        self
+    }
 }
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "avif", feature = "jxl"))]
@@ -211,6 +265,7 @@ mod png {
     use std::io::Cursor;
 
     use anyhow::{Context, Result, anyhow};
+    use image::metadata::Orientation;
     use iqa::{BitDepth, Channels, ColorSpace, TransferFunction};
     use png::{ColorType, Decoder, Info, Limits, Transformations};
 
@@ -243,7 +298,11 @@ mod png {
             Samples::U8(samples)
         };
         let chunks = chunks(bytes);
-        Ok(Decoded {
+        // The tag may follow the samples. They are complete, so what is damaged here is not needed.
+        let _ = reader.finish();
+        let exif = reader.info().exif_metadata.as_deref();
+        let orientation = exif.and_then(Orientation::from_exif_chunk);
+        let decoded = Decoded {
             width: frame.width,
             height: frame.height,
             channels,
@@ -252,7 +311,8 @@ mod png {
             // As written by Skia.
             left_out: gain_map_note(chunks.contains(b"gmAP")),
             full_scale: FullScale::Peak,
-        })
+        };
+        Ok(decoded.turned(orientation.map_or(1, Orientation::to_exif)))
     }
 
     /// The types of all chunks. The decoder skips a damaged color chunk without an
@@ -489,9 +549,10 @@ mod jpeg {
             None if header.icc => Declared::Unusable("its ICC profile is incomplete".into()),
             None => Declared::Nothing,
         };
+        let orientation = decoder.orientation()?.to_exif();
         let mut samples = buffer(decoder.total_bytes().try_into().ok())?;
         decoder.read_image(&mut samples)?;
-        Ok(Decoded {
+        let decoded = Decoded {
             width,
             height,
             channels,
@@ -503,7 +564,8 @@ mod jpeg {
                     .any(|name| bytes.windows(name.len()).any(|window| window == *name)),
             ),
             full_scale: FullScale::Peak,
-        })
+        };
+        Ok(decoded.turned(orientation))
     }
 
     /// What the segments before the first scan say that the decoder does not pass on.
@@ -1227,5 +1289,130 @@ mod tests {
             assert!(score(a, b, stated, Metric::Butteraugli).is_ok());
             assert!(score(a, b, ColorSpace::BT2100_PQ, Metric::Butteraugli).is_ok());
         }
+    }
+}
+
+#[cfg(all(test, feature = "png", feature = "jpeg"))]
+mod orientation_tests {
+    use image::metadata::Orientation;
+    use image::{DynamicImage, ImageFormat, RgbImage};
+
+    use super::*;
+
+    /// Exif data with only an orientation, as in an `APP1` segment after its identifier.
+    fn exif(orientation: u8) -> Vec<u8> {
+        let mut tiff = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        tiff.extend([orientation, 0, 0, 0, 0, 0, 0, 0]);
+        tiff
+    }
+
+    /// 3x2 blocks of 16 pixels, no two alike, which JPEG keeps nearly as they are.
+    fn picture() -> RgbImage {
+        RgbImage::from_fn(48, 32, |x, y| {
+            let (x, y) = ((x / 16) as u8, (y / 16) as u8);
+            [40 + 80 * x, 60 + 120 * y, 200 - 60 * x].into()
+        })
+    }
+
+    fn encoded(format: ImageFormat) -> Vec<u8> {
+        let mut file = std::io::Cursor::new(Vec::new());
+        picture().write_to(&mut file, format).unwrap();
+        file.into_inner()
+    }
+
+    /// The `image` crate turns images on its own.
+    fn expected(stored: Decoded, orientation: u8) -> (u32, u32, Vec<u8>) {
+        let Samples::U8(samples) = stored.samples else {
+            panic!("8-bit samples");
+        };
+        let image = RgbImage::from_raw(stored.width, stored.height, samples).unwrap();
+        let mut image = DynamicImage::from(image);
+        image.apply_orientation(Orientation::from_exif(orientation).unwrap());
+        (image.width(), image.height(), image.into_bytes())
+    }
+
+    /// Checks that `tagged` makes files that are shown as they should be.
+    fn check(plain: &[u8], tagged: impl Fn(u8) -> Vec<u8>) {
+        for orientation in 1..=8 {
+            let image = decode(&tagged(orientation)).unwrap();
+            assert_eq!(image.left_out.is_some(), orientation != 1, "{orientation}");
+            let Samples::U8(samples) = image.samples else {
+                panic!("8-bit samples");
+            };
+            let expected = expected(decode(plain).unwrap(), orientation);
+            assert!(
+                (image.width, image.height, samples) == expected,
+                "{orientation}"
+            );
+        }
+        // Neither is an orientation.
+        for unknown in [0, 9] {
+            let image = decode(&tagged(unknown)).unwrap();
+            assert_eq!((image.width, image.left_out), (48, None), "{unknown}");
+        }
+    }
+
+    #[test]
+    fn jpeg_files_are_turned() {
+        let plain = encoded(ImageFormat::Jpeg);
+        check(&plain, |orientation| {
+            let body = [b"Exif\0\0", &exif(orientation)[..]].concat();
+            let length = (body.len() as u16 + 2).to_be_bytes();
+            [&plain[..2], b"\xFF\xE1", &length, &body, &plain[2..]].concat()
+        });
+    }
+
+    #[test]
+    fn png_files_are_turned_wherever_the_tag_is() {
+        let plain = encoded(ImageFormat::Png);
+        let end = plain.len() - 12;
+        // After the signature and `IHDR`, or before `IEND`.
+        for at in [33, end] {
+            check(&plain, |orientation| {
+                let body = [b"eXIf", &exif(orientation)[..]].concat();
+                let length = (body.len() as u32 - 4).to_be_bytes();
+                let sum = crc(&body).to_be_bytes();
+                [&plain[..at], &length, &body, &sum, &plain[at..]].concat()
+            });
+        }
+    }
+
+    /// The checksum of PNG chunks (PNG, annex D).
+    fn crc(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(u32::MAX, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+            })
+        })
+    }
+
+    #[test]
+    #[cfg(feature = "tiff")]
+    fn tiff_files_are_turned() {
+        let tagged = |orientation| super::tiff::tests::oriented(48, 32, &picture(), orientation);
+        check(&tagged(1), tagged);
+    }
+
+    #[test]
+    fn other_samples_are_turned_too() {
+        let image = |samples| Decoded {
+            width: 2,
+            height: 1,
+            channels: Channels::GrayAlpha,
+            samples,
+            color: Declared::Nothing,
+            full_scale: FullScale::Peak,
+            left_out: Some("has more".into()),
+        };
+        let turned = image(Samples::U16(vec![1, 2, 3, 4], BitDepth::Ten)).turned(6);
+        assert_eq!((turned.width, turned.height), (1, 2));
+        assert_eq!(
+            turned.samples,
+            Samples::U16(vec![1, 2, 3, 4], BitDepth::Ten)
+        );
+        let turned = image(Samples::F32(vec![1.0, 2.0, 3.0, 4.0])).turned(3);
+        assert_eq!(turned.samples, Samples::F32(vec![3.0, 4.0, 1.0, 2.0]));
+        let note = "is turned as its orientation tag says; it has more";
+        assert_eq!(turned.left_out.as_deref(), Some(note));
     }
 }

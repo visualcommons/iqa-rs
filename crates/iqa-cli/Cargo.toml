@@ -31,7 +31,7 @@ anyhow = "1.0"
 serde_json = "1.0"
 # Decodes PNG with the chunks that state its color, which `image` does not pass on.
 png = { version = "0.18", optional = true }
-# Decodes JPEG and PNM.
+# Decodes JPEG and PNM, and reads the orientation in Exif data.
 image = { version = "0.25", default-features = false, optional = true }
 # Parses ICC profiles. `image` depends on it too.
 moxcms = { version = "0.8", default-features = false, optional = true }
@@ -54,7 +54,7 @@ jxl = { version = "0.8", default-features = false, optional = true }
 [features]
 default = ["png", "jpeg", "pnm"]
 # One per file format.
-png = ["dep:png", "dep:moxcms"]
+png = ["dep:png", "dep:image", "dep:moxcms"]
 jpeg = ["dep:image", "image/jpeg", "dep:moxcms"]
 pnm = ["dep:image", "image/pnm"]
 # Not in `default`, so that nobody builds a decoder they did not ask for.
