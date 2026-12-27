@@ -91,6 +91,10 @@ cases = {
   'texture_dist', 'texture_ref.pgm',  'texture_dist.pgm';
   'odd_rect',     'odd_rect_ref.pgm', 'odd_rect_dist.pgm';
   'sixteen_bit',  'sixteen_bit_ref.pgm', 'sixteen_bit_dist.pgm';
+  'photo_stream', '../photos/stream_ref.pgm', '../photos/stream_dist.pgm';
+  'photo_fruit', '../photos/fruit_ref.pgm', '../photos/fruit_dist.pgm';
+  'photo_flower', '../photos/flower_ref.pgm', '../photos/flower_dist.pgm';
+  'photo_stone', '../photos/stone_ref.pgm', '../photos/stone_dist.pgm';
 };
 printf('// Ponomarenko psnrhvsm.m PSNR-HVS-M, via scripts/gen-psnrhvs-goldens.sh.\n');
 printf('const GOLDENS: &[(&str, f64)] = &[\n');

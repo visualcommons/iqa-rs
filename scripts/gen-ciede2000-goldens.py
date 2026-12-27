@@ -115,6 +115,10 @@ CASES = [
     ("chroma_dist", "chroma_ref.ppm", "chroma_dist.ppm"),
     ("odd_rect", "odd_rect_ref.ppm", "odd_rect_dist.ppm"),
     ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
+    ("photo_stream", "../photos/stream_ref.ppm", "../photos/stream_dist.ppm"),
+    ("photo_fruit", "../photos/fruit_ref.ppm", "../photos/fruit_dist.ppm"),
+    ("photo_flower", "../photos/flower_ref.ppm", "../photos/flower_dist.ppm"),
+    ("photo_stone", "../photos/stone_ref.ppm", "../photos/stone_dist.ppm"),
 ]
 
 # SRGB_TO_XYZ and D65_* of src/ciede2000.rs. colour-science takes a white as

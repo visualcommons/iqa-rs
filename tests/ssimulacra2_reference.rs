@@ -52,6 +52,26 @@ const CASES: &[(&str, &str, &str)] = &[
     ("oddwidth_dist", "oddwidth_ref.ppm", "oddwidth_dist.ppm"),
     ("odd_rect", "odd_rect_ref.ppm", "odd_rect_dist.ppm"),
     ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
+    (
+        "photo_stream",
+        "../photos/stream_ref.ppm",
+        "../photos/stream_dist.ppm",
+    ),
+    (
+        "photo_fruit",
+        "../photos/fruit_ref.ppm",
+        "../photos/fruit_dist.ppm",
+    ),
+    (
+        "photo_flower",
+        "../photos/flower_ref.ppm",
+        "../photos/flower_dist.ppm",
+    ),
+    (
+        "photo_stone",
+        "../photos/stone_ref.ppm",
+        "../photos/stone_dist.ppm",
+    ),
 ];
 
 /// `(case, reference.png, distorted.png, color)`: files that declare a color, in
@@ -149,6 +169,10 @@ const GOLDENS: &[(&str, f64)] = &[
     ("linear", 36.67488300),
     ("alpha", -13.78623817),
     ("p3_alpha", -18.80655052),
+    ("photo_stream", 91.49779387),
+    ("photo_fruit", 76.93690500),
+    ("photo_flower", 80.04541886),
+    ("photo_stone", 56.41396514),
 ];
 
 /// How far a score may be from its golden, over [`CASES`] and over [`COLOR_CASES`].

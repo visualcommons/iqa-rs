@@ -35,6 +35,10 @@ const GOLDENS: &[(&str, f64, f64)] = &[
     ("hlg_800_12_bit", 9.8924856, 9.892486099842),
     ("linear_black_float", 9.2348490, 9.234848782187),
     ("dense_16_bit", 9.9853754, 9.985375782907),
+    ("photo_stream", 9.9885778, 9.988578204599),
+    ("photo_fruit", 9.7896538, 9.789653613512),
+    ("photo_flower", 9.9039421, 9.903942064109),
+    ("photo_stone", 9.6529007, 9.652900974020),
 ];
 
 /// `(primaries and curve, single precision, double precision)`: every curve with every set
@@ -206,6 +210,10 @@ fn cases() -> Vec<(&'static str, Case)> {
             case("full", black, Some(300.0), Store::Float),
         ),
         ("dense_16_bit", case("full", dense, None, sixteen)),
+        ("photo_stream", case("../photos/stream", uhd, None, eight)),
+        ("photo_fruit", case("../photos/fruit", uhd, None, eight)),
+        ("photo_flower", case("../photos/flower", uhd, None, eight)),
+        ("photo_stone", case("../photos/stone", uhd, None, eight)),
     ]
 }
 

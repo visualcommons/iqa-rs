@@ -26,15 +26,17 @@ function score = ssim(a, ref, name, range)
   score = ssim_index(extend(a), extend(ref), [0.01 0.03], window, range);
 end
 
-% The samples of a binary PPM file with 16 bits, as height x width x 3 doubles.
+% The samples of a binary PPM file, scaled to 16 bits if it has 8, as height x width x 3
+% doubles.
 function samples = read_ppm(path)
   file = fopen(path, 'r');
   assert(file >= 0, path);
   assert(strcmp(fgetl(file), 'P6'));
   header = fscanf(file, '%d', 3);
-  assert(header(3) == 65535);
+  assert(any(header(3) == [255 65535]));
   fread(file, 1);
-  samples = fread(file, Inf, 'uint16', 0, 'ieee-be');
+  type = {'uint8', 'uint16'}{1 + (header(3) == 65535)};
+  samples = fread(file, Inf, type, 0, 'ieee-be') * (65535 / header(3));
   fclose(file);
   assert(numel(samples) == 3 * header(1) * header(2));
   samples = permute(reshape(samples, 3, header(1), header(2)), [3 2 1]);
@@ -104,6 +106,10 @@ cases = {
   'bt2020_203_10_bit',    'full',  10, @(v) 203 * v.^2.4,   bt2020,   false;
   'prophoto_120_16_bit',  'full',  16, @(v) 120 * v.^1.8,   prophoto, false;
   'srgb_100_small',       'small',  8, @(v) 100 * srgb(v),  bt709,    false;
+  'photo_stream', '../photos/stream', 8, @(v) 100 * srgb(v), bt709, false;
+  'photo_fruit', '../photos/fruit', 8, @(v) 100 * srgb(v), bt709, false;
+  'photo_flower', '../photos/flower', 8, @(v) 100 * srgb(v), bt709, false;
+  'photo_stone', '../photos/stone', 8, @(v) 100 * srgb(v), bt709, false;
   'pq_gray_16_bit',       'full',  16, @pq,                 bt2020,   true;
 };
 

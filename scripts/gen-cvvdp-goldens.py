@@ -191,12 +191,13 @@ def write_fixtures():
 
 
 def read_fixture(name):
-    """The 16-bit samples of a file `write_fixtures` made."""
+    """The samples of a binary PPM, scaled to 16 bits if it has 8."""
     with open(os.path.join(FIXTURE_DIR, name), "rb") as f:
         magic, size, maximum = (f.readline() for _ in range(3))
-        assert (magic, maximum) == (b"P6\n", b"65535\n"), name
+        assert magic == b"P6\n" and maximum in (b"255\n", b"65535\n"), name
         width, height = map(int, size.split())
-        return np.frombuffer(f.read(), dtype=">u2").reshape(height, width, 3)
+        samples = np.frombuffer(f.read(), dtype=np.uint8 if maximum == b"255\n" else ">u2")
+        return samples.reshape(height, width, 3) * np.uint16(65535 // int(maximum))
 
 
 # --- Reference ----------------------------------------------------------------
@@ -268,6 +269,10 @@ CASES = [
     ("linear_black_float", "full", custom("BT.709", "linear", 300, 50, 500, 0.02, 30), 300, 0),
     # Every band there can be. The first is far above the frequencies of the table.
     ("dense_16_bit", "full", custom("BT.709", "sRGB", 200, 1e3, 0, 0.005, 5000), 1, 16),
+    ("photo_stream", "../photos/stream", named("standard_4k"), 1, 8),
+    ("photo_fruit", "../photos/fruit", named("standard_4k"), 1, 8),
+    ("photo_flower", "../photos/flower", named("standard_4k"), 1, 8),
+    ("photo_stone", "../photos/stone", named("standard_4k"), 1, 8),
 ]
 
 # Every curve with every set of primaries that both programs have the same matrix for. The

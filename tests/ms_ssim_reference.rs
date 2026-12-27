@@ -52,6 +52,26 @@ const CASES: &[(&str, &str, &str)] = &[
     ("odd_rect", "odd_rect_ref.pgm", "odd_rect_dist.pgm"),
     ("odd_deep", "odd_deep_ref.pgm", "odd_deep_dist.pgm"),
     ("sixteen_bit", "sixteen_bit_ref.pgm", "sixteen_bit_dist.pgm"),
+    (
+        "photo_stream",
+        "../photos/stream_ref.pgm",
+        "../photos/stream_dist.pgm",
+    ),
+    (
+        "photo_fruit",
+        "../photos/fruit_ref.pgm",
+        "../photos/fruit_dist.pgm",
+    ),
+    (
+        "photo_flower",
+        "../photos/flower_ref.pgm",
+        "../photos/flower_dist.pgm",
+    ),
+    (
+        "photo_stone",
+        "../photos/stone_ref.pgm",
+        "../photos/stone_dist.pgm",
+    ),
 ];
 
 /// Five-scale MS-SSIM from the reference `msssim.m`, via
@@ -65,6 +85,10 @@ const GOLDENS: &[(&str, f64)] = &[
     ("odd_rect", 0.9743022554),
     ("odd_deep", 0.9741446329),
     ("sixteen_bit", 0.9743533101),
+    ("photo_stream", 0.9995355164),
+    ("photo_fruit", 0.9981444419),
+    ("photo_flower", 0.9964704395),
+    ("photo_stone", 0.9847145871),
 ];
 
 /// `(case, Luma mode, RgbAveraged mode)` for [`color_cases`], from
