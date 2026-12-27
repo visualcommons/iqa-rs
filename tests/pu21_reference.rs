@@ -80,6 +80,22 @@ const GOLDENS: &[(&str, [f64; 3])] = &[
         [26.773561212280, 28.782901010670, 0.931487544925],
     ),
     (
+        "photo_stream",
+        [32.807344412744, 42.345843734300, 0.995180346111],
+    ),
+    (
+        "photo_fruit",
+        [26.348512015074, 31.703645053238, 0.970138746447],
+    ),
+    (
+        "photo_flower",
+        [39.068232358781, 42.160900360489, 0.973723139836],
+    ),
+    (
+        "photo_stone",
+        [26.672016249636, 28.358886943760, 0.859905509608],
+    ),
+    (
         "pq_gray_16_bit",
         [17.779499003478, 17.779499003478, 0.897390277230],
     ),
@@ -128,6 +144,10 @@ fn cases() -> Vec<(&'static str, &'static str, ColorSpace, Store)> {
         ),
         // Smaller than the window of SSIM.
         ("srgb_100_small", "small", srgb, eight),
+        ("photo_stream", "../photos/stream", srgb, eight),
+        ("photo_fruit", "../photos/fruit", srgb, eight),
+        ("photo_flower", "../photos/flower", srgb, eight),
+        ("photo_stone", "../photos/stone", srgb, eight),
     ]
 }
 

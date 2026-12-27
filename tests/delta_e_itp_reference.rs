@@ -34,6 +34,10 @@ const GOLDENS: &[(&str, f64)] = &[
     ("linear_1000_16_bit", 27.7806980433),
     ("srgb_100_float", 4.4920980211),
     ("p3_500_float", 6.1953448260),
+    ("photo_stream", 5.3944276711),
+    ("photo_fruit", 13.9597248580),
+    ("photo_flower", 3.7389652089),
+    ("photo_stone", 12.3271811310),
 ];
 
 /// The generator prints ten decimals. PQ raises to the power of 79, which magnifies
@@ -101,6 +105,30 @@ fn cases() -> Vec<(&'static str, &'static str, ColorSpace, Store)> {
             "bright",
             lit(ColorSpace::DISPLAY_P3, 500.0),
             Store::Float,
+        ),
+        (
+            "photo_stream",
+            "../photos/stream",
+            lit(ColorSpace::SRGB, 100.0),
+            eight,
+        ),
+        (
+            "photo_fruit",
+            "../photos/fruit",
+            lit(ColorSpace::SRGB, 100.0),
+            eight,
+        ),
+        (
+            "photo_flower",
+            "../photos/flower",
+            lit(ColorSpace::SRGB, 100.0),
+            eight,
+        ),
+        (
+            "photo_stone",
+            "../photos/stone",
+            lit(ColorSpace::SRGB, 100.0),
+            eight,
         ),
     ]
 }

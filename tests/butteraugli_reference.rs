@@ -49,6 +49,26 @@ const CASES: &[(&str, &str, &str)] = &[
     ("chroma_dist", "chroma_ref.ppm", "chroma_dist.ppm"),
     ("odd_rect", "odd_rect_ref.ppm", "odd_rect_dist.ppm"),
     ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
+    (
+        "photo_stream",
+        "../photos/stream_ref.ppm",
+        "../photos/stream_dist.ppm",
+    ),
+    (
+        "photo_fruit",
+        "../photos/fruit_ref.ppm",
+        "../photos/fruit_dist.ppm",
+    ),
+    (
+        "photo_flower",
+        "../photos/flower_ref.ppm",
+        "../photos/flower_dist.ppm",
+    ),
+    (
+        "photo_stone",
+        "../photos/stone_ref.ppm",
+        "../photos/stone_dist.ppm",
+    ),
 ];
 
 /// Cases in a declared color, as in `CASES`. `scripts/gen-butteraugli-goldens.sh`
@@ -106,6 +126,10 @@ const GOLDENS: &[(&str, f64)] = &[
     ("alpha", 46.398856),
     ("p3_alpha", 46.955530),
     ("pq_alpha", 116.682191),
+    ("photo_stream", 0.303401),
+    ("photo_fruit", 1.649006),
+    ("photo_flower", 0.965117),
+    ("photo_stone", 2.245625),
 ];
 
 /// How far a distance may be from its golden, over [`CASES`] and over

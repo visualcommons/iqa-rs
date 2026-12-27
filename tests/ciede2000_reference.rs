@@ -38,6 +38,26 @@ const CASES: &[(&str, &str, &str)] = &[
     ("chroma_dist", "chroma_ref.ppm", "chroma_dist.ppm"),
     ("odd_rect", "odd_rect_ref.ppm", "odd_rect_dist.ppm"),
     ("sixteen_bit", "sixteen_bit_ref.ppm", "sixteen_bit_dist.ppm"),
+    (
+        "photo_stream",
+        "../photos/stream_ref.ppm",
+        "../photos/stream_dist.ppm",
+    ),
+    (
+        "photo_fruit",
+        "../photos/fruit_ref.ppm",
+        "../photos/fruit_dist.ppm",
+    ),
+    (
+        "photo_flower",
+        "../photos/flower_ref.ppm",
+        "../photos/flower_dist.ppm",
+    ),
+    (
+        "photo_stone",
+        "../photos/stone_ref.ppm",
+        "../photos/stone_dist.ppm",
+    ),
 ];
 
 /// Mean ΔE₀₀ from `colour-science` as it ships. Its sRGB→XYZ matrix has the four
@@ -51,6 +71,10 @@ const GOLDENS: &[(&str, f64)] = &[
     ("chroma_dist", 2.9700711663),
     ("odd_rect", 3.0338749904),
     ("sixteen_bit", 3.0344845445),
+    ("photo_stream", 1.7433952725),
+    ("photo_fruit", 4.1039736415),
+    ("photo_flower", 1.7599427982),
+    ("photo_stone", 5.3070114291),
 ];
 
 /// The same `colour-science` functions given our matrix and D65 white, which
@@ -62,6 +86,10 @@ const GOLDENS_SAME_MATRIX: &[(&str, f64)] = &[
     ("chroma_dist", 2.9700202468),
     ("odd_rect", 3.0338147772),
     ("sixteen_bit", 3.0344244416),
+    ("photo_stream", 1.7433211244),
+    ("photo_fruit", 4.1037849652),
+    ("photo_flower", 1.7599436326),
+    ("photo_stone", 5.3069214174),
 ];
 
 /// Mean ΔE₀₀ from `colour-science` for [`color_cases`], which it converts with the

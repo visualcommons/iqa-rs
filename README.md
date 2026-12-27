@@ -520,6 +520,10 @@ How closely each metric is held to its reference, as the tests enforce it:
 | CVVDP       | 0.000000001 JOD                    | ColorVideoVDP 0.5.8, in double precision        | 8 to 16-bit, float, HDR, SDR   |
 | CVVDP       | 0.000002 JOD; 0.00003 for PQ       | the same, in single precision as published      | the same                       |
 
+Most fixtures are synthetic, to reach odd sizes and extreme values. For every metric in the
+table with a reference program there are also four photographs, compressed with JPEG, AVIF,
+and JPEG XL to SSIMULACRA2 scores from 56 to 91 (`scripts/gen-photo-fixtures.py`).
+
 § On CPUs with fused multiply-add: 64-bit ARM, and x86-64 with AVX2. The reference
 values come from x86-64. On ARM, compilers fuse more of the operations, which changes the
 rounding. Without fused multiply-add it differs more, and the tests allow
