@@ -337,6 +337,8 @@ For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 wer
 Recompute stored MS-SSIM scores, and those of the two C++ metrics for images with transparency,
 before you compare them with new ones.
 
+Recompute stored IW-SSIM scores too if their references are synthetic, such as linear gradients.
+
 ## Command line
 
 Every flag of 1.x still exists and has the same meaning. What `iqa-cli` reads from the files and
