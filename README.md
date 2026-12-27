@@ -647,22 +647,18 @@ content near the edges.
 CVVDP is a Rust implementation of
 [ColorVideoVDP](https://github.com/gfxdisp/ColorVideoVDP) 0.5.8 for still images.
 `tests/cvvdp_reference.rs` compares it with that code (`scripts/gen-cvvdp-goldens.py`) on
-all of its displays, on others, at every bit depth, and with every transfer function. It
-was also compared on 12,520 random pairs from 2x2 to 199x199 pixels: every transfer
-function with each of its 17 sets of primaries, on its displays and on random ones. The
+all of its displays, on others, at every bit depth, and with every transfer function. The
 original computes in single precision. Run in double precision, it gives the same scores as
-`iqa` for the primaries of BT.709, BT.2020, and Display P3: none of those 4,139 pairs
-differed by more than 0.0000000000001. As published, it differed on them by up to 0.00002,
-and by up to 0.0003 for PQ, whose decoding loses most digits. These differences remain:
+`iqa` for the primaries of BT.709, BT.2020, and Display P3, to within 0.000000001. As published,
+it differs by up to 0.000002 in these tests, and by up to 0.00003 for PQ, whose decoding loses
+most digits. These differences remain:
 
 - For other primaries, such as Adobe RGB and ProPhoto RGB, `iqa` derives the matrix to CIE
   XYZ from the chromaticities. The original has a table of matrices whose white is rounded
-  differently, which moved scores by up to 0.01 JOD in the other 8,381 pairs. Given the
-  derived matrix, it gives the same scores there too.
+  differently, which moves the scores in the tests by up to 0.00003 JOD. Given the derived
+  matrix, it gives the same scores there too.
 - `iqa` decodes `Bt709` with a power of 2.4, the display curve of BT.1886. The original
-  gives the color space it calls `BT.709` the sRGB curve. For its scores, state sRGB. On
-  186 random pairs the choice of curve moved the score by 0.03 JOD in the median and by 5
-  at most.
+  gives the color space it calls `BT.709` the sRGB curve. For its scores, state sRGB.
 - The original uses the luminance of a gray file as its two color channels as well. `iqa`
   scores gray as the same image in RGB.
 - `iqa` refuses images that do not fit the display, PQ and HLG samples outside 0 to 1, and
@@ -671,24 +667,9 @@ and by up to 0.0003 for PQ, whose decoding loses most digits. These differences 
   1001 cd/m² in a room of 3000 lux, the original multiplies zero by infinity for one and
   fails, with an `IndexError` if it is in the reference and an `AssertionError` if not.
 
-[fcvvdp](https://github.com/halidecx/fcvvdp) 0.4.1, a rewrite in C, gives other scores, by
-0.01 to 0.02 JOD in the median of small random pairs and by more than 3 at most. All of
-that is explained by what it does differently from the original: the blur for masking, the
-edges of the image, the number of bands, the frequency of the last band, rounded color
-matrices, no epsilon in powers, contrast in the darkest areas, and black added to linear
-light. With these changed to match, it agrees with `iqa` to 0.00001. `iqa` follows the
-original.
-
-`iqa::cvvdp` has not been optimized. This is the median time for a pair of 8-bit images on a Ryzen 7
-7800X3D, limited to 4 cores and with other programs running, so take it as a rough guide:
-
-| Program       | Threads | 512x512 | 1920x1080 |
-| ------------- | ------- | ------- | --------- |
-| `iqa`         | 1       | 0.12 s  | 0.99 s    |
-| fcvvdp, AVX2  | 1       | 0.08 s  | 0.59 s    |
-| fcvvdp, AVX2  | 4       | 0.07 s  | 0.38 s    |
-| ColorVideoVDP | 1       | 0.33 s  | 3.59 s    |
-| ColorVideoVDP | 4       | 0.21 s  | 1.57 s    |
+[fcvvdp](https://github.com/halidecx/fcvvdp), is a rewrite in C. `iqa` follows the
+original and is not compared with it, so do not mix their scores. `iqa::cvvdp` has not been
+optimized.
 
 DSSIM is `(1 - SSIM) / 2` and nothing else, so its reference is SSIM's:
 `tests/dssim.rs` checks bit for bit that `iqa::dssim` is that transform of
@@ -698,18 +679,14 @@ PSNR has a closed form, so it is pinned to the definition itself rather than to
 an external tool: `tests/psnr.rs` checks `iqa::psnr` against
 `10·log10(MAX²/MSE)` for hand-computed errors, and pins the
 Rec.709 luma weights (`0.2126 / 0.7152 / 0.0722`) by distorting every channel at
-once. A closed form is an exact oracle, and the suite's *completeness* is proven
-by mutation testing — `just mutants-psnr` reports every mutant of `src/psnr.rs`
-caught, and `just mutants-model` every mutant of `src/image.rs` and
-`src/color.rs`, which holds the luma weights — so a green run leaves no untested path. See
-[Mutation testing](#mutation-testing).
+once. How complete such tests are can be checked with
+[mutation testing](CONTRIBUTING.md#mutation-testing).
 
 SSIM is pinned by the authors' code and by a second implementation, both in
 `tests/ssim_reference.rs`. The first is Wang et al.'s `ssim_index.m`, run on
 committed grayscale fixtures (`scripts/gen-ssim-goldens.sh`, via Octave). It takes
 one plane, so a second implementation, derived from the textbook definition,
-covers the color modes at every bit depth, down to a single window. `just
-mutants-ssim` confirms every mutant of `src/ssim.rs` is caught.
+covers the color modes at every bit depth, down to a single window.
 
 The generators take their references at a pinned checksum or commit, check it on
 every run, and refuse anything else. They run by hand, not in CI, which only
@@ -859,143 +836,6 @@ Either way, build or test with the feature enabled:
 cargo test --features ssimulacra2,butteraugli
 ```
 
-## Development
+## Contributing
 
-It is important that development velocity is maintained regardless of project complexity. Unit tests for all contributions are expected, especially for platform-specific behaviours!
-
-### Setup
-
-Install [lefthook](https://github.com/evilmartians/lefthook) and activate the pre-commit and pre-push hooks:
-
-```sh
-# macOS / Homebrew
-brew install lefthook
-
-# Linux (Homebrew on Linux)
-brew install lefthook
-
-# via cargo
-cargo install lefthook
-
-# then install the hooks
-lefthook install
-```
-
-The pre-commit hook formats the code, applies the fixes of `cargo clippy`, and fails if
-that changed a file. The pre-push hook checks both again and runs `just test`.
-
-### Checking size
-
-`just size` builds the library under every unique feature combination and prints
-the compiled footprint of each, plus the published-crate size. It also enforces
-that the C++ FFI **compiles away cleanly**: every pure-Rust combo must
-link zero native code and pull neither `cc` nor `pkg-config` into its build
-graph. A violation exits non-zero. The same check runs weekly (and on any PR that
-touches `Cargo.toml`, `build.rs`, `third_party/`, or the script) via the `Size`
-workflow, which posts the size table to the run summary.
-
-### Mutation testing
-
-The metric test suites are validated for *completeness* with
-[`cargo-mutants`](https://github.com/sourcefrog/cargo-mutants): it compiles many
-deliberately broken copies of a metric and checks the suite rejects each one. A
-surviving (`MISSED`) mutant is a hole — a line the tests do not actually pin. The
-bar is **zero survivors**, except the genuinely equivalent mutants documented
-with their justification in `.cargo/mutants.toml`.
-
-```sh
-cargo install cargo-mutants   # once
-just mutants                  # the image model, PSNR, SSIM, DSSIM
-just mutants-sweep            # the remaining metrics (slow: rebuilds vendored C/C++)
-```
-
-Features are scoped per metric so each run rebuilds only what its metric needs.
-`cargo-mutants` is a developer tool, run on demand rather than in CI, and is not a crate
-dependency, so it has no effect on the published crate.
-
-### Releasing
-
-Releases are automated with [release-plz](https://release-plz.dev) and driven by
-[Conventional Commits](https://www.conventionalcommits.org): the commit messages
-landed on `master` decide the next version number and fill in `CHANGELOG.md`.
-
-#### How release-plz picks the next version
-
-release-plz scans every commit landed since the last release tag, maps each to a
-bump from its Conventional Commit type, and applies the **largest** bump any one
-of them implies. The version in the open release PR therefore reflects everything
-accumulated on `master` since the last release, and rises as more commits land.
-
-Now that the API is finalized the crate is `≥ 1.0.0`, so the standard SemVer
-mapping applies — a breaking change bumps the *major* slot:
-
-| Highest-ranked commit on `master`           | Bump once `≥ 1.0.0`         |
-| ------------------------------------------- | --------------------------- |
-| `feat!:` / `fix!:` / any `BREAKING CHANGE:` | major (`1.2.0 → 2.0.0`)     |
-| `feat:`                                     | minor (`1.2.0 → 1.3.0`)     |
-| `fix:`                                      | patch (`1.2.0 → 1.2.1`)     |
-| `docs:`, `chore:`, `test:`, `refactor:`, …  | patch (`1.2.0 → 1.2.1`)     |
-
-The `1.0.0` major bump was a deliberate one-time promotion (the `0.x → 1.x` step
-is never produced by Conventional Commits alone, since under Cargo's pre-1.0
-rules the *minor* slot played the role of "major"). The minor was carried over
-unchanged, so `0.2.0` became `1.2.0`.
-
-To cut a release:
-
-1. Land changes on `master` with Conventional Commit messages (`feat:`, `fix:`,
-   `refactor!:`, ...).
-2. release-plz maintains an open **release PR** that bumps the version in
-   `Cargo.toml`, updates `CHANGELOG.md`, and refreshes `Cargo.lock`. Review it as
-   you would any other PR.
-3. **Merge the release PR.** The release workflow then runs the full CI suite on
-   the merged commit and builds the [`iqa-cli` archives](#prebuilt-binaries).
-   Once all of that succeeds, release-plz publishes both crates to crates.io, and
-   gives each a git tag (`iqa-vX.Y.Z` and `iqa-cli-vX.Y.Z`) and a GitHub release.
-4. The workflow signs a build provenance attestation for the archives and attaches
-   them to the `iqa-cli` release.
-
-If any CI job or archive fails, is cancelled, or never gets a runner, the release job is
-skipped and nothing is published. To recover, re-run the failed jobs of that
-Release-plz workflow run, or land a fix on `master`: every push there runs the
-workflow again, and it publishes any version that is not yet on crates.io.
-
-The release PR can be squashed or merged with a merge commit. After a merge commit,
-release-plz publishes and tags the last commit of the PR, while the archives are built
-from the merge commit. If the two do not have the same files, because `master` had changes
-that the PR lacked, `Plan binaries` fails and nothing is published. A re-run
-fails too: land another change on `master`, and the version is published from there.
-
-If attaching the archives fails, the crates are already published. Re-run the failed jobs:
-that uploads the same archives again. Re-running all jobs works too, and builds them anew.
-A release that already has its `SHA256SUMS` is never changed. Do this in the run that
-published the release (after a merge commit, the run of the merge commit), because later
-pushes do not touch a release made from an earlier commit.
-
-If `iqa-cli` is on crates.io but has no tag or GitHub release, release-plz does not create them
-any more, and `Attach binaries` fails after every later push. Create them at the commit
-that the crate was published from, which the crate itself names, and not at the latest one. Then
-re-run the failed jobs of the run that published it, which GitHub allows for 30 days. That
-is the run of the commit that merged the PR, and not always of the published commit:
-
-```sh
-version=2.0.0
-commit=$(curl -sSf "https://static.crates.io/crates/iqa-cli/iqa-cli-$version.crate" |
-  tar -xzO "iqa-cli-$version/.cargo_vcs_info.json" | jq -r .git.sha1)
-gh release create "iqa-cli-v$version" --target "$commit" --title "iqa-cli-v$version" --notes ""
-merge=$(gh api "repos/visualcommons/iqa-rs/commits/$commit/pulls" --jq '.[0].merge_commit_sha // empty')
-gh run list --workflow release-plz.yml --commit "${merge:-$commit}"    # prints the ID of the run
-gh run rerun RUN_ID --failed
-```
-
-The [`Release binaries`](.github/workflows/release-binaries.yml) workflow builds and runs all
-five archives on pull requests that change how they are built. It publishes nothing.
-
-Publishing authenticates with crates.io
-[trusted publishing](https://crates.io/docs/trusted-publishing) over OIDC, so no
-registry token is stored in the repository. The workflow lives in
-[`.github/workflows/release-plz.yml`](.github/workflows/release-plz.yml).
-
-`0.1.0` was published by hand to bootstrap the crate — trusted publishing can
-only be configured once a crate already exists on crates.io. Every release after
-it is automated: merge the release PR, and it publishes once CI passes.
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the setup, the checks, and how releases are made.
