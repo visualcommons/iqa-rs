@@ -311,7 +311,8 @@ For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 wer
 | SSIMULACRA2                     | Those with a pixel that is not opaque                 | 33.56 became -13.79                         |
 | Butteraugli                     | Those with a pixel that is not opaque                 | 2.26 became 46.41                           |
 | SSIM, DSSIM, IW-SSIM            | All, by rounding                                      | 0.00000000000003                            |
-| SSIMULACRA2, Butteraugli        | Opaque ones                                           | None on x86-64, but see ARM below           |
+| SSIMULACRA2                     | Others with 8-bit or 16-bit samples                   | 0.07, up or down                            |
+| Butteraugli                     | Others with 8-bit or 16-bit samples                   | 0.00002                                     |
 | PSNR, PSNR-HVS-M, CIEDE2000     | None                                                  | None                                        |
 
 - **MS-SSIM** now matches the authors' `msssim.m`. It halves the image up to four times. Where a
@@ -320,8 +321,12 @@ For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 wer
   From 176 pixels a side it also uses the published weights as they are, which sum to 1.0001.
   That alone lowers a score by less than 0.00004.
   [`tests/ms_ssim_reference.rs`](tests/ms_ssim_reference.rs) compares it with `msssim.m`.
+- **SSIMULACRA2 and Butteraugli** now give the scores of their reference tools. 1.x turned an
+  integer sample into a floating-point one with slightly different rounding, which SSIMULACRA2
+  amplifies. 0.07 was measured between two nearly uniform images that score 92.4. The same content
+  at 8 and at 16 bits can now score differently, by 0.05 for one pair, as it does in the tools.
 - **Alpha:** 1.x ignored it. SSIMULACRA2 and Butteraugli now blend the images with a dark and a
-  bright background, as their reference tools do. To get the old score, drop the alpha channel and
+  bright background, as their reference tools do. To score the color alone, drop the alpha channel and
   use `Image::srgb8`. The other metrics still ignore alpha.
 - **Rounding** of SSIM, DSSIM, and IW-SSIM can add up to more on large, uniform images: up
   to 0.0000000005 for SSIM at 8000x6000, as measured in
@@ -329,8 +334,8 @@ For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 wer
 - **ARM:** on aarch64 CPUs with SVE, SSIMULACRA2 and Butteraugli of 1.x could give wrong scores or
   abort ([#82](https://github.com/visualcommons/iqa-rs/issues/82)). They no longer use SVE.
 
-Recompute stored MS-SSIM scores, and those of the two C++ metrics for images with transparency,
-before you compare them with new ones.
+Recompute stored MS-SSIM and SSIMULACRA2 scores, and Butteraugli distances of images with
+transparency, before you compare them with new ones.
 
 ## Command line
 
@@ -387,8 +392,8 @@ file has, and refuses it where it would have to guess:
 - A PNG file with only a `gAMA` chunk of 1/2.2 declares a power law, not sRGB. It is therefore
   refused against a file without color data.
 - `--color srgb` takes both files to be sRGB whatever they declare, as 1.x did. To get the scores of
-  1.x for files with alpha, more than 8 bits, or such a PNM maximum, convert them to 8-bit RGB
-  first.
+  1.x, apart from the changes [above](#scores-that-change), for files with alpha, more than 8
+  bits, or such a PNM maximum, convert them to 8-bit RGB first.
 
 Scores of other 8-bit files without alpha in sRGB change only as listed
 [above](#scores-that-change). Examples of the others, with the files in `tests/fixtures/ssimulacra2`:
@@ -396,8 +401,8 @@ Scores of other 8-bit files without alpha in sRGB change only as listed
 | Files                | Metric        | 1.x     | 2.0      |
 | -------------------- | ------------- | ------- | -------- |
 | `sixteen_bit_*.ppm`  | `psnr`        | 28.2875 | 28.2847  |
-| `sixteen_bit_*.ppm`  | `ssimulacra2` | 33.5409 | 33.5391  |
-| `p3_*.png`           | `ssimulacra2` | 33.5567 | 29.1194  |
-| `alpha_*.png`        | `ssimulacra2` | 33.5567 | -13.7896 |
+| `sixteen_bit_*.ppm`  | `ssimulacra2` | 33.5409 | 33.5404  |
+| `p3_*.png`           | `ssimulacra2` | 33.5567 | 29.1199  |
+| `alpha_*.png`        | `ssimulacra2` | 33.5567 | -13.7862 |
 
 The [README](README.md#what-the-files-declare) has the full rules, the new formats, and the new flags.
