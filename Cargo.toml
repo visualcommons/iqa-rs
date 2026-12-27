@@ -15,8 +15,8 @@ name = "iqa"
 version.workspace = true
 edition = "2024"
 description = "A single, ergonomic API over the patchwork of visual quality assessment metrics in the Rust ecosystem."
-# Does not cover third-party code. That includes the opt-in `psnr-hvs-m` feature,
-# whose license restricts commercial use. Tools that read only this field cannot
+# Does not cover third-party code. That includes the opt-in features `psnr-hvs-m`,
+# whose license restricts commercial use, and `iw-ssim`, whose original has none. Tools that read only this field cannot
 # tell, so the README and THIRD-PARTY-NOTICES.md have to say it.
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/visualcommons/iqa-rs"
@@ -59,7 +59,7 @@ exclude = [
 # Depend on iqa with `default-features = false` and opt into exactly the metrics
 # you need to keep the build pure-Rust (see the README).
 default = ["full", "vendored-lcms2"]
-full = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli"]
+full = ["psnr", "ssim", "dssim", "ms-ssim", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli"]
 psnr = []
 ssim = []
 # PSNR-HVS-M (Ponomarenko et al. 2007): DCT-domain PSNR with a contrast-
@@ -90,6 +90,8 @@ ms-ssim = ["ssim"]
 # Information content weighted SSIM (Wang & Li 2011). Pure Rust; a Laplacian-
 # pyramid extension of MS-SSIM that pools `ssim`'s contrast-structure maps by a
 # Gaussian-Scale-Mixture information weight, so it enables `ssim`.
+# Not in `default` or `full`: part of it is a port of code that its authors publish
+# without a license (see THIRD-PARTY-NOTICES.md). No other feature may enable it.
 iw-ssim = ["ssim"]
 ssimulacra2 = ["dep:cc"]
 # Butteraugli, also bound to vendored libjxl C++; shares the native build (and
@@ -132,7 +134,7 @@ gamut-tiff = "2.0"
 
 [[example]]
 name = "compare"
-required-features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli"]
+required-features = ["psnr", "ssim", "dssim", "ms-ssim", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli"]
 
 # Prints a table of its own, so it does not use the standard harness.
 [[bench]]

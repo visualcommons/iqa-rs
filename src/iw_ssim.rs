@@ -27,6 +27,12 @@
 //! Scores lie in `(-1, 1]`, higher is better, and pixel-identical images score
 //! exactly `1.0`.
 //!
+//! # License
+//!
+//! The information-content weighting is a port of the authors' `info_content_weight_map.m`,
+//! which they publish without a license. The `iw-ssim` feature is therefore not in `default`
+//! or `full`. See `THIRD-PARTY-NOTICES.md`.
+//!
 //! # Scale count
 //!
 //! The canonical metric uses five scales, which the reference requires an image

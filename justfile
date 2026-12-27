@@ -10,26 +10,26 @@ format:
 format-check:
     cargo fmt --check
 
-# The recipes below name `psnr-hvs-m` because the default features leave it out.
+# The recipes below name `psnr-hvs-m` and `iw-ssim` because the default features leave them out.
 
 # Run the linter
 lint:
-    cargo clippy --features psnr-hvs-m -- -D warnings
+    cargo clippy --features psnr-hvs-m,iw-ssim -- -D warnings
 
 # Run the linter and apply fixes
 lint-fix:
-    cargo clippy --fix --features psnr-hvs-m --allow-dirty --allow-staged
+    cargo clippy --fix --features psnr-hvs-m,iw-ssim --allow-dirty --allow-staged
 
 # Run the test suite. The examples in README.md and MIGRATION.md need `gamut-core-4`.
 test:
-    cargo test --features psnr-hvs-m,gamut-core-4
+    cargo test --features psnr-hvs-m,iw-ssim,gamut-core-4
 
 # Build the documentation as docs.rs does and deny warnings. Then look for broken links in
 # that of private items and of iqa-cli too.
 doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4
-    RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --document-private-items --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items -p iqa-cli --features psnr-hvs-m,tiff,exr,avif,jxl
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features full,psnr-hvs-m,iw-ssim,vendored-lcms2,gamut-core-4
+    RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --document-private-items --no-default-features --features full,psnr-hvs-m,iw-ssim,vendored-lcms2,gamut-core-4
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items -p iqa-cli --features psnr-hvs-m,iw-ssim,tiff,exr,avif,jxl
 
 # Measure the time and peak memory of SSIM, MS-SSIM and IW-SSIM on large images.
 # Options: `--metric NAME`, `--megapixels 1,4,16,100`, `--runs 3`.
@@ -38,7 +38,7 @@ bench *args:
 
 # Generate a code coverage report
 coverage:
-    cargo llvm-cov --features psnr-hvs-m
+    cargo llvm-cov --features psnr-hvs-m,iw-ssim
 
 # Measure compiled size per feature combo and verify the FFI compiles away
 size:

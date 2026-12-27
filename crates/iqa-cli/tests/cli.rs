@@ -370,11 +370,11 @@ fn one_refusal_does_not_discard_the_other_scores() {
     let all = files.run(&reference, &distorted, &[]);
     assert!(all.success, "{}", all.stderr);
     let scores = all.json.as_object().unwrap();
-    assert_eq!(
-        scores.contains_key("psnr-hvs-m"),
-        cfg!(feature = "psnr-hvs-m")
-    );
-    assert_eq!(scores.len(), 12 + usize::from(cfg!(feature = "psnr-hvs-m")));
+    for (metric, built, _) in OPT_IN {
+        assert_eq!(scores.contains_key(metric), built, "{metric}");
+    }
+    let opt_in = OPT_IN.iter().filter(|(_, built, _)| *built).count();
+    assert_eq!(scores.len(), 11 + opt_in);
     for (metric, score) in scores {
         if refused.contains(&metric.as_str()) {
             let reason = score["error"].as_str().unwrap();
@@ -391,30 +391,40 @@ fn one_refusal_does_not_discard_the_other_scores() {
     assert_eq!(named.stderr, "error: not scored: ssimulacra2\n");
 }
 
-/// Its license is why the metric is missing, so the error has to say that.
-#[test]
-#[cfg(not(feature = "psnr-hvs-m"))]
-fn psnr_hvs_m_says_why_it_is_not_built() {
-    let files = Files::new("not-built");
-    let image = shared("p3_ref.png");
-    let output = files.run(&image, &image, &["-m", "psnr,psnr-hvs-m"]);
-    assert!(!output.success);
-    assert_eq!(output.json["psnr"], "Infinity");
-    let reason = output.json["psnr-hvs-m"]["error"].as_str().unwrap();
-    for part in ["license", "commercial", "`psnr-hvs-m` feature"] {
-        assert!(reason.contains(part), "{part} missing from: {reason}");
-    }
-    assert!(output.stderr.ends_with("error: not scored: psnr-hvs-m\n"));
-}
+/// The metrics that are not built by default, whether they are here, and what the error has
+/// to say where they are not: that the reason is a license.
+const OPT_IN: [(&str, bool, &[&str]); 2] = [
+    (
+        "psnr-hvs-m",
+        cfg!(feature = "psnr-hvs-m"),
+        &["license", "commercial", "`psnr-hvs-m` feature"],
+    ),
+    (
+        "iw-ssim",
+        cfg!(feature = "iw-ssim"),
+        &["without a license", "`iw-ssim` feature"],
+    ),
+];
 
 #[test]
-#[cfg(feature = "psnr-hvs-m")]
-fn psnr_hvs_m_is_scored_when_it_is_built() {
-    let files = Files::new("built");
+fn opt_in_metrics_are_scored_or_say_why_they_are_not_built() {
+    let files = Files::new("opt-in");
     let [reference, distorted] = ["p3_ref.png", "p3_dist.png"].map(shared);
-    let output = files.run(&reference, &distorted, &["-m", "psnr-hvs-m"]);
-    assert!(output.success, "{}", output.stderr);
-    assert!(output.json["psnr-hvs-m"].is_f64(), "{}", output.json);
+    for (metric, built, parts) in OPT_IN {
+        let output = files.run(&reference, &distorted, &["-m", &format!("psnr,{metric}")]);
+        assert_eq!(output.success, built, "{metric}: {}", output.stderr);
+        assert!(output.json["psnr"].is_f64(), "{}", output.json);
+        if built {
+            assert!(output.json[metric].is_f64(), "{}", output.json);
+            continue;
+        }
+        let reason = output.json[metric]["error"].as_str().unwrap();
+        for part in parts {
+            assert!(reason.contains(part), "{part} missing from: {reason}");
+        }
+        let error = format!("error: not scored: {metric}\n");
+        assert!(output.stderr.ends_with(&error), "{}", output.stderr);
+    }
 }
 
 #[test]

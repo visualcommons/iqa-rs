@@ -1,9 +1,10 @@
 # Third-Party Notices
 
 The `iqa` crate itself is licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT` and
-`LICENSE-APACHE`), with one exception: the `psnr-hvs-m` feature, which is off by default,
-is a port of code that may not be the basis of a commercial product without its authors'
-permission. See [PSNR-HVS-M](#psnr-hvs-m-psnrhvsmm) below.
+`LICENSE-APACHE`), with two exceptions, both off by default. The `psnr-hvs-m` feature is a
+port of code that may not be the basis of a commercial product without its authors'
+permission; see [PSNR-HVS-M](#psnr-hvs-m-psnrhvsmm) below. Part of the `iw-ssim` feature is a
+port of code published without a license; see [IW-SSIM](#iw-ssim-info_content_weight_mapm).
 
 When built with the `ssimulacra2` and/or `butteraugli` features (both on by default), `iqa`
 compiles and statically links vendored native C/C++ libraries. The published crate therefore
@@ -18,7 +19,8 @@ The full, verbatim license text of each component ships alongside its sources un
 none of this native code.
 `iw-ssim` does contain Rust code ported from matlabPyrTools, `pu21` code ported from PU21,
 `cvvdp` code and data from ColorVideoVDP, and `psnr-hvs-m` code ported from `psnrhvsm.m`;
-their full notices are in the last four entries below.
+their full notices are in the entries below. Another part of `iw-ssim` is ported from code
+without a license, as its entry says.
 
 > Note: the lcms2 submodule also contains GPL-3.0 plugins and IJG-licensed utilities, but
 > these are excluded from the published package (`Cargo.toml` `exclude`) and are never
@@ -100,7 +102,7 @@ Copyright (c) 2023 Marti Maria Saguer
 
 ## matlabPyrTools
 
-The Laplacian pyramid in `src/iw_ssim.rs` (the `iw-ssim` feature, on by default) is a Rust port
+The Laplacian pyramid in `src/iw_ssim.rs` (the `iw-ssim` feature, off by default) is a Rust port
 of `buildLpyr` and the filter and edge handling it uses. No matlabPyrTools source file is
 bundled, so the full license text is reproduced here.
 
@@ -206,6 +208,19 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## IW-SSIM (info_content_weight_map.m)
+
+The information-content weighting in `src/iw_ssim.rs` (the `iw-ssim` feature, **off by
+default**) is a Rust port of `info_content_weight_map.m` by Zhou Wang and Qiang Li. The file
+itself is not bundled.
+
+**It has no license.** Neither the archive it is published in nor the files inside state any
+terms, so nothing grants permission to copy or adapt it. Builds without the feature contain
+none of this code. The published source package does contain it.
+
+- Upstream: <https://ece.uwaterloo.ca/~z70wang/research/iwssim/>
+- License: none stated
 
 ## PSNR-HVS-M (psnrhvsm.m)
 

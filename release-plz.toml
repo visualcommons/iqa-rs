@@ -14,4 +14,4 @@ name = "iqa"
 # backends is the baseline, the list still keeps the release PR job free of a
 # system lcms2; a feature outside `full` has to be added here to be checked. One
 # that the baseline does not have yet is skipped there, with a warning.
-semver_check_features = [["full", "psnr-hvs-m", "vendored-lcms2", "gamut-core-4"]]
+semver_check_features = [["full", "psnr-hvs-m", "iw-ssim", "vendored-lcms2", "gamut-core-4"]]

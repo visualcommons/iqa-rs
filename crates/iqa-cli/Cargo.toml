@@ -22,7 +22,7 @@ required-features = ["png", "jpeg", "pnm"]
 [dependencies]
 # All metric math comes from the iqa crate; this CLI only decodes inputs and
 # serializes results. iqa's default features enable every metric except
-# PSNR-HVS-M, and build lcms2 from source (vendored-lcms2) — so no system lcms2 is
+# PSNR-HVS-M and IW-SSIM, and build lcms2 from source (vendored-lcms2) — so no system lcms2 is
 # required. The path/version come from `[workspace.dependencies]` in the
 # root Cargo.toml, which is the single place to bump the published version.
 iqa = { workspace = true }
@@ -65,6 +65,9 @@ jxl = ["dep:gamut-jxl", "dep:gamut-core", "dep:jxl", "dep:moxcms"]
 # The PSNR-HVS-M metric. Not a default because its license restricts commercial use;
 # see the README and THIRD-PARTY-NOTICES.md.
 psnr-hvs-m = ["iqa/psnr-hvs-m"]
+# The IW-SSIM metric. Not a default because part of the original has no license; see the
+# same places.
+iw-ssim = ["iqa/iw-ssim"]
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

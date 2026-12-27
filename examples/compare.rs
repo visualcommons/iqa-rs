@@ -6,8 +6,8 @@
 //! cargo run --release --example compare -- reference.png distorted.jpg
 //! ```
 //!
-//! Add `--features psnr-hvs-m` to include PSNR-HVS-M. It is not on by default because
-//! its license restricts commercial use.
+//! Add `--features psnr-hvs-m,iw-ssim` to include PSNR-HVS-M and IW-SSIM. They are not on by
+//! default because of the licensing of the code they are ported from.
 //!
 //! `iqa` deliberately does not decode image formats; that one job is left
 //! to the caller. This example shows the whole pipeline: the `image` crate
@@ -90,6 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         iqa::msssim(&reference, &distorted, iqa::MsssimOptions::default()),
         "    (1.0 = identical)",
     );
+    #[cfg(feature = "iw-ssim")]
     report(
         "IW-SSIM (RGB-averaged)",
         iqa::iwssim(&reference, &distorted, iqa::IwssimOptions::default()),

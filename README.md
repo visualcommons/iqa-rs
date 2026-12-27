@@ -23,7 +23,8 @@ cargo add iqa
 ```
 
 This pulls in every metric except PSNR-HVS-M, whose license
-[restricts commercial use](#license-of-psnr-hvs-m). Some (such as `ssimulacra2`)
+[restricts commercial use](#license-of-psnr-hvs-m), and IW-SSIM, part of which
+[has no license](#license-of-iw-ssim). Some (such as `ssimulacra2`)
 compile vendored C/C++ and therefore need a C++ toolchain — but no system
 libraries: `lcms2` is vendored and built from source by default. See
 [Cargo features](#cargo-features) for the details. For a pure-Rust build with no
@@ -68,10 +69,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // MS-SSIM — pure Rust; multi-scale SSIM, 1.0 = identical.
     let msssim = iqa::msssim(&reference, &distorted, iqa::MsssimOptions::default())?;
     println!("MS-SSIM:     {msssim:.3}");
-
-    // IW-SSIM — pure Rust; information-weighted SSIM, 1.0 = identical.
-    let iwssim = iqa::iwssim(&reference, &distorted, iqa::IwssimOptions::default())?;
-    println!("IW-SSIM:     {iwssim:.3}");
 
     // CIEDE2000 — pure Rust; mean ΔE₀₀ color difference, 0.0 = identical, lower is better.
     let ciede2000 = iqa::ciede2000(&reference, &distorted, iqa::Ciede2000Options::default())?;
@@ -212,7 +209,7 @@ iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 
 To run it without building it, see [Prebuilt binaries](#prebuilt-binaries).
 
-The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
+The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `ciede2000`,
 `delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `cvvdp`, `ssimulacra2`, and `butteraugli`. With no `--metric`, every available metric is
 computed; `--list-metrics` prints them and each metric's direction.
 
@@ -225,7 +222,8 @@ cargo install iqa-cli --features tiff,exr,avif,jxl
 
 `psnr-hvs-m` is available only if `iqa-cli` is installed with `--features psnr-hvs-m`,
 because its license [restricts commercial use](#license-of-psnr-hvs-m). Naming it in
-`--metric` otherwise gives an error that says so.
+`--metric` otherwise gives an error that says so. The same holds for `iw-ssim`, because
+part of the original [has no license](#license-of-iw-ssim).
 
 | In place of a number      | Meaning                                                             |
 | ------------------------- | ------------------------------------------------------------------- |
@@ -684,7 +682,7 @@ Each metric is gated behind its own Cargo feature:
 | `ssim`           | yes     | Native Rust; no system dependencies.                                                                               |
 | `dssim`          | yes     | Native Rust; structural dissimilarity `(1 - SSIM) / 2`. Enables `ssim`.                                            |
 | `ms-ssim`        | yes     | Native Rust; multi-scale SSIM over an image pyramid. Enables `ssim`.                                               |
-| `iw-ssim`        | yes     | Native Rust; information content weighted SSIM over a Laplacian pyramid. Enables `ssim`.                           |
+| `iw-ssim`        | **no**  | Native Rust; information content weighted SSIM. Enables `ssim`. **Part of the original has no license**, see below. |
 | `psnr-hvs-m`     | **no**  | Native Rust; DCT-domain PSNR with a CSF and contrast masking. **License restricts commercial use**, see below.     |
 | `ciede2000`      | yes     | Native Rust; CIEDE2000 (ΔE₀₀) mean color difference in CIELAB (D65).                                                |
 | `delta-e-itp`    | yes     | Native Rust; ΔE ITP (ITU-R BT.2124) mean color difference for HDR and SDR.                                         |
@@ -696,7 +694,7 @@ Each metric is gated behind its own Cargo feature:
 | `system-lcms2`   | no      | Links a system `lcms2` via `pkg-config` instead. Wins when `vendored-lcms2` is also enabled.                       |
 | `gamut-core-4`   | no      | Converts images and color of `gamut-core` 4.x, see [below](#images-from-gamut-decoders).                           |
 
-**Every metric except `psnr-hvs-m` is enabled by default for convenience** —
+**Every metric except `psnr-hvs-m` and `iw-ssim` is enabled by default for convenience** —
 `cargo add iqa` gets you the rest. Some metrics (such as `ssimulacra2`) bind native C/C++
 code and therefore need a C++ toolchain to build, but
 [no system libraries](#building-the-c-metrics-ssimulacra2-butteraugli).
@@ -741,6 +739,13 @@ fn psnr_of_tiffs(reference: &[u8], distorted: &[u8]) -> Result<f64, Box<dyn std:
   `full_range` to `true` first.
 - The feature names the major version of `gamut-core`, whose types are in the API. A later
   major will get a feature of its own.
+
+### License of IW-SSIM
+
+The weighting of IW-SSIM is a port of the authors' `info_content_weight_map.m`, which they
+publish without a license. Nothing therefore grants permission to use it, and `iw-ssim` is in
+neither `default` nor `full`. As with `psnr-hvs-m` below, license scanners may not report
+this, and the source is in the published `iqa` package even when the feature is off.
 
 ### License of PSNR-HVS-M
 
