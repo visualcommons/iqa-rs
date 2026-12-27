@@ -765,12 +765,35 @@ impl<F: PixelFormat> Pair for Images<F> {
     }
 }
 
+/// Two images of different depths.
+struct Mixed {
+    /// With both depths converted to one, for the metrics that take samples exactly.
+    exact: Box<dyn Pair>,
+    /// What the files hold, for the metrics whose reference tools scale each file by itself.
+    reference: (Samples, Channels),
+    distorted: (Samples, Channels),
+    images: Unbuilt,
+}
+
+impl Pair for Mixed {
+    fn score(&self, metric: Metric) -> iqa::Result<f64> {
+        if !matches!(metric, Metric::Ssimulacra2 | Metric::Butteraugli) {
+            return self.exact.score(metric);
+        }
+        // Built for each of the two metrics, so that no third copy stays in memory.
+        let [reference, distorted] = [&self.reference, &self.distorted]
+            .map(|(samples, channels)| (samples.scaled_as_libjxl(), *channels));
+        self.images.build_f32(reference, distorted)?.score(metric)
+    }
+}
+
 /// Makes a pair of two images that share a color.
 ///
 /// Where they differ in channels or bit depth, both take on what holds either
 /// without loss: gray becomes RGB, a missing alpha channel is opaque, and 8 bits
 /// become 16. Depths that are not multiples of each other become `f32`, and so does
-/// what is compared to `f32`.
+/// what is compared to `f32`. SSIMULACRA2 and Butteraugli get images of different depths
+/// as `f32` always, each scaled as their reference tools load it.
 pub fn pair(reference: Decoded, distorted: Decoded, color: ColorSpace) -> Result<Box<dyn Pair>> {
     let size = (reference.width, reference.height);
     if size != (distorted.width, distorted.height) {
@@ -800,23 +823,38 @@ pub fn pair(reference: Decoded, distorted: Decoded, color: ColorSpace) -> Result
                 .any(|scale| matches!(scale, FullScale::Open(_))),
     };
 
-    use Samples::{U8, U16};
+    use Samples::{F32, U8, U16};
     let (r, d) = (reference.samples, distorted.samples);
-    Ok(match (r, d) {
+    let (r, d) = match (r, d) {
         (U8(r), U8(d)) => {
-            images.build::<Gray8, GrayAlpha8, Rgb8, Rgba8>((r, a), (d, b), 255, BitDepth::Eight)?
+            return Ok(images.build::<Gray8, GrayAlpha8, Rgb8, Rgba8>(
+                (r, a),
+                (d, b),
+                255,
+                BitDepth::Eight,
+            )?);
         }
         (U16(r, depth), U16(d, other)) if depth == other => {
-            images.build_u16((r, a), (d, b), depth)?
+            return Ok(images.build_u16((r, a), (d, b), depth)?);
         }
+        (F32(r), F32(d)) => return Ok(images.build_f32((r, a), (d, b))?),
+        different => different,
+    };
+    let exact = match (&r, &d) {
         (U8(r), U16(d, BitDepth::Sixteen)) => {
-            images.build_u16((widen(&r), a), (d, b), BitDepth::Sixteen)?
+            images.build_u16((widen(r), a), (d.clone(), b), BitDepth::Sixteen)?
         }
         (U16(r, BitDepth::Sixteen), U8(d)) => {
-            images.build_u16((r, a), (widen(&d), b), BitDepth::Sixteen)?
+            images.build_u16((r.clone(), a), (widen(d), b), BitDepth::Sixteen)?
         }
-        (r, d) => images.build_f32((r.into_f32(), a), (d.into_f32(), b))?,
-    })
+        _ => images.build_f32((r.to_f32(), a), (d.to_f32(), b))?,
+    };
+    Ok(Box::new(Mixed {
+        exact,
+        reference: (r, a),
+        distorted: (d, b),
+        images,
+    }))
 }
 
 /// The same samples at 16 bits. 65,535 is 257 times 255.
@@ -825,19 +863,31 @@ fn widen(samples: &[u8]) -> Vec<u16> {
 }
 
 impl Samples {
-    /// The samples with a full scale of 1.
-    fn into_f32(self) -> Vec<f32> {
-        let normalize = |value: f64, depth: BitDepth| (value / depth.max_value()) as f32;
+    /// The samples with a full scale of 1, each rounded once.
+    fn to_f32(&self) -> Vec<f32> {
+        self.normalized(|value, full| (f64::from(value) / full) as f32)
+    }
+
+    /// The samples with a full scale of 1, as the loader of the reference tools of
+    /// SSIMULACRA2 and Butteraugli makes them (`ConvertFromExternal` in libjxl's
+    /// `enc_external_image.cc`). It multiplies by the rounded reciprocal of full scale, as
+    /// `iqa` does with integer samples for these metrics.
+    fn scaled_as_libjxl(&self) -> Vec<f32> {
+        self.normalized(|value, full| (1.0 / full) as f32 * f32::from(value))
+    }
+
+    /// Applies `normalize` to integer samples and the full scale of their depth.
+    fn normalized(&self, normalize: impl Fn(u16, f64) -> f32) -> Vec<f32> {
         match self {
-            Self::U8(samples) => samples
-                .into_iter()
-                .map(|v| normalize(v.into(), BitDepth::Eight))
-                .collect(),
-            Self::U16(samples, depth) => samples
-                .into_iter()
-                .map(|v| normalize(v.into(), depth))
-                .collect(),
-            Self::F32(samples) => samples,
+            Self::U8(samples) => {
+                let full = BitDepth::Eight.max_value();
+                samples.iter().map(|&v| normalize(v.into(), full)).collect()
+            }
+            Self::U16(samples, depth) => {
+                let full = depth.max_value();
+                samples.iter().map(|&v| normalize(v, full)).collect()
+            }
+            Self::F32(samples) => samples.clone(),
         }
     }
 }
@@ -1083,6 +1133,66 @@ mod tests {
         let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
         let peak = peak.unwrap().trim().trim_end_matches(" kB");
         assert!(peak.parse::<u32>().unwrap() < 200_000, "{peak} kB");
+    }
+
+    #[test]
+    fn libjxl_metrics_scale_each_depth_by_itself() {
+        // The first sample per depth that the rounded quotient gets wrong, from libjxl.
+        for (samples, bits) in [
+            (Samples::U8(vec![3, 255]), 0x3c40_c0c2),
+            (Samples::U16(vec![17, 1023], BitDepth::Ten), 0x3c88_2208),
+            (Samples::U16(vec![3, 4095], BitDepth::Twelve), 0x3a40_0c02),
+            (
+                Samples::U16(vec![257, 65_535], BitDepth::Sixteen),
+                0x3b80_8080,
+            ),
+        ] {
+            let scaled = samples.scaled_as_libjxl();
+            assert_eq!(scaled, [f32::from_bits(bits), 1.0], "{samples:?}");
+            assert_ne!(scaled, samples.to_f32(), "{samples:?}");
+        }
+
+        // A dark ramp, and one that is a little brighter, as GrayAlpha.
+        const SIDE: u32 = 32;
+        let at = |depth: BitDepth, step: u32| {
+            let full = depth.max_value() as u32;
+            let samples = (0..SIDE * SIDE).flat_map(|i| {
+                let value = (i % SIDE + i / SIDE) * step;
+                [value, 255 - i % 7].map(|v| (v * full / 255) as u16)
+            });
+            match depth {
+                BitDepth::Eight => Samples::U8(samples.map(|v| v as u8).collect()),
+                _ => Samples::U16(samples.collect(), depth),
+            }
+        };
+        let image = |samples| Decoded {
+            width: SIDE,
+            height: SIDE,
+            channels: Channels::GrayAlpha,
+            ..gray(samples)
+        };
+        let score = |a, b, metric| {
+            let pair = pair(image(a), image(b), ColorSpace::SRGB).unwrap();
+            pair.score(metric).unwrap()
+        };
+        let eight = BitDepth::Eight;
+        for (a, b) in [
+            (eight, BitDepth::Ten),
+            (BitDepth::Twelve, eight),
+            (eight, BitDepth::Sixteen),
+            (BitDepth::Sixteen, eight),
+            (BitDepth::Ten, BitDepth::Sixteen),
+        ] {
+            for metric in [Metric::Ssimulacra2, Metric::Butteraugli] {
+                // `iqa` takes `f32` samples as they are.
+                let [r, d] =
+                    [at(a, 2), at(b, 3)].map(|samples| Samples::F32(samples.scaled_as_libjxl()));
+                let expected = score(r, d, metric);
+                assert_eq!(score(at(a, 2), at(b, 3), metric), expected, "{a:?} {b:?}");
+                let [r, d] = [at(a, 2), at(b, 3)].map(|samples| Samples::F32(samples.to_f32()));
+                assert_ne!(score(r, d, metric), expected, "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]
