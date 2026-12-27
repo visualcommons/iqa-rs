@@ -1,0 +1,54 @@
+# Runs the reference programs again and compares their scores with those the tests hold.
+name: Reference scores
+
+on:
+  schedule:
+    - cron: "17 4 1 * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [master]
+    paths:
+      - .github/workflows/goldens.yml
+      - scripts/*goldens*
+      - tests/fixtures/**
+      - tests/*_reference.rs
+      - third_party/**
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.metric }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        metric: [ciede2000, delta-e-itp, cvvdp, ssimulacra2, butteraugli]
+        octave: [false]
+        include:
+          - { metric: ssim, octave: true }
+          - { metric: ms-ssim, octave: true }
+          - { metric: iw-ssim, octave: true }
+          - { metric: psnr-hvs-m, octave: true }
+          - { metric: pu21, octave: true }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Octave
+        if: matrix.octave
+        run: sudo apt-get update && sudo apt-get install -y octave octave-image
+      - name: Install what the C++ tools are built with
+        if: matrix.metric == 'ssimulacra2' || matrix.metric == 'butteraugli'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build libhwy-dev liblcms2-dev libjpeg-dev libpng-dev
+      - name: Install uv
+        run: pipx install uv==0.14.0
+      - name: Compare the scores
+        run: ./scripts/check-goldens.py "$METRIC"
+        env:
+          METRIC: ${{ matrix.metric }}

@@ -13,8 +13,8 @@
 #   cargo test --features ssim --test ssim_reference \
 #       write_ssim_fixtures -- --ignored
 #
-# Not run in CI (it needs Octave). The committed goldens are pinned from its
-# output; `tests/ssim_reference.rs` does the comparison in CI.
+# The committed goldens are pinned from its output. CI compares them again every month,
+# with `scripts/check-goldens.py`.
 #
 # Dependencies: `octave` with the `image` package (for `imread`, `fspecial`). On
 # macOS:

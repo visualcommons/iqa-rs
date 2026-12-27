@@ -14,8 +14,8 @@
 #   cargo test --features psnr-hvs-m --test psnr_hvs_m_reference \
 #       write_psnr_hvs_m_fixtures -- --ignored
 #
-# Not run in CI (it needs Octave). The committed goldens are pinned from its
-# output; `tests/psnr_hvs_m_reference.rs` does the comparison in CI.
+# The committed goldens are pinned from its output. CI compares them again every month,
+# with `scripts/check-goldens.py`.
 # `scripts/gen-psnrhvs-goldens.py` is an independent NumPy reimplementation kept
 # as a no-Octave cross-check; both print the same goldens.
 #

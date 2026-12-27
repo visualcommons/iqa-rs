@@ -16,7 +16,8 @@
 # function of MATLAB's Image Processing Toolbox, does not exist in Octave;
 # scripts/gen-pu21-goldens.m says what stands in for it.
 #
-# Not run in CI (it needs Octave). The committed goldens are pinned from its output.
+# The committed goldens are pinned from its output. CI compares them again every month,
+# with `scripts/check-goldens.py`.
 #
 # Dependencies: `octave` with the `image` package, for `psnr` and `fspecial`. The
 # goldens are from Octave 11.3.0 and image 2.20.2.

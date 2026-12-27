@@ -16,8 +16,8 @@
 #   cargo test --features ms-ssim --test ms_ssim_reference \
 #       write_ms_ssim_fixtures -- --ignored
 #
-# Not run in CI (it needs Octave). The committed goldens are pinned from its
-# output; `tests/ms_ssim_reference.rs` does the comparison in CI.
+# The committed goldens are pinned from its output. CI compares them again every month,
+# with `scripts/check-goldens.py`.
 # `scripts/gen-msssim-goldens.py` is an independent NumPy reimplementation kept
 # as a no-Octave cross-check; both print the same goldens.
 #

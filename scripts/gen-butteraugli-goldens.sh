@@ -20,7 +20,8 @@
 # not with libjxl's default, skcms. skcms approximates the transfer functions, which
 # moves the cases in other colors by up to 0.0011; the sRGB ones stay the same.
 #
-# Not run in CI (it builds libjxl). Run it by hand after changing the fixtures
+# CI runs it every month, with `scripts/check-goldens.py`. Run it by hand after changing
+# the fixtures
 # (regenerate those first with the ignored writer test:
 #   cargo test --features butteraugli --test butteraugli_reference \
 #       write_butteraugli_fixtures -- --ignored
@@ -28,6 +29,10 @@
 #
 # Run this on a CPU with fused multiply-add: one without it shifts the values by up to
 # 0.00003, more than the test allows on other CPUs.
+#
+# -ffp-contract=off stops the compiler from merging a multiplication and an addition
+# into one instruction, which rounds once instead of twice. GCC does that wherever its
+# default target has the instruction, and the scores then depend on the machine.
 #
 # Build cache: $BUTTERAUGLI_REF_DIR (default target/butteraugli-ref, gitignored).
 # Delete it to force a clean rebuild.
@@ -101,6 +106,7 @@ build_tool() {
   verify_source
 
   echo ">> configuring (Release, devtools on, external codecs off)..." >&2
+  CFLAGS="${CFLAGS:-} -ffp-contract=off" CXXFLAGS="${CXXFLAGS:-} -ffp-contract=off" \
   cmake -S "$SRC" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
