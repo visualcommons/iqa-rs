@@ -353,7 +353,7 @@ The other metrics have "no published interpretation":
 | `delta-e-itp` | BT.2124 describes the difference of two colors, and this is the mean of many     |
 | `pu21-psnr`   | the authors' paper and code give none                                            |
 | `pu21-ssim`   | the authors' paper and code give none                                            |
-| `butteraugli` | libjxl's thresholds are for the maximum norm, and this is the 3-norm             |
+| `butteraugli` | libjxl's thresholds are for the maximum norm, and this is a mean of three norms  |
 
 [BT.2124](https://www.itu.int/rec/R-REC-BT.2124) scales the ΔE ITP of two colors so "that a
 value of 1 indicates the potential of a just noticeable colour difference". `iqa-cli` prints
@@ -448,6 +448,51 @@ are not.
 
 ## Metrics
 
+### Which metric to use
+
+No metric is best everywhere, and none replaces looking at the images. The numbers are Spearman
+rank correlations with human ratings (SRCC, 1 is perfect), without their sign. **Compare
+numbers only within one study**: they depend on the images, the distortions, and the quality range.
+
+| Metric       | Use it for                                                    | Do not use it for                                                                      | Evidence |
+| ------------ | ------------------------------------------------------------- | -------------------------------------------------------------------------------------- | -------- |
+| SSIMULACRA2  | Comparing lossy encoders and settings on SDR images           | HDR, which `iqa` refuses; ranking learned codecs on its own                            | 0.890 [A]\*, 0.913 [B]\*; 0.841 on JPEG AI alone [B]\* |
+| Butteraugli  | Tuning at high quality; HDR compression                       | Strong or mixed distortions                                                            | 0.897 [B], 0.886 in HDR [C]; 0.543 on KADID-10k [A] |
+| CVVDP        | Images seen on a known display at a known distance, SDR or HDR | A score without its display, which means nothing                                      | 0.961 [B], 0.861 [D]\*; 0.753 in HDR [C] |
+| IW-SSIM      | The SSIM family's closest match to ratings in [B] and [D]     | Errors in color only, if scored on luma                                                | 0.951 [B], 0.850 [D] |
+| MS-SSIM      | Comparing with published results                              | The same                                                                               | 0.941 [B], 0.795 [D], 0.778 [A] |
+| SSIM         | Comparing with published results                              | The same; images much larger than the scale it was made for, as it does not downsample | 0.905 [B], 0.787 [A], 0.613 [D] |
+| DSSIM        | Tools that need a distance, `(1 - SSIM) / 2`                  | Comparing with the `dssim` program, which is another metric†                           | That of SSIM: it ranks images the same |
+| PSNR         | The size of the error; checking that a codec works            | Quality across different kinds of distortion                                           | 0.816 [B], 0.676 [D], 0.658 [A] |
+| PSNR-HVS-M   | Reproducing research that used it                             | Commercial products without permission; comparing with PSNR-HVS                        | 0.625 on TID2013, below PSNR's 0.640 [E]\* |
+| CIEDE2000    | Errors of a color conversion in SDR                           | Overall quality; errors in a small area, which the mean hides                          | 0.424 [D] |
+| ΔE ITP       | Errors of a color conversion in HDR and SDR                   | The same                                                                               | 0.481 [D] |
+| PU21-PSNR    | The size of the error in HDR, at a known luminance            | Overall quality                                                                        | 0.621 in HDR [C]‖ |
+| PU21-SSIM    | SSIM in HDR, at a known luminance                             | Overall quality                                                                        | 0.676 in HDR [C]‖ |
+
+\* An author of the metric is an author of the study. ‖ The study calls them PU2-PSNR and PU2-SSIM
+and does not describe them further, so they may differ from what `iqa` computes.
+
+- [A] [SSIMULACRA2](https://github.com/cloudinary/ssimulacra2): the validation set of CID22,
+  compressed SDR images, except where KADID-10k is named.
+- [B] [Jenadeleh et al. 2025](https://arxiv.org/abs/2504.06301): 300 SDR images of high quality,
+  from 5 sources and 6 codecs.
+- [C] [The AIC-HDR2025 study](https://arxiv.org/abs/2506.12505): 100 compressed HDR images from 5
+  sources.
+- [D] [The benchmark of ColorVideoVDP](https://www.cl.cam.ac.uk/research/rainbow/projects/colorvideovdp/reports/benchmark/):
+  the test part of KADID-10k, SDR images with 25 kinds of distortion.
+- [E] [TID2013](https://www.ponomarenko.info/tid2013.htm): SDR images with 24 kinds of distortion.
+
+The studies ran the authors' own programs or other implementations, not `iqa`. SSIM and its
+relatives were mostly run on luma, but **`iqa` averages R, G, and B by default**, so take the `Luma`
+mode for scores that this evidence covers. The results of PSNR also differ between luma and RGB.
+
+[libvmaf](https://github.com/Netflix/vmaf) has its own versions of PSNR, SSIM, MS-SSIM, PSNR-HVS,
+and CIEDE2000. `iqa` has not been compared with them, so do not mix the scores of the two, for
+example in a report that follows the AV1 or AV2 test conditions.
+
+### Implementations
+
 The table below lists the thirteen metrics that `iqa` has, and LPIPS, which it does not have.
 
 The `Implementation` column points at the implementation `iqa` is built on. We prefer porting or binding the upstream source implementation over reusing a Rust-specific reimplementation: cross-compilation is a requirement, but portability beyond that is not, so staying close to the reference keeps results faithful.
@@ -470,20 +515,18 @@ The `Implementation` column points at the implementation `iqa` is built on. We p
 | LPIPS       | [richzhang/PerceptualSimilarity](https://github.com/richzhang/PerceptualSimilarity) | Not planned*      |
 
 *: LPIPS compares images with a trained neural network. Its
-[reference](https://github.com/richzhang/PerceptualSimilarity) needs PyTorch, and `iqa` has
-nothing that runs such a network.
+[reference](https://github.com/richzhang/PerceptualSimilarity) needs PyTorch. A network and its
+weights are a much larger dependency than any metric here.
 
 †: DSSIM is implemented as the classic structural-dissimilarity transform
 `(1 - SSIM) / 2` over the native SSIM (Wang et al. 2004). This is intentionally
 **not** [kornelski/dssim](https://github.com/kornelski/dssim)'s multi-scale
-L\*a\*b\* metric: that implementation is AGPL-licensed and defined only by its
-source, so it cannot be reproduced under this crate's permissive
+L\*a\*b\* metric: that implementation is available under the AGPL or a commercial
+license and defined only by its source, so it cannot be reproduced under this crate's permissive
 (MIT OR Apache-2.0) license. No numeric parity with it is implied.
 
 ‡: `pu21_metric.m` calls the `ssim` function of MATLAB, which was not available. It was run
 with the code of SSIM's authors in its place, see [below](#pu21).
-
-<!-- TODO: the links for xiph/daala are broken. I also suspect they don't have a good library implementation for them. -->
 
 **Status legend:**
 
