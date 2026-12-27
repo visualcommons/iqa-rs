@@ -37,6 +37,14 @@
 //! single-scale evaluation reduces to plain [`ssim`]. At 176x176 and larger all
 //! five scales run, matching the reference.
 //!
+//! # Singular covariance
+//!
+//! The weights need the inverse of the covariance of each reference band. It has
+//! none for some synthetic images, such as a linear gradient, and `iwssim.m` then
+//! inverts eigenvalues that are only rounding errors. This implementation takes an
+//! eigenvalue of up to 1e-12 of the largest one to be zero and leaves it out of the
+//! inverse, so the score of such an image does not depend on rounding.
+//!
 //! # Memory
 //!
 //! The images are read a row at a time, twice: the weights depend on the
@@ -71,6 +79,15 @@ const SIGMA_NSQ_8BIT: f64 = 0.4;
 /// the weighted product stays finite even if a factor is non-positive (a
 /// fractional power of a negative base is `NaN`). Mirrors MS-SSIM's floor.
 const TERM_FLOOR: f64 = 1e-12;
+
+/// Eigenvalues of a covariance up to this fraction of the largest one count as
+/// zero.
+///
+/// Where one should be zero, rounding gave at most 7e-15 of the largest, measured
+/// on gradients of up to 4090x4100. A real one can be small too: the noise from
+/// rounding samples to 16 bits has a variance of 1/12, some 1e-11 of the largest
+/// eigenvalue of a band of full contrast.
+const NEGLIGIBLE_EIGENVALUE: f64 = 1e-12;
 
 /// Numerical tolerance used by the reference for clamping near-zero quantities.
 const TOL: f64 = 1e-15;
@@ -789,11 +806,8 @@ struct Covariance {
 
 /// How many blocks are added up plainly before their total goes to a [`Sum`].
 ///
-/// This bounds the rounding error on images of any size. It is not smaller,
-/// because the covariance of a synthetic image, such as a linear gradient, can be
-/// singular. Its smallest eigenvalues are then rounding errors, and the score
-/// depends on them. Plain addition gives such images the scores they have had
-/// since the first version, unless a scale has more blocks than this.
+/// This bounds the rounding error on images of any size. A scale with fewer blocks
+/// than this is added up plainly throughout.
 const PLAIN_BLOCKS: usize = 1 << 24;
 
 impl Covariance {
@@ -873,11 +887,12 @@ impl GsmModel {
     fn new(covariance: Covariance, sigma_nsq: f64) -> Self {
         let (cu, n) = covariance.matrix();
 
-        // Eigen-correct: zero negative eigenvalues, and rescale the others to
-        // preserve the total variance.
-        let (eig, vectors) = jacobi_symmetric(&cu, n);
+        // Eigen-correct: zero negative and negligible eigenvalues, and rescale the
+        // others to preserve the total variance.
+        let (mut eig, vectors) = jacobi_symmetric(&cu, n);
         let sum_all: f64 = eig.iter().sum();
-        let sum_pos: f64 = eig.iter().map(|&l| l.max(0.0)).sum();
+        zero_negligible(&mut eig);
+        let sum_pos: f64 = eig.iter().sum();
         let scale = sum_all / if sum_pos > 0.0 { sum_pos } else { 1.0 };
 
         let mut model = Self {
@@ -888,7 +903,7 @@ impl GsmModel {
             sigma_nsq,
         };
         for (j, &l) in eig.iter().enumerate() {
-            let l = l.max(0.0) * scale;
+            let l = l * scale;
             model.lam[j] = l;
             model.inv_lam[j] = if l > 0.0 { 1.0 / l } else { 0.0 };
         }
@@ -925,6 +940,17 @@ impl GsmModel {
             })
             .sum();
         if info < TOL { 0.0 } else { info }
+    }
+}
+
+/// Zeroes the eigenvalues that are negative, or so small next to the largest one
+/// that they are only its rounding error.
+fn zero_negligible(eigenvalues: &mut [f64]) {
+    let largest = eigenvalues.iter().copied().fold(0.0, f64::max);
+    for l in eigenvalues {
+        if *l <= largest * NEGLIGIBLE_EIGENVALUE {
+            *l = 0.0;
+        }
     }
 }
 
@@ -1237,21 +1263,45 @@ mod tests {
     }
 
     #[test]
-    fn singular_covariance_keeps_its_score() {
-        // The covariance of a gradient is singular, so the score depends on
-        // rounding errors and no other implementation gives the same one. This is
-        // the score from before the image was read a row at a time.
-        let level = |y: u32| (f64::from(y) / 61.0 * 255.0).round();
-        let coarse = |y: u32| ((level(y) / 255.0 * 12.0).round() / 12.0 * 255.0).round();
-        let image = |level: &dyn Fn(u32) -> f64| {
-            let samples = (0..61).flat_map(|y| [level(y) as u8; 44]).collect();
-            Image::gray8(44, 61, samples).unwrap()
+    fn gradients_score_the_same_on_their_side() {
+        // The covariance of a gradient is singular: the coefficients of a row of
+        // a block are all equal, and on its side those of a column.
+        let score = |width: u32, height: u32, levels: f64, transpose: bool| {
+            let level = |y: u32| (f64::from(y) / f64::from(height) * 255.0).round();
+            let coarse = |y: u32| ((level(y) / 255.0 * levels).round() / levels * 255.0).round();
+            let image = |level: &dyn Fn(u32) -> f64| {
+                if transpose {
+                    let row: Vec<u8> = (0..height).map(|y| level(y) as u8).collect();
+                    Image::gray8(height, width, row.repeat(width as usize)).unwrap()
+                } else {
+                    let rows = (0..height).flat_map(|y| vec![level(y) as u8; width as usize]);
+                    Image::gray8(width, height, rows.collect()).unwrap()
+                }
+            };
+            iwssim(&image(&level), &image(&coarse), IwssimOptions::new()).unwrap()
         };
-        let score = iwssim(&image(&level), &image(&coarse), IwssimOptions::new()).unwrap();
-        assert!(
-            (score - 0.844_116_008_797_998_8).abs() < 1e-12,
-            "got {score}"
-        );
+        // Three scales, and five.
+        for (width, height) in [(44, 61), (177, 190)] {
+            for levels in [5.0, 12.0, 20.0] {
+                let upright = score(width, height, levels, false);
+                let sideways = score(width, height, levels, true);
+                assert!(
+                    (upright - sideways).abs() < 1e-11,
+                    "{width}x{height}, {levels} levels: {upright} and {sideways}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_eigenvalues_above_the_rounding_error_are_kept() {
+        let mut eigenvalues = [-3.0, 200.0, 1e-10, 3e-10, -1e-14, 5.0];
+        zero_negligible(&mut eigenvalues);
+        assert_eq!(eigenvalues, [0.0, 200.0, 0.0, 3e-10, 0.0, 5.0]);
+
+        let mut none_positive = [0.0, -1.0];
+        zero_negligible(&mut none_positive);
+        assert_eq!(none_positive, [0.0, 0.0]);
     }
 
     /// A band whose rows are all kept.
