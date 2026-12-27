@@ -183,9 +183,9 @@ fn score_is_invariant_to_bit_depth() {
     // normalizes (in `ImageView::to_rgb_f32_normalized`) to essentially the same
     // floats and must score the same. The odd width additionally exercises the
     // shim's padding initialization at a non-vector-aligned width. Not bit-exact:
-    // f32 rounding of `v/255` vs `v*257/65535` differs in the last place and
-    // SSIMULACRA2's nonlinearities amplify it slightly, so a small tolerance
-    // applies.
+    // like libjxl, it multiplies by the rounded `1/255` or `1/65535`, so the two
+    // differ in the last place, and SSIMULACRA2's nonlinearities amplify it. Hence
+    // the small tolerance.
     let ref8 = Rgb8::base(35, 33);
     let dist8 = Rgb8::distort(&ref8, 20.0);
     let ref16 = Rgb16::base(35, 33);

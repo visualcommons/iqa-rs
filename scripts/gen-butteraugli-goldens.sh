@@ -26,6 +26,9 @@
 #       write_butteraugli_fixtures -- --ignored
 # ) or to re-verify the goldens against upstream.
 #
+# Run this on a CPU with fused multiply-add: one without it shifts the values by up to
+# 0.00003, more than the test allows on other CPUs.
+#
 # Build cache: $BUTTERAUGLI_REF_DIR (default target/butteraugli-ref, gitignored).
 # Delete it to force a clean rebuild.
 #

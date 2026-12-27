@@ -349,15 +349,16 @@ fn grayscale_equals_replicated_rgb() {
 
 #[test]
 fn score_is_invariant_to_bit_depth() {
-    // The `/max` normalization in `ImageView::to_rgb_f32_normalized` divides by the
+    // The normalization in `ImageView::to_rgb_f32_normalized` scales by the
     // declared depth's full scale (255 for 8-bit, 65535 for 16-bit). The shared
     // fixtures scale the 8-bit design domain by exactly 257 to reach 16-bit, so
     // 255*257 == 65535: the *same* content at either depth must normalize to the
     // (essentially) same floats and score the same. A normalization that used a
-    // fixed 255 divisor for 16-bit would inflate the input ~257x and shift the
-    // score by orders of magnitude -- this catches that. Not bit-exact: the f32
-    // rounding of `v/255` vs `v*257/65535` differs in the last place and the
-    // metric's nonlinearities amplify it slightly, so a small tolerance applies.
+    // fixed full scale of 255 for 16-bit would inflate the input ~257x and shift the
+    // score by orders of magnitude -- this catches that. Not bit-exact: like
+    // libjxl, it multiplies by the rounded `1/255` or `1/65535`, so the two differ in
+    // the last place, and the metric's nonlinearities amplify it slightly. Hence the
+    // small tolerance.
     //
     // The width is deliberately odd, so the native image always carries SIMD row
     // padding -- this also exercises the shim's padding initialization (a buggy,

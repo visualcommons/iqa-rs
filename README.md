@@ -370,7 +370,8 @@ can be seen. They are for the largest local difference, which `iqa-cli` does not
 Samples are scored as they are stored, with their bit depth, alpha, and gray or RGB
 layout. Where the two files differ in these, both take on what holds either without
 loss: gray becomes RGB, a missing alpha channel is opaque, and 8 bits become 16. Other
-pairs of depths are compared in floating point.
+pairs of depths are compared in floating point. For SSIMULACRA2 and Butteraugli, files of
+different depths are each scaled to floating point as the reference tools do it.
 
 | File | Samples                                             | Color, the first that is present               |
 | ---- | --------------------------------------------------- | ---------------------------------------------- |
@@ -501,10 +502,10 @@ How closely each metric is held to its reference, as the tests enforce it:
 
 | IQA         | Largest difference the tests allow | Compared with                                   | Fixtures                       |
 | ----------- | ---------------------------------- | ----------------------------------------------- | ------------------------------ |
-| SSIMULACRA2 | 0.01; 0.02 on Windows (MSVC)       | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
-| SSIMULACRA2 | 0.025                              | the same                                        | Other color spaces, alpha      |
-| Butteraugli | 0.00005                            | libjxl v0.8.2 `butteraugli_main`                | 8 and 16-bit, odd sizes        |
-| Butteraugli | 0.0001                             | the same, built with lcms2                      | Other color spaces, HDR, alpha |
+| SSIMULACRA2 | 0.000001§; 0.0001 on 64-bit ARM    | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
+| SSIMULACRA2 | 0.000001§; 0.002 on 64-bit ARM     | the same                                        | Other color spaces, alpha      |
+| Butteraugli | 0.000002§                          | libjxl v0.8.2 `butteraugli_main`                | 8 and 16-bit, odd sizes        |
+| Butteraugli | 0.00003§                           | the same, built with lcms2                      | Other color spaces, HDR, alpha |
 | DSSIM       | none, bit for bit                  | `(1 - SSIM) / 2` of `iqa::ssim`                 | 8 and 16-bit                   |
 | PSNR        | 0.000000001 dB                     | `10·log10(MAX²/MSE)`                            | 8 to 16-bit, float             |
 | PSNR-HVS-M  | 0.0000000001 dB                    | `psnrhvsm.m`                                    | 8 and 16-bit, odd sizes        |
@@ -519,20 +520,21 @@ How closely each metric is held to its reference, as the tests enforce it:
 | CVVDP       | 0.000000001 JOD                    | ColorVideoVDP 0.5.8, in double precision        | 8 to 16-bit, float, HDR, SDR   |
 | CVVDP       | 0.000002 JOD; 0.00003 for PQ       | the same, in single precision as published      | the same                       |
 
-The two C++ metrics allow more. Their last digits depend on the CPU's SIMD
-instructions, and SSIMULACRA2 also carries the rounding difference described below;
-the spread measured across targets is recorded in their test files.
+§ On CPUs with fused multiply-add: 64-bit ARM, and x86-64 with AVX2. The reference
+values come from x86-64. On ARM, compilers fuse more of the operations, which changes the
+rounding. Without fused multiply-add it differs more, and the tests allow
+0.02 for SSIMULACRA2, and 0.00005 and 0.0001 for Butteraugli. The Butteraugli tests allow
+that on Windows (MSVC) too, where its differences have not been measured. The spread
+measured across targets is recorded in their test files.
 
 SSIMULACRA2 is cross-validated numerically: `tests/ssimulacra2_reference.rs`
 checks `iqa::ssimulacra2` against the scores the reference `ssimulacra2` tool —
 built from the exact cloudinary source we vendor (SSIMULACRA **2.1**) — produces
 on the same files, in sRGB and five other color spaces, with and without alpha,
 including deliberately non-vector-aligned fixtures that
-exercise the SIMD row-padding handling. `iqa` converts samples to floating point
-with slightly different rounding from the tool, which moves scores by up to 0.006
-([#80](https://github.com/visualcommons/iqa-rs/issues/80)). Built with MSVC, scores
-differ from the tool by up to 0.0143, because one constant is rounded differently
-([#83](https://github.com/visualcommons/iqa-rs/issues/83)). `scripts/gen-ssimulacra2-goldens.sh`
+exercise the SIMD row-padding handling. Samples are converted to floating point as
+the tool does it, so on x86-64 with AVX2 the scores agree to all 8 decimals it
+prints. `scripts/gen-ssimulacra2-goldens.sh`
 rebuilds those reference values from source. (The oracle must be 2.1: the metric
 was retuned from 2.0 in April 2023, so an older self-contained libjxl build would
 score the same pixels very differently.)
