@@ -1,9 +1,9 @@
 //! Peak signal-to-noise ratio, human-visual-system, with masking (PSNR-HVS-M).
 //!
 //! PSNR-HVS-M is a native implementation of the metric by Ponomarenko et al.
-//! (2007), the contrast-masking refinement of PSNR-HVS. It is the metric
-//! Daala's `tools/dump_psnrhvs.c` ports; this implementation follows the
-//! original reference (`psnrhvsm.m`) directly.
+//! (2007), the contrast-masking refinement of PSNR-HVS. This implementation
+//! follows the original (`psnrhvsm.m`). Daala's `tools/dump_psnrhvs.c` weights the
+//! coefficients with another matrix, so its scores differ.
 //!
 //! # License
 //!

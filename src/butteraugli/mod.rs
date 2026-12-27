@@ -25,8 +25,8 @@ const DEFAULT_INTENSITY_TARGET: f32 = 80.0;
 /// Tuning parameters for [`butteraugli`].
 ///
 /// The defaults match libjxl's own (80 nits for SDR, `hf_asymmetry = 1.0`)
-/// together with Butteraugli's canonical `pnorm = 3.0`, so
-/// [`ButteraugliOptions::default`] reproduces a standard Butteraugli score.
+/// together with the `pnorm = 3.0` that libjxl's tools use, so
+/// [`ButteraugliOptions::default`] gives what `butteraugli_main` prints as the 3-norm.
 ///
 /// Every number must be finite and greater than zero; [`butteraugli`] returns
 /// [`Error::InvalidOption`] otherwise.
@@ -48,9 +48,10 @@ pub struct ButteraugliOptions {
     /// blurred-away detail. `1.0` is neutral (symmetric).
     pub hf_asymmetry: f32,
 
-    /// Exponent used to pool the per-pixel difference map into a single score.
-    /// `3.0` is the conventional "Butteraugli 3-norm"; larger values weight the
-    /// worst regions more heavily (approaching the max-norm). The default `3.0`
+    /// Exponent `p` used to pool the per-pixel difference map into a single score: the
+    /// mean of its norms with the exponents `p`, `2p`, and `4p`. libjxl calls that the
+    /// "3-norm" for `3.0`, although it is the mean of the 3-, 6-, and 12-norms. Larger
+    /// values weight the worst regions more heavily (approaching the max-norm). The default `3.0`
     /// uses libjxl's optimized pooling path; other values fall back to a slower
     /// scalar one.
     pub pnorm: f64,
@@ -125,8 +126,9 @@ impl ButteraugliOptions {
 /// Computes the Butteraugli distance between `reference` and `distorted`.
 ///
 /// The distance is `0.0` for identical images and grows with perceived
-/// difference (**lower is better**); a value near `1.0` corresponds roughly to
-/// a just-noticeable difference. Each image is an `&Image` or an [`ImageView`].
+/// difference (**lower is better**); libjxl's
+/// thresholds for a visible difference are for the largest local difference, not for this
+/// score, which is an average over the image. Each image is an `&Image` or an [`ImageView`].
 /// Both share the pixel format `F`, so a difference in channel layout or sample
 /// type is rejected by the compiler rather than at run time. Each image must be at
 /// least 8x8. See [`ButteraugliOptions`] for tuning.

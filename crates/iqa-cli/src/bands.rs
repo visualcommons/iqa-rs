@@ -101,7 +101,7 @@ pub const PSNR_HVS_M: Scale = Scale::Published {
 /// libjxl's `butteraugli.h` describes scores around `kButteraugliGood` and
 /// `kButteraugliBad`, but its score is the maximum of the difference map.
 pub const BUTTERAUGLI: Scale =
-    Scale::None("libjxl's thresholds are for the maximum norm, and this is the 3-norm");
+    Scale::None("libjxl's thresholds are for the maximum norm, and this is a mean of three norms");
 
 /// The README of ColorVideoVDP describes the ends of the scale. In between it only says what
 /// a difference of two scores means.
