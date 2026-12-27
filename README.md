@@ -370,7 +370,8 @@ can be seen. They are for the largest local difference, which `iqa-cli` does not
 Samples are scored as they are stored, with their bit depth, alpha, and gray or RGB
 layout. Where the two files differ in these, both take on what holds either without
 loss: gray becomes RGB, a missing alpha channel is opaque, and 8 bits become 16. Other
-pairs of depths are compared in floating point.
+pairs of depths are compared in floating point. For SSIMULACRA2 and Butteraugli, files of
+different depths are each scaled to floating point as the reference tools do it.
 
 | File | Samples                                             | Color, the first that is present               |
 | ---- | --------------------------------------------------- | ---------------------------------------------- |

@@ -87,7 +87,9 @@ fn fewer_bits(name: &str, bits: u32) -> Bytes {
     out.extend(
         pairs
             .iter()
-            .flat_map(|&pair| (u16::from_be_bytes(pair) >> (16 - bits)).to_be_bytes()),
+            .map(|&pair| (u16::from_be_bytes(pair) >> (16 - bits)).to_be_bytes())
+            // One byte per sample up to 8 bits.
+            .flat_map(|bytes| bytes.into_iter().skip(usize::from(bits <= 8))),
     );
     out
 }
@@ -125,6 +127,8 @@ const GOLDENS: &[(&str, Option<f64>, f64)] = &[
     ("cicp_hlg", None, 5.882261),
     ("ten_bit", Some(33.54281001), 2.254665),
     ("twelve_bit", Some(33.53460663), 2.255767),
+    ("eight_and_sixteen_bit", Some(33.55661044), 2.239481),
+    ("ten_and_eight_bit", Some(33.36065649), 2.271763),
     ("jpeg", Some(90.89647075), 0.628898),
     // The tools do not read TIFF. These are the scores of `icc_p3` and `icc_p3_alpha`, which
     // have the same samples and profile.
@@ -189,6 +193,15 @@ fn cases() -> Vec<Case> {
         }),
         case("twelve_bit", "ppm", &|side| {
             fewer_bits(&format!("sixteen_bit_{side}.ppm"), 12)
+        }),
+        // The reference and the distorted file differ in depth.
+        case("eight_and_sixteen_bit", "ppm", &|side| match side {
+            "ref" => fewer_bits("sixteen_bit_ref.ppm", 8),
+            _ => shared("sixteen_bit_dist.ppm"),
+        }),
+        case("ten_and_eight_bit", "ppm", &|side| {
+            let bits = if side == "ref" { 10 } else { 8 };
+            fewer_bits(&format!("sixteen_bit_{side}.ppm"), bits)
         }),
         case("jpeg", "jpg", &|side| own(&format!("p3_{side}.jpg"))),
     ];
