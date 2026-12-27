@@ -523,10 +523,9 @@ How closely each metric is held to its reference, as the tests enforce it:
 § On CPUs with fused multiply-add: 64-bit ARM, and x86-64 with AVX2. The reference
 values come from x86-64. On ARM, compilers fuse more of the operations, which changes the
 rounding. Without fused multiply-add it differs more, and the tests allow
-0.02 for SSIMULACRA2, and 0.00005 and 0.0001 for Butteraugli. The same holds for
-Windows (MSVC), where one constant of SSIMULACRA2 is rounded differently
-([#83](https://github.com/visualcommons/iqa-rs/issues/83)). The spread measured across
-targets is recorded in their test files.
+0.02 for SSIMULACRA2, and 0.00005 and 0.0001 for Butteraugli. The Butteraugli tests allow
+that on Windows (MSVC) too, where its differences have not been measured. The spread
+measured across targets is recorded in their test files.
 
 SSIMULACRA2 is cross-validated numerically: `tests/ssimulacra2_reference.rs`
 checks `iqa::ssimulacra2` against the scores the reference `ssimulacra2` tool —

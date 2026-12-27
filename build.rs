@@ -153,7 +153,13 @@ mod native {
 
         // The shared libjxl subset (needed by both metrics).
         for src in jxl_cmake_sources(&s2_lib.join("jxl.cmake")) {
-            jxl.file(s2_lib.join(src));
+            // Compiled through a shim that gives it a `cbrtf` which rounds the
+            // same on every platform.
+            if src == "jxl/enc_xyb.cc" {
+                jxl.file(shim.join("enc_xyb_shim.cc"));
+            } else {
+                jxl.file(s2_lib.join(src));
+            }
         }
 
         // ssimulacra2-specific sources + its shim.

@@ -325,6 +325,9 @@ For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 wer
   integer sample into a floating-point one with slightly different rounding, which SSIMULACRA2
   amplifies. 0.07 was measured between two nearly uniform images that score 92.4. The same content
   at 8 and at 16 bits can now score differently, by 0.05 for one pair, as it does in the tools.
+- **Windows:** in MSVC builds, SSIMULACRA2 scores change further, by up to about 0.01 in our
+  tests. One constant was rounded differently there, and is now the same on every platform
+  ([#83](https://github.com/visualcommons/iqa-rs/issues/83)).
 - **Alpha:** 1.x ignored it. SSIMULACRA2 and Butteraugli now blend the images with a dark and a
   bright background, as their reference tools do. To score the color alone, drop the alpha channel and
   use `Image::srgb8`. The other metrics still ignore alpha.

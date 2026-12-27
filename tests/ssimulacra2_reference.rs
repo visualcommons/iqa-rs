@@ -180,23 +180,9 @@ const TOLERANCES: [f64; 2] = if cfg!(target_arch = "aarch64") {
 /// SSE2 at -O0.
 const NO_FMA_TOLERANCE: f64 = 0.02;
 
-/// The same for MSVC. Its `cbrtf` returns libjxl's one `cbrtf` constant (in
-/// `enc_xyb.cc`) one unit in the last place above the correctly rounded value, which
-/// shifts every converted sample (#83). Largest difference with that one change
-/// applied on Linux, at -O0:
-///
-/// | Target       | [`CASES`]              | [`COLOR_CASES`]     |
-/// |--------------|------------------------|---------------------|
-/// | x86-64 AVX2  | 0.0061 (`odd_rect`)    | 0.0074 (`p3`)       |
-/// | x86-64 SSE2  | 0.0087 (`sixteen_bit`) | 0.0119 (`prophoto`) |
-const MSVC_TOLERANCE: f64 = 0.02;
-
-/// The tolerances for [`CASES`] and [`COLOR_CASES`] with the compiler and the CPU this
-/// runs on.
+/// The tolerances for [`CASES`] and [`COLOR_CASES`] on the CPU this runs on.
 fn tolerances() -> [f64; 2] {
-    if cfg!(target_env = "msvc") {
-        [MSVC_TOLERANCE; 2]
-    } else if common::has_fma() {
+    if common::has_fma() {
         TOLERANCES
     } else {
         [NO_FMA_TOLERANCE; 2]
