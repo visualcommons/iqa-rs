@@ -30,6 +30,10 @@
 # Run this on a CPU with fused multiply-add: one without it shifts the values by up to
 # 0.00003, more than the test allows on other CPUs.
 #
+# -ffp-contract=off stops the compiler from merging a multiplication and an addition
+# into one instruction, which rounds once instead of twice. GCC does that wherever its
+# default target has the instruction, and the scores then depend on the machine.
+#
 # Build cache: $BUTTERAUGLI_REF_DIR (default target/butteraugli-ref, gitignored).
 # Delete it to force a clean rebuild.
 #
@@ -102,6 +106,7 @@ build_tool() {
   verify_source
 
   echo ">> configuring (Release, devtools on, external codecs off)..." >&2
+  CFLAGS="${CFLAGS:-} -ffp-contract=off" CXXFLAGS="${CXXFLAGS:-} -ffp-contract=off" \
   cmake -S "$SRC" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \

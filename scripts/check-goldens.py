@@ -7,13 +7,13 @@
 
 The generators print the tables of tests/*_reference.rs. This script runs them and fails if
 
-- a score differs from the committed one by more than one unit in its last printed digit
-  (for the C++ tools: by more than TOLERANCE, as the digits depend on the CPU),
+- a score differs from the committed one by more than one unit in its last printed digit,
 - a committed table or a row of it is printed by no generator, or the reverse, or
 - a generator writes a fixture that differs from the committed one.
 
 It needs what the generators need: uv, and for some Octave with its image package, or CMake
-and a C++ compiler. .github/workflows/goldens.yml runs it every month.
+and a C++ compiler. The C++ tools print these digits only on a CPU with fused multiply-add.
+.github/workflows/goldens.yml runs it every month.
 """
 
 import argparse
@@ -40,8 +40,6 @@ METRICS = {
 }
 OCTAVE = {"gen-ssim-goldens.sh", "gen-msssim-goldens.sh", "gen-iwssim-goldens.sh",
           "gen-psnrhvs-goldens.sh", "gen-pu21-goldens.sh"}
-# What the tests allow on CPUs with fused multiply-add.
-TOLERANCE = {"ssimulacra2": 1e-4, "butteraugli": 3e-5}
 
 TABLE = re.compile(r"^const (\w+): &\[\(&str, (?:f64|\[f64; \d+\])[^=]*= &\[\n(.*?)^\];", re.M | re.S)
 ROW = re.compile(r'\(\s*"([^"]+)",([^()]*)\)', re.S)
@@ -60,7 +58,7 @@ def last_digit(number):
     return 10.0 ** -len(number.partition(".")[2])
 
 
-def compare(metric, committed, printed):
+def compare(committed, printed):
     """The problems with what one generator printed, and the largest difference."""
     problems, largest = [], 0.0
     for name, rows in printed.items():
@@ -75,7 +73,7 @@ def compare(metric, committed, printed):
                 delta = abs(float(new) - float(old))
                 largest = max(largest, delta)
                 # The 1.001 is for the rounding of the subtraction.
-                if delta > TOLERANCE.get(metric, last_digit(old)) * 1.001:
+                if delta > last_digit(old) * 1.001:
                     problems.append(f"{name} {case}: {new}, but {old} is committed")
     return problems, largest
 
@@ -100,7 +98,7 @@ def check(metric, no_octave):
             [*command, ROOT / "scripts" / generator], cwd=ROOT, stdout=subprocess.PIPE, text=True
         )
         printed = tables(run.stdout)
-        problems, largest = compare(metric, committed, printed)
+        problems, largest = compare(committed, printed)
         if run.returncode != 0:
             problems.append(f"exit status {run.returncode}")
         if not printed:

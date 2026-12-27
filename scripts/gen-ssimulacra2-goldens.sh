@@ -40,6 +40,10 @@
 # The goldens came out the same to 8 decimals with Highway 1.2 and lcms2 2.16 as
 # with Highway 1.4 and lcms2 2.19. Run this on a CPU with fused multiply-add: one
 # without it shifts them by up to 0.01, more than the test allows on other CPUs.
+#
+# -ffp-contract=off stops the compiler from merging a multiplication and an addition
+# into one instruction, which rounds once instead of twice. GCC does that wherever its
+# default target has the instruction, and the scores then depend on the machine.
 
 set -euo pipefail
 
@@ -103,6 +107,7 @@ build_tool() {
   }
 
   echo ">> configuring vendored cloudinary src (system highway + lcms2)..." >&2
+  CFLAGS="${CFLAGS:-} -ffp-contract=off" CXXFLAGS="${CXXFLAGS:-} -ffp-contract=off" \
   cmake -S "$SRC" -B "$BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
