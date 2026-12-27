@@ -71,6 +71,11 @@ mutants-dssim:
 mutants-model:
     cargo mutants --no-default-features --features psnr,ssim,delta-e-itp,pu21 -f src/image.rs -f src/color.rs
 
+# Needs uv, Octave, CMake, Ninja, and a C++ compiler. `just check-goldens ssim` checks one metric.
+# Run the reference programs again and compare their scores with the committed ones.
+check-goldens *args:
+    ./scripts/check-goldens.py {{args}}
+
 # Mutation-test the model and all three previously-untested metrics.
 mutants: mutants-model mutants-psnr mutants-ssim mutants-dssim
 

@@ -18,8 +18,8 @@
 #   cargo test --features iw-ssim --test iw_ssim_reference \
 #       write_iw_ssim_fixtures -- --ignored
 #
-# Not run in CI (it needs Octave). The committed goldens are pinned from its
-# output; `tests/iw_ssim_reference.rs` does the comparison in CI.
+# The committed goldens are pinned from its output. CI compares them again every month,
+# with `scripts/check-goldens.py`.
 # `scripts/gen-iwssim-goldens.py` is an independent NumPy/`pyrtools`
 # reimplementation kept as a no-Octave cross-check; both print the same goldens.
 #

@@ -20,7 +20,8 @@
 # not with libjxl's default, skcms. skcms approximates the transfer functions, which
 # moves the cases in other colors by up to 0.0011; the sRGB ones stay the same.
 #
-# Not run in CI (it builds libjxl). Run it by hand after changing the fixtures
+# CI runs it every month, with `scripts/check-goldens.py`. Run it by hand after changing
+# the fixtures
 # (regenerate those first with the ignored writer test:
 #   cargo test --features butteraugli --test butteraugli_reference \
 #       write_butteraugli_fixtures -- --ignored

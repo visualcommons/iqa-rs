@@ -669,8 +669,10 @@ covers the color modes at every bit depth, down to a single window. `just
 mutants-ssim` confirms every mutant of `src/ssim.rs` is caught.
 
 The generators take their references at a pinned checksum or commit, check it on
-every run, and refuse anything else. They run by hand, not in CI, which only
-compares with the committed scores.
+every run, and refuse anything else. `scripts/check-goldens.py` runs them all and compares
+their scores with the committed ones. CI does that every month and when a generator, a
+fixture, or a committed score changes. The other CI jobs compare `iqa` with the committed
+scores.
 
 ## Cargo features
 

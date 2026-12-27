@@ -23,8 +23,8 @@
 # `ssimulacra2 ref.ppm dist.ppm` prints one line: the score (-inf..100, 100 =
 # identical). SSIMULACRA2 takes no tuning parameters.
 #
-# Not run in CI (it builds the vendored libjxl subset). Run it by hand after
-# changing the fixtures (regenerate those first with the ignored writer test:
+# CI runs it every month, with `scripts/check-goldens.py`. Run it by hand after changing
+# the fixtures (regenerate those first with the ignored writer test:
 #   cargo test --features ssimulacra2 --test ssimulacra2_reference \
 #       write_ssimulacra2_fixtures -- --ignored
 # ) or to re-verify the goldens against upstream.
