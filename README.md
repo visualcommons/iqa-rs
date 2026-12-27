@@ -392,6 +392,8 @@ different depths are each scaled to floating point as the reference tools do it.
   `iqa` does not have and damaged color data. State the color with `--color` then.
 - Two files that declare different colors are not compared. Convert one, or state the
   color of both with `--color`.
+- Images are turned as their file says. For JPEG, PNG, and TIFF files, where that is an
+  orientation tag, a note says so: other tools may ignore the tag.
 - An HDR gain map is not applied. A note says that only the base image is scored.
 - `--color` takes `srgb`, `display-p3`, `adobe-rgb`, `prophoto-rgb`, `bt709`, `bt2020`,
   `bt2100-pq`, `bt2100-hlg`, or two ITU-T H.273 code points for primaries and transfer

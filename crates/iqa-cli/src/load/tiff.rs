@@ -66,7 +66,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
     };
 
     let others = pages[1..].iter().filter(|page| !is_reduced(page)).count();
-    Ok(Decoded {
+    let orientation = pages[0].get_u32(tags::ORIENTATION).unwrap_or(1);
+    let decoded = Decoded {
         width: info.width,
         height: info.height,
         channels,
@@ -75,7 +76,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         full_scale: FullScale::Peak,
         left_out: (others > 0)
             .then(|| format!("has {} pages; only the first is scored", others + 1)),
-    })
+    };
+    Ok(decoded.turned(orientation.try_into().unwrap_or(1)))
 }
 
 /// A copy of the file that marks its alpha as straight where it is associated.
@@ -248,6 +250,18 @@ pub(super) mod tests {
             Variant::Classic,
             &[(ifd, strip.to_vec())],
         )
+    }
+
+    /// An 8-bit RGB file with an orientation tag.
+    #[cfg(all(feature = "png", feature = "jpeg"))]
+    pub fn oriented(width: u32, height: u32, samples: &[u8], orientation: u8) -> Vec<u8> {
+        let ifd = with(
+            page(width, &[8; 3], RGB),
+            tags::IMAGE_LENGTH,
+            Value::Long(vec![height]),
+        );
+        let orientation = Value::Short(vec![orientation.into()]);
+        little(with(ifd, tags::ORIENTATION, orientation), samples)
     }
 
     /// A file that has 4 bytes of samples and claims a square of this size.
