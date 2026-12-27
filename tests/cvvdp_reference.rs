@@ -105,8 +105,7 @@ const DISPLAYS: &[(&str, f64, f64)] = &[
 /// `pow` of platforms, which PQ magnifies.
 const DOUBLE_TOLERANCE: f64 = 1e-9;
 
-/// The largest difference seen in 12,520 random pairs, given the same matrices, is 2e-5, or
-/// 6e-4 for PQ, whose curve loses most of the digits of single precision.
+/// PQ needs more, as its curve loses most of the digits of single precision.
 fn single_tolerance(color: ColorSpace) -> f64 {
     if color.transfer() == TransferFunction::Pq {
         3e-5
