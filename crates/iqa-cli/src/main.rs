@@ -15,9 +15,10 @@
 //! `--metric`, `--format`, and `--list-metrics`. Scores are printed at full
 //! precision unless `--decimals` is given.
 //!
-//! The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `iw-ssim`, `ciede2000`,
+//! The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `ciede2000`,
 //! `delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `cvvdp`, `ssimulacra2`, and `butteraugli`, and
-//! `psnr-hvs-m` if the feature of that name is enabled. It is not by default, because its license restricts commercial use.
+//! `iw-ssim` and `psnr-hvs-m` if the features of those names are enabled. They are not by
+//! default, because of the licensing of the code they are ported from.
 //!
 //! Files keep their bit depth, alpha, and gray or RGB layout, and are scored in
 //! the color they declare. Remarks, such as that a file declares none and is
@@ -49,8 +50,8 @@ use bands::Scale;
 use clap::Parser;
 use iqa::{
     ButteraugliOptions, Ciede2000Options, ColorSpace, CvvdpDisplay, CvvdpOptions, DeltaEItpOptions,
-    DssimOptions, Image, IwssimOptions, MsssimOptions, PixelFormat, PsnrOptions, Pu21PsnrOptions,
-    Pu21SsimOptions, SsimOptions,
+    DssimOptions, Image, MsssimOptions, PixelFormat, PsnrOptions, Pu21PsnrOptions, Pu21SsimOptions,
+    SsimOptions,
 };
 use load::{Declared, Decoded, FullScale, Pair};
 use serde_json::{Map, Value, json};
@@ -62,6 +63,7 @@ pub enum Metric {
     Ssim,
     Dssim,
     MsSsim,
+    #[cfg(feature = "iw-ssim")]
     IwSsim,
     #[cfg(feature = "psnr-hvs-m")]
     PsnrHvsM,
@@ -83,7 +85,8 @@ impl Metric {
             Self::Ssim => iqa::ssim(a, b, SsimOptions::default()),
             Self::Dssim => iqa::dssim(a, b, DssimOptions::default()),
             Self::MsSsim => iqa::msssim(a, b, MsssimOptions::default()),
-            Self::IwSsim => iqa::iwssim(a, b, IwssimOptions::default()),
+            #[cfg(feature = "iw-ssim")]
+            Self::IwSsim => iqa::iwssim(a, b, iqa::IwssimOptions::default()),
             #[cfg(feature = "psnr-hvs-m")]
             Self::PsnrHvsM => iqa::psnr_hvs_m(a, b, iqa::PsnrHvsOptions::default()),
             Self::Ciede2000 => iqa::ciede2000(a, b, Ciede2000Options::default()),
@@ -109,6 +112,14 @@ struct MetricDef {
     /// What is published about the meaning of its scores.
     scale: &'static Scale,
 }
+
+#[cfg(feature = "iw-ssim")]
+const IW_SSIM: Result<Metric, &str> = Ok(Metric::IwSsim);
+#[cfg(not(feature = "iw-ssim"))]
+const IW_SSIM: Result<Metric, &str> = Err(
+    "this iqa-cli was built without IW-SSIM, because part of it is ported from code that its \
+     authors publish without a license; if your use is permitted, enable the `iw-ssim` feature",
+);
 
 #[cfg(feature = "psnr-hvs-m")]
 const PSNR_HVS_M: Result<Metric, &str> = Ok(Metric::PsnrHvsM);
@@ -151,7 +162,7 @@ const METRICS: &[MetricDef] = &[
     MetricDef {
         name: "iw-ssim",
         higher_is_better: true,
-        metric: Ok(Metric::IwSsim),
+        metric: IW_SSIM,
         scale: &bands::IW_SSIM,
     },
     MetricDef {
@@ -596,6 +607,7 @@ mod tests {
         assert!((score(Metric::Ssimulacra2, &img, &img) - 100.0).abs() < 1e-4);
         assert!((score(Metric::Ssim, &img, &img) - 1.0).abs() < 1e-6);
         assert!((score(Metric::MsSsim, &img, &img) - 1.0).abs() < 1e-6);
+        #[cfg(feature = "iw-ssim")]
         assert!((score(Metric::IwSsim, &img, &img) - 1.0).abs() < 1e-6);
         assert!(score(Metric::Butteraugli, &img, &img).abs() < 1e-3);
         assert!(score(Metric::Dssim, &img, &img).abs() < 1e-6); // 0 = identical
@@ -748,6 +760,7 @@ mod tests {
         assert!(score(Metric::Ssimulacra2, &reference, &distorted) < 100.0);
         assert!(score(Metric::Ssim, &reference, &distorted) < 1.0);
         assert!(score(Metric::MsSsim, &reference, &distorted) < 1.0);
+        #[cfg(feature = "iw-ssim")]
         assert!(score(Metric::IwSsim, &reference, &distorted) < 1.0);
         assert!(score(Metric::Dssim, &reference, &distorted) > 0.0);
         assert!(score(Metric::Ciede2000, &reference, &distorted) > 0.0);
@@ -783,6 +796,7 @@ mod tests {
         let names = |defs: Vec<&MetricDef>| defs.iter().map(|def| def.name).collect::<Vec<_>>();
         let mut built = names(METRICS.iter().collect());
         built.retain(|&name| cfg!(feature = "psnr-hvs-m") || name != "psnr-hvs-m");
+        built.retain(|&name| cfg!(feature = "iw-ssim") || name != "iw-ssim");
         assert_eq!(names(requested_metrics(None).unwrap()), built);
         assert_eq!(available_metrics(), built.join(", "));
         assert_eq!(names(defs("psnr, ssim,")), ["psnr", "ssim"]);

@@ -26,6 +26,9 @@ you run `iqa-cli`, [Command line](#command-line).
   iqa = { version = "2", features = ["psnr-hvs-m"] }
   ```
 
+- **`iw-ssim` is no longer in `default` or `full`** either, because part of the original
+  [has no license](README.md#license-of-iw-ssim). Name it in the same way if your use is
+  permitted.
 - `default` and `full` gain `delta-e-itp`, `pu21`, and `cvvdp`. They are pure Rust and add no
   dependency.
 - `system-lcms2` can be enabled together with the default `vendored-lcms2`, and wins. In 1.x
@@ -363,7 +366,7 @@ what it prints has changed.
 | Standard error on success                        | Empty                                | May have lines that start with `note:`                                    |
 
 **Without `--metric`, the output has other keys.** It gains `cvvdp`, `delta-e-itp`, `pu21-psnr`,
-and `pu21-ssim`, and loses `psnr-hvs-m`. `cvvdp` holds an error for files that are not sRGB,
+and `pu21-ssim`, and loses `psnr-hvs-m` and `iw-ssim`. `cvvdp` holds an error for files that are not sRGB,
 unless `--display` names a display that fits. The other three hold one without
 `--peak-luminance`, except for PQ. None of this changes the exit status. To keep the output
 stable, name the metrics you want:
@@ -371,14 +374,14 @@ stable, name the metrics you want:
 ```sh
 # 1.x
 iqa-cli --reference ref.png --distorted out.png
-# 2.0, for the same metrics except psnr-hvs-m
+# 2.0, for the same metrics except psnr-hvs-m and iw-ssim
 iqa-cli --reference ref.png --distorted out.png \
-  --metric psnr,ssim,dssim,ms-ssim,iw-ssim,ciede2000,ssimulacra2,butteraugli
+  --metric psnr,ssim,dssim,ms-ssim,ciede2000,ssimulacra2,butteraugli
 ```
 
 To get `psnr-hvs-m`, if your use is [permitted](README.md#license-of-psnr-hvs-m), install with
 `cargo install iqa-cli --features psnr-hvs-m`. Without that, naming it gives an error entry and a
-non-zero exit status.
+non-zero exit status. The same holds for `iw-ssim`.
 
 ### Input
 

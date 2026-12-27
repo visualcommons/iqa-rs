@@ -28,14 +28,15 @@ jobs:
         run: rustup toolchain install
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
-      # The license of PSNR-HVS-M restricts commercial use, so it must stay opt-in in both
-      # crates. The decoders and the conversions from `gamut-core` are opt-in so that
-      # nobody builds a crate they did not ask for. Only tests use dev-dependencies.
-      - name: Verify that default builds leave out PSNR-HVS-M and the opt-in dependencies
+      # The license of PSNR-HVS-M restricts commercial use, and part of the original of
+      # IW-SSIM has none, so both must stay opt-in in both crates. The decoders and the
+      # conversions from `gamut-core` are opt-in so that nobody builds a crate they did not
+      # ask for. Only tests use dev-dependencies.
+      - name: Verify that default builds leave out PSNR-HVS-M, IW-SSIM, and the opt-in dependencies
         run: |
           tree=$(cargo tree --workspace --edges no-dev --format '{p} {f}')
-          if grep psnr-hvs-m <<< "$tree"; then
-            echo "::error::the default features enable psnr-hvs-m"
+          if grep -E 'psnr-hvs-m|iw-ssim' <<< "$tree"; then
+            echo "::error::the default features enable psnr-hvs-m or iw-ssim"
             exit 1
           fi
           if grep -E '^[^a-z]*(gamut-|jxl |exr )' <<< "$tree"; then
@@ -45,21 +46,21 @@ jobs:
       - name: Format check
         run: cargo fmt --check
       - name: Lint
-        run: cargo clippy --all-targets --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4 -- -D warnings
-      # The features users get: vendored lcms2 and no PSNR-HVS-M. This also builds
-      # the example without that metric.
+        run: cargo clippy --all-targets --no-default-features --features full,psnr-hvs-m,iw-ssim,vendored-lcms2,gamut-core-4 -- -D warnings
+      # The features users get: vendored lcms2, and no PSNR-HVS-M or IW-SSIM. This
+      # also builds the example without them.
       - name: Lint (default features)
         run: cargo clippy --all-targets -- -D warnings
       # The features are those of docs.rs. The second command also covers private items.
       - name: Documentation without warnings or broken links
         run: |
-          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4
-          RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --document-private-items --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4
+          RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features --features full,psnr-hvs-m,iw-ssim,vendored-lcms2,gamut-core-4
+          RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --document-private-items --no-default-features --features full,psnr-hvs-m,iw-ssim,vendored-lcms2,gamut-core-4
       - name: Test (default features, vendored lcms2 backend)
         run: cargo test
       # Also compiles the examples in README.md and MIGRATION.md, which need these features.
       - name: Test (system lcms2 backend)
-        run: cargo test --no-default-features --features full,psnr-hvs-m,system-lcms2,gamut-core-4
+        run: cargo test --no-default-features --features full,psnr-hvs-m,iw-ssim,system-lcms2,gamut-core-4
       # Both backends enabled: the system one must win, so the vendored archive
       # must not be built. The separate target directory keeps the archive from
       # the vendored step above out of the search.
@@ -79,15 +80,15 @@ jobs:
       - name: Test iqa-cli
         run: cargo test -p iqa-cli
       - name: Lint iqa-cli (with PSNR-HVS-M)
-        run: cargo clippy -p iqa-cli --all-targets --features psnr-hvs-m -- -D warnings
+        run: cargo clippy -p iqa-cli --all-targets --features psnr-hvs-m,iw-ssim -- -D warnings
       - name: Test iqa-cli (with PSNR-HVS-M)
-        run: cargo test -p iqa-cli --features psnr-hvs-m
+        run: cargo test -p iqa-cli --features psnr-hvs-m,iw-ssim
       - name: Lint iqa-cli (with all formats)
         run: cargo clippy -p iqa-cli --all-targets --features tiff,exr,avif,jxl -- -D warnings
       - name: Test iqa-cli (with all formats)
         run: cargo test -p iqa-cli --features tiff,exr,avif,jxl
       - name: Documentation of iqa-cli without warnings or broken links
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items -p iqa-cli --features psnr-hvs-m,tiff,exr,avif,jxl
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items -p iqa-cli --features psnr-hvs-m,iw-ssim,tiff,exr,avif,jxl
 
   # Each metric, and the `gamut-core` conversions, enabled alone. Add every new
   # metric feature here.
@@ -151,7 +152,7 @@ jobs:
           rustup toolchain install "$msrv" --profile minimal
           echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
       - name: Test
-        run: cargo test --workspace --features psnr-hvs-m,gamut-core-4,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
+        run: cargo test --workspace --features psnr-hvs-m,iw-ssim,gamut-core-4,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
 
   platform:
     name: Test (${{ matrix.name }})
@@ -173,7 +174,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - name: Test
-        run: cargo test --workspace --features psnr-hvs-m,gamut-core-4,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
+        run: cargo test --workspace --features psnr-hvs-m,iw-ssim,gamut-core-4,iqa-cli/tiff,iqa-cli/exr,iqa-cli/avif,iqa-cli/jxl
 
   # The C++ metrics pick their instruction set at run time, and GitHub has no
   # runner with SVE vectors wider than 128 bits, so QEMU supplies the CPU.
@@ -242,7 +243,7 @@ jobs:
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
       - name: Generate coverage report
-        run: cargo llvm-cov --no-default-features --features full,psnr-hvs-m,vendored-lcms2,gamut-core-4 --lcov --output-path lcov.info
+        run: cargo llvm-cov --no-default-features --features full,psnr-hvs-m,iw-ssim,vendored-lcms2,gamut-core-4 --lcov --output-path lcov.info
       - name: Generate coverage summary
         run: cargo llvm-cov report --summary-only
       - name: Upload coverage artifact

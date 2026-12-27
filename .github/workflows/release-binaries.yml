@@ -59,19 +59,19 @@ jobs:
           # A new feature has to be added to FEATURES, or here if it must stay out.
           jq -e --arg features "$FEATURES" '
             .packages[] | select(.name == "iqa-cli") | .features | keys
-            | . == ($features | split(",") + ["default", "psnr-hvs-m"] | sort)
+            | . == ($features | split(",") + ["default", "psnr-hvs-m", "iw-ssim"] | sort)
           ' "$RUNNER_TEMP/metadata.json" || {
             echo "::error::FEATURES does not account for every feature of iqa-cli"
             exit 1
           }
           version=$(jq -r '.packages[] | select(.name == "iqa-cli") | .version' "$RUNNER_TEMP/metadata.json")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Verify that PSNR-HVS-M is left out
+      - name: Verify that PSNR-HVS-M and IW-SSIM are left out
         run: |
           tree=$(cargo tree --locked -p iqa-cli --no-default-features --features "$FEATURES" \
             --target all --edges no-dev --format '{p} {f}')
-          if grep psnr-hvs-m <<< "$tree"; then
-            echo "::error::the archives would contain psnr-hvs-m"
+          if grep -E 'psnr-hvs-m|iw-ssim' <<< "$tree"; then
+            echo "::error::the archives would contain psnr-hvs-m or iw-ssim"
             exit 1
           fi
       # The archives hold compiled code of all of these, whose licenses ask for their

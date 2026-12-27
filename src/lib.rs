@@ -66,10 +66,12 @@
 //!   implementation layered on `ssim` (which it enables).
 //! - `ms-ssim` *(default)* — multi-scale SSIM (MS-SSIM), a native implementation
 //!   that evaluates `ssim` over an image pyramid (and so enables `ssim`).
-//! - `iw-ssim` *(default)* — information content weighted SSIM (IW-SSIM, Wang &
+//! - `iw-ssim` *(opt-in)* — information content weighted SSIM (IW-SSIM, Wang &
 //!   Li 2011), a native Laplacian-pyramid extension of MS-SSIM that pools
 //!   `ssim`'s contrast-structure maps by a Gaussian-Scale-Mixture information
-//!   weight (and so enables `ssim`).
+//!   weight (and so enables `ssim`). Part of it is a port of code that its authors
+//!   publish without a license, so neither `default` nor `full` enables it. See
+//!   `THIRD-PARTY-NOTICES.md`.
 //! - `psnr-hvs-m` *(opt-in)* — PSNR-HVS-M (Ponomarenko et al. 2007), a native
 //!   DCT-domain PSNR with a contrast-sensitivity function and contrast masking.
 //!   It is a port of code that may not be used, rewritten, or adapted as the basis
