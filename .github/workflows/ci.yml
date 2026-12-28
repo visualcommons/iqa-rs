@@ -201,6 +201,24 @@ jobs:
         env:
           QEMU_CPU: max,sve512=on
 
+  # The baseline of x86-64 has no fused multiply-add, so the other jobs cannot see the
+  # compiler merge operations of the C++ metrics, which changes their scores. This level
+  # has it. An unoptimized build would not merge them either.
+  x86-64-v3:
+    name: Test (Linux x86-64-v3, optimized)
+    runs-on: ubuntu-latest
+    env:
+      CFLAGS: -march=x86-64-v3
+      CXXFLAGS: -march=x86-64-v3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Test
+        run: cargo test --release --no-default-features --features ssimulacra2,butteraugli,vendored-lcms2 --test ssimulacra2_reference --test butteraugli_reference
+
   wasm:
     name: Build (wasm32, pure Rust)
     runs-on: ubuntu-latest
@@ -257,7 +275,7 @@ jobs:
   summary:
     name: CI passed
     if: always()
-    needs: [check, features, cli-features, msrv, platform, sve, wasm, deny, coverage]
+    needs: [check, features, cli-features, msrv, platform, sve, x86-64-v3, wasm, deny, coverage]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every job succeeded
