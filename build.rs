@@ -55,6 +55,9 @@ mod native {
     /// (aarch64, or x86-64 with `-march=x86-64-v3`), scores would otherwise depend on
     /// the compiler and its flags. Highway's explicit ones are intrinsics and stay.
     ///
+    /// `cc` puts `CFLAGS` and `CXXFLAGS` after this flag, so `-ffp-contract=fast` there, or
+    /// `-ffast-math` with Clang, still turns the merging back on.
+    ///
     /// MSVC does not take this flag. Since Visual Studio 2022 it merges them only with
     /// `/fp:contract` or `/fp:fast`.
     const NO_FP_CONTRACT: &str = "-ffp-contract=off";

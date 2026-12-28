@@ -338,8 +338,10 @@ For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 wer
   move in builds for aarch64, and in x86-64 builds whose C++ flags or compiler defaults allow
   fused multiply-add, such as `-march=x86-64-v3`. SSIMULACRA2 moved by up to 0.0025 in
   [`tests/ssimulacra2_reference.rs`](tests/ssimulacra2_reference.rs). Other x86-64 builds are not
-  affected. MSVC does not take the flag, and since Visual Studio 2022 does not merge them by
-  default. Older versions can, with `/arch:AVX2` or higher.
+  affected. `CFLAGS` and `CXXFLAGS` come after the flag, so `-ffp-contract=fast` there, or
+  `-ffast-math` with Clang, still changes scores. MSVC does not take the flag, and since
+  Visual Studio 2022 does not merge them by default. Older versions can, with `/arch:AVX2` or
+  higher.
 - **Alpha:** 1.x ignored it. SSIMULACRA2 and Butteraugli now blend the images with a dark and a
   bright background, as their reference tools do. To score the color alone, drop the alpha channel and
   use `Image::srgb8`. The other metrics still ignore alpha.
