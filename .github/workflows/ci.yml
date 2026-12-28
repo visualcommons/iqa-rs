@@ -201,9 +201,9 @@ jobs:
         env:
           QEMU_CPU: max,sve512=on
 
-  # The baseline of x86-64 has no fused multiply-add, so the other jobs cannot see the
-  # compiler merge operations of the C++ metrics, which changes their scores. This level
-  # has it. An unoptimized build would not merge them either.
+  # Shows whether GCC merges operations of the C++ metrics on x86-64, which changes their
+  # scores. The other x86-64 jobs cannot: the baseline has no fused multiply-add, and GCC
+  # does not merge in unoptimized builds. Clang does, so macOS aarch64 can show it as well.
   x86-64-v3:
     name: Test (Linux x86-64-v3, optimized)
     runs-on: ubuntu-latest
