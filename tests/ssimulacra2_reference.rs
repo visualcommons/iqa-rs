@@ -176,26 +176,15 @@ const GOLDENS: &[(&str, f64)] = &[
 ];
 
 /// How far a score may be from its golden, over [`CASES`] and over [`COLOR_CASES`].
-/// The goldens come from an x86-64 CPU with fused multiply-add. On any such CPU the
-/// scores are the tool's own to all 8 digits it prints. Largest difference:
+/// The goldens come from an x86-64 CPU with fused multiply-add. On any CPU that has it,
+/// the scores are the tool's own to all 8 digits it prints. The largest difference is
+/// 4.1e-9, measured with GCC -O2 on aarch64 (NEON, emulated), and at -O3 with
+/// `-march=x86-64-v3` with GCC and Clang.
 ///
-/// | Target                  | Compiler          | [`CASES`] | [`COLOR_CASES`] |
-/// |-------------------------|-------------------|-----------|-----------------|
-/// | x86-64 AVX-512          | GCC, Clang; both  | 4.1e-9    | 3.7e-9          |
-/// | x86-64 AVX2             | GCC; both         | 4.1e-9    | 3.7e-9          |
-/// | aarch64 NEON (emulated) | GCC -O0           | 4.1e-9    | 3.7e-9          |
-/// | aarch64 NEON (emulated) | GCC -O2           | 5.1e-5    | 9.9e-4          |
-/// | aarch64 NEON (emulated) | Clang; both       | 4.1e-9    | 9.3e-4          |
-///
-/// "Both" is -O0 and -O2. On aarch64 the compilers also fuse the multiplications and
-/// additions of code that does not use Highway. With `-ffp-contract=off`, Clang -O0
-/// gives the digits of x86-64 there too. The limits for aarch64 are about twice the
-/// largest difference.
-const TOLERANCES: [f64; 2] = if cfg!(target_arch = "aarch64") {
-    [1e-4, 2e-3]
-} else {
-    [1e-6, 1e-6]
-};
+/// This holds only because `build.rs` passes `-ffp-contract=off`. Without it, compilers
+/// may also fuse the multiplications and additions of code that does not use Highway,
+/// which moved scores by up to 2.5e-3 with `-march=x86-64-v3` and by 9.9e-4 on aarch64.
+const TOLERANCE: f64 = 1e-6;
 
 /// The same without fused multiply-add. The rounding is then different in every
 /// conversion and blur, in the reference tool as well, and the metric amplifies it.
@@ -204,12 +193,12 @@ const TOLERANCES: [f64; 2] = if cfg!(target_arch = "aarch64") {
 /// SSE2 at -O0.
 const NO_FMA_TOLERANCE: f64 = 0.02;
 
-/// The tolerances for [`CASES`] and [`COLOR_CASES`] on the CPU this runs on.
-fn tolerances() -> [f64; 2] {
+/// The tolerance on the CPU this runs on.
+fn tolerance() -> f64 {
     if common::has_fma() {
-        TOLERANCES
+        TOLERANCE
     } else {
-        [NO_FMA_TOLERANCE; 2]
+        NO_FMA_TOLERANCE
     }
 }
 
@@ -218,12 +207,9 @@ fn matches_cloudinary_ssimulacra2() {
     // Scores every case before failing, so one run shows the whole spread of a
     // platform that is out of tolerance.
     let mut misses = Vec::new();
-    let [srgb_tolerance, color_tolerance] = tolerances();
-    let srgb = CASES
-        .iter()
-        .map(|&(l, r, d)| ((l, r, d, Chunks::NONE), srgb_tolerance));
-    let color = COLOR_CASES.iter().map(|&case| (case, color_tolerance));
-    for ((label, reference, distorted, chunks), tolerance) in srgb.chain(color) {
+    let tolerance = tolerance();
+    let srgb = CASES.iter().map(|&(l, r, d)| (l, r, d, Chunks::NONE));
+    for (label, reference, distorted, chunks) in srgb.chain(COLOR_CASES.iter().copied()) {
         let ours = score(reference, distorted, chunks.color())
             .unwrap_or_else(|e| panic!("{label}: ssimulacra2 errored: {e}"));
         let golden = golden(label);
@@ -232,12 +218,12 @@ fn matches_cloudinary_ssimulacra2() {
         // Captured by default; surfaces with `--nocapture` (or on failure).
         eprintln!("{label}: ours={ours:.9} cloudinary={golden:.8} (Δ={delta:.2e})");
         if delta > tolerance || delta.is_nan() {
-            misses.push((label, tolerance));
+            misses.push(label);
         }
     }
     assert!(
         misses.is_empty(),
-        "further from the reference than allowed: {misses:?}",
+        "further than {tolerance:e} from the reference: {misses:?}",
     );
 }
 
