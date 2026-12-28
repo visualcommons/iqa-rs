@@ -7,7 +7,8 @@
 
 The generators print the tables of tests/*_reference.rs. This script runs them and fails if
 
-- a score differs from the committed one by more than one unit in its last printed digit,
+- a score differs from the committed one by more than one unit in its last printed digit
+  (CVVDP's single-precision scores may also move to the next single-precision number),
 - a committed table or a row of it is printed by no generator, or the reverse, or
 - a generator writes a fixture that differs from the committed one.
 
@@ -17,6 +18,7 @@ and a C++ compiler. The C++ tools print these digits only on a CPU with fused mu
 """
 
 import argparse
+import math
 import re
 import subprocess
 import sys
@@ -41,6 +43,11 @@ METRICS = {
 OCTAVE = {"gen-ssim-goldens.sh", "gen-msssim-goldens.sh", "gen-iwssim-goldens.sh",
           "gen-psnrhvs-goldens.sh", "gen-pu21-goldens.sh"}
 
+# Metric -> the decimals of the scores that its reference computes in single precision. Those
+# of CVVDP are near 10, where neighboring numbers are 1e-6 apart, ten units in the last of
+# the 7 decimals. That is the least they can move by, and runs on GitHub have differed by it.
+SINGLE_PRECISION = {"cvvdp": 7}
+
 TABLE = re.compile(r"^const (\w+): &\[\(&str, (?:f64|\[f64; \d+\])[^=]*= &\[\n(.*?)^\];", re.M | re.S)
 ROW = re.compile(r'\(\s*"([^"]+)",([^()]*)\)', re.S)
 NUMBER = re.compile(r"-?\d[\d_]*\.?\d*(?:e-?\d+)?")
@@ -54,11 +61,19 @@ def tables(text):
     }
 
 
-def last_digit(number):
-    return 10.0 ** -len(number.partition(".")[2])
+def decimals(number):
+    return len(number.partition(".")[2])
 
 
-def compare(committed, printed):
+def tolerance(metric, number):
+    last_digit = 10.0 ** -decimals(number)
+    if decimals(number) != SINGLE_PRECISION.get(metric):
+        return last_digit
+    _, exponent = math.frexp(float(number))
+    return last_digit + 2.0 ** (exponent - 24)
+
+
+def compare(metric, committed, printed):
     """The problems with what one generator printed, and the largest difference."""
     problems, largest = [], 0.0
     for name, rows in printed.items():
@@ -73,7 +88,7 @@ def compare(committed, printed):
                 delta = abs(float(new) - float(old))
                 largest = max(largest, delta)
                 # The 1.001 is for the rounding of the subtraction.
-                if delta > last_digit(old) * 1.001:
+                if delta > tolerance(metric, old) * 1.001:
                     problems.append(f"{name} {case}: {new}, but {old} is committed")
     return problems, largest
 
@@ -98,7 +113,7 @@ def check(metric, no_octave):
             [*command, ROOT / "scripts" / generator], cwd=ROOT, stdout=subprocess.PIPE, text=True
         )
         printed = tables(run.stdout)
-        problems, largest = compare(committed, printed)
+        problems, largest = compare(metric, committed, printed)
         if run.returncode != 0:
             problems.append(f"exit status {run.returncode}")
         if not printed:

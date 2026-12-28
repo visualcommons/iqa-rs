@@ -50,6 +50,18 @@ mod native {
 #endif
 ";
 
+    /// Stops the compiler from merging a multiplication and an addition into one
+    /// operation, which rounds differently. Where the target has that operation
+    /// (aarch64, or x86-64 with `-march=x86-64-v3`), scores would otherwise depend on
+    /// the compiler and its flags. Highway's explicit ones are intrinsics and stay.
+    ///
+    /// `cc` puts `CFLAGS` and `CXXFLAGS` after this flag, so `-ffp-contract=fast` there, or
+    /// `-ffast-math` with Clang, still turns the merging back on.
+    ///
+    /// MSVC does not take this flag. Since Visual Studio 2022 it merges them only with
+    /// `/fp:contract` or `/fp:fast`.
+    const NO_FP_CONTRACT: &str = "-ffp-contract=off";
+
     /// Google Highway library sources (the `hwy` CMake target).
     const HIGHWAY_SOURCES: &[&str] = &[
         "aligned_allocator.cc",
@@ -221,7 +233,10 @@ mod native {
     fn link_lcms2(lcms2: &Path) {
         let mut build = cc::Build::new();
         // Vendored code, not ours to fix; silence its warnings like the rest.
-        build.warnings(false).include(lcms2.join("include"));
+        build
+            .warnings(false)
+            .flag_if_supported(NO_FP_CONTRACT)
+            .include(lcms2.join("include"));
         for entry in fs::read_dir(lcms2.join("src")).expect("read third_party/lcms2/src") {
             let path = entry.expect("read third_party/lcms2/src entry").path();
             if path.extension().is_some_and(|ext| ext == "c") {
@@ -254,6 +269,7 @@ mod native {
             .cpp(true)
             .std("c++11")
             .flag_if_supported("-fno-rtti")
+            .flag_if_supported(NO_FP_CONTRACT)
             // libjxl is warning-heavy; it is vendored code, not ours to fix.
             .warnings(false);
         // Disable Highway's SVE targets, so that aarch64 uses NEON. libjxl v0.8

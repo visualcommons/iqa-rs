@@ -133,19 +133,19 @@ const GOLDENS: &[(&str, f64)] = &[
 ];
 
 /// How far a distance may be from its golden, over [`CASES`] and over
-/// [`color_cases`], whose distances are up to 50 times as large. Each is about twice
+/// [`color_cases`], whose distances are up to 50 times as large. Each is at least twice
 /// the largest difference measured on targets with fused multiply-add, of which up to
 /// 5e-7 is that the tool prints 6 decimals:
 ///
-/// | Target                  | Compiler   | [`CASES`] | [`color_cases`]        |
-/// |-------------------------|------------|-----------|------------------------|
-/// | x86-64 AVX-512          | GCC, Clang | 3.5e-7    | 1.3e-6                 |
-/// | x86-64 AVX2             | GCC        | 3.3e-7    | 1.5e-6                 |
-/// | aarch64 NEON (emulated) | GCC        | 3.7e-7    | 1.2e-6                 |
-/// | aarch64 NEON (emulated) | Clang      | 9.2e-7    | 1.23e-5 (`pq_alpha`)   |
+/// | Target                  | Compiler             | [`CASES`] | [`color_cases`] |
+/// |-------------------------|----------------------|-----------|-----------------|
+/// | x86-64 AVX-512          | GCC -O3, Clang -O3   | 3.5e-7    | 1.2e-6          |
+/// | x86-64 AVX2 (emulated)  | GCC -O0              | 3.4e-7    | 1.2e-6          |
+/// | aarch64 NEON (emulated) | GCC -O2, Clang -O2   | 3.4e-7    | 1.2e-6          |
 ///
-/// Each was measured at -O0 and -O2.
-const TOLERANCES: [f64; 2] = [2e-6, 3e-5];
+/// The -O3 builds had `-march=x86-64-v3`. `build.rs` passes `-ffp-contract=off`. Without
+/// it, `pq_alpha` was 1.24e-5 off on aarch64.
+const TOLERANCES: [f64; 2] = [2e-6, 3e-6];
 
 /// The same without fused multiply-add, where every conversion and blur rounds
 /// differently. Measured on x86-64 with SSE4 and with SSE2, at -O0: 2.13e-5

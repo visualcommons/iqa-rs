@@ -545,10 +545,10 @@ How closely each metric is held to its reference, as the tests enforce it:
 
 | IQA         | Largest difference the tests allow | Compared with                                   | Fixtures                       |
 | ----------- | ---------------------------------- | ----------------------------------------------- | ------------------------------ |
-| SSIMULACRA2 | 0.000001§; 0.0001 on 64-bit ARM    | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
-| SSIMULACRA2 | 0.000001§; 0.002 on 64-bit ARM     | the same                                        | Other color spaces, alpha      |
+| SSIMULACRA2 | 0.000001§                          | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
+| SSIMULACRA2 | 0.000001§                          | the same                                        | Other color spaces, alpha      |
 | Butteraugli | 0.000002§                          | libjxl v0.8.2 `butteraugli_main`                | 8 and 16-bit, odd sizes        |
-| Butteraugli | 0.00003§                           | the same, built with lcms2                      | Other color spaces, HDR, alpha |
+| Butteraugli | 0.000003§                          | the same, built with lcms2                      | Other color spaces, HDR, alpha |
 | DSSIM       | none, bit for bit                  | `(1 - SSIM) / 2` of `iqa::ssim`                 | 8 and 16-bit                   |
 | PSNR        | 0.000000001 dB                     | `10·log10(MAX²/MSE)`                            | 8 to 16-bit, float             |
 | PSNR-HVS-M  | 0.0000000001 dB                    | `psnrhvsm.m`                                    | 8 and 16-bit, odd sizes        |
@@ -568,8 +568,9 @@ table with a reference program there are also four photographs, compressed with 
 and JPEG XL to SSIMULACRA2 scores from 56 to 91 (`scripts/gen-photo-fixtures.py`).
 
 § On CPUs with fused multiply-add: 64-bit ARM, and x86-64 with AVX2. The reference
-values come from x86-64. On ARM, compilers fuse more of the operations, which changes the
-rounding. Without fused multiply-add it differs more, and the tests allow
+values come from x86-64. `iqa` compiles the C++ code with `-ffp-contract=off`, so that the
+compiler does not fuse further operations, which would change the rounding. MSVC does not take
+that option. Without fused multiply-add the rounding differs too, and the tests allow
 0.02 for SSIMULACRA2, and 0.00005 and 0.0001 for Butteraugli. The Butteraugli tests allow
 that on Windows (MSVC) too, where its differences have not been measured. The spread
 measured across targets is recorded in their test files.
@@ -580,7 +581,7 @@ built from the exact cloudinary source we vendor (SSIMULACRA **2.1**) — produc
 on the same files, in sRGB and five other color spaces, with and without alpha,
 including deliberately non-vector-aligned fixtures that
 exercise the SIMD row-padding handling. Samples are converted to floating point as
-the tool does it, so on x86-64 with AVX2 the scores agree to all 8 decimals it
+the tool does it, so on CPUs with fused multiply-add the scores agree to all 8 decimals it
 prints. `scripts/gen-ssimulacra2-goldens.sh`
 rebuilds those reference values from source. (The oracle must be 2.1: the metric
 was retuned from 2.0 in April 2023, so an older self-contained libjxl build would
