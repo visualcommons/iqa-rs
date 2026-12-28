@@ -38,21 +38,26 @@ fn chunk(kind: &[u8; 4], data: &[u8]) -> Bytes {
     [&length.to_be_bytes()[..], &body, &crc.to_be_bytes()].concat()
 }
 
-/// An `iCCP` chunk. The profile is stored in a zlib stream without compression.
-fn iccp(profile: &[u8]) -> Bytes {
-    let length = u16::try_from(profile.len()).unwrap();
-    let (a, b) = profile.iter().fold((1u32, 0u32), |(a, b), &byte| {
+/// A zlib stream that stores the data without compression.
+fn zlib(data: &[u8]) -> Bytes {
+    let length = u16::try_from(data.len()).unwrap();
+    let (a, b) = data.iter().fold((1u32, 0u32), |(a, b), &byte| {
         let a = (a + u32::from(byte)) % 65_521;
         (a, (b + a) % 65_521)
     });
-    let data = [
-        &b"profile\0\0\x78\x01\x01"[..],
+    [
+        &b"\x78\x01\x01"[..],
         &length.to_le_bytes(),
         &(!length).to_le_bytes(),
-        profile,
+        data,
         &(b << 16 | a).to_be_bytes(),
-    ];
-    chunk(b"iCCP", &data.concat())
+    ]
+    .concat()
+}
+
+/// An `iCCP` chunk.
+fn iccp(profile: &[u8]) -> Bytes {
+    chunk(b"iCCP", &[&b"profile\0\0"[..], &zlib(profile)].concat())
 }
 
 fn cicp(codes: [u8; 4]) -> Bytes {
@@ -615,6 +620,7 @@ fn unusable_colors_are_errors_unless_one_is_stated() {
     );
     for (color, reason) in [
         (iccp(&own("icc/ProPhoto-v4.icc")), "not a transfer function"),
+        (iccp(&own("icc/Rec2020-v4.icc")), "BT.709 curve"),
         (iccp(b"not a profile"), "cannot be read"),
         (damaged, "iCCP chunk is damaged"),
         (cicp([9, 16, 0, 0]), "limited-range"),
@@ -632,6 +638,54 @@ fn unusable_colors_are_errors_unless_one_is_stated() {
         assert!(output.success, "{}", output.stderr);
         assert!(output.stderr.contains(reason), "{}", output.stderr);
     }
+}
+
+/// A PNG file of 16x16 pixels whose 8-bit R, G, and B all are `value`.
+fn flat(value: u8, color: &[u8]) -> Bytes {
+    let size = 16u32.to_be_bytes();
+    let header = [&size[..], &size, &[8, 2, 0, 0, 0]].concat();
+    let row = [&[0][..], &[value; 16 * 3]].concat();
+    [
+        &b"\x89PNG\r\n\x1a\n"[..],
+        &chunk(b"IHDR", &header),
+        color,
+        &chunk(b"IDAT", &zlib(&row.repeat(16))),
+        &chunk(b"IEND", &[]),
+    ]
+    .concat()
+}
+
+/// The sRGB profile with another curve: the parameters g, a, b, c, and d of the parametric
+/// curve of type 3 (ICC.1:2022, 10.18).
+fn srgb_with_curve(parameters: [f64; 5]) -> Bytes {
+    let mut icc = own("icc/sRGB-v4.icc");
+    let curve = b"para\0\0\0\0\0\x03\0\0";
+    let at = icc.windows(curve.len()).position(|w| w == curve).unwrap() + curve.len();
+    let fixed = parameters.map(|v| ((v * 65_536.0).round() as i32).to_be_bytes());
+    icc[at..at + 20].copy_from_slice(fixed.as_flattened());
+    icc
+}
+
+/// By its own curve, the pair with that of BT.709 differs by 10.843. Decoded with a power
+/// of 2.4, as `TransferFunction::Bt709` is, it would get the score of the other pair.
+#[test]
+fn the_bt709_curve_of_a_profile_is_not_scored_as_a_power_law() {
+    let files = Files::new("bt709-curve");
+    let args = ["-m", "delta-e-itp", "--peak-luminance", "100"];
+    let run = |curve| {
+        let color = iccp(&srgb_with_curve(curve));
+        files.run(&flat(128, &color), &flat(140, &color), &args)
+    };
+
+    let power = run([2.4, 1.0, 0.0, 1.0, 0.0]);
+    assert!(power.success, "{}", power.stderr);
+    let score = power.json["delta-e-itp"].as_f64().unwrap();
+    assert!((score - 13.479).abs() < 1e-3, "{score}");
+
+    let bt709 = run([1.0 / 0.45, 1.0 / 1.099, 0.099 / 1.099, 1.0 / 4.5, 0.081]);
+    assert!(!bt709.success, "{}", bt709.json);
+    assert_eq!(bt709.json, Value::Null);
+    assert!(bt709.stderr.contains("BT.709 curve"), "{}", bt709.stderr);
 }
 
 /// A JPEG segment.

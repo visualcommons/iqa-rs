@@ -384,8 +384,11 @@ different depths are each scaled to floating point as the reference tools do it.
 - **A file that declares no color is treated as sRGB**, and a note says so. EXR files are
   the exception, as the table says.
 - An ICC profile is used if it has a `cicp` tag, or a matrix and one curve that is
-  sRGB, BT.709, linear, or a power law. Chromaticities that equal a standard set up to
+  sRGB, linear, or a power law. Chromaticities that equal a standard set up to
   rounding become that set.
+- A profile without that tag whose curve is that of BT.709 is an error. The curve of a profile
+  says how much light a display shows, but `iqa` decodes `Bt709` as a video signal, with a
+  power of 2.4. If that is what the samples are, state `bt709` or `bt2020` with `--color`.
 - Any other profile, such as one based on tables, is an error, and so are code points
   `iqa` does not have and damaged color data. State the color with `--color` then.
 - Two files that declare different colors are not compared. Convert one, or state the

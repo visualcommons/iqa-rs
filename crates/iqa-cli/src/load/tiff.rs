@@ -495,7 +495,7 @@ pub(super) mod tests {
         let p3 = ratios(&[680, 320, 265, 690, 150, 60]);
         let d65 = Value::Rational(vec![(3127, 10_000), (3290, 10_000)]);
         let icc =
-            Value::Undefined(include_bytes!("../../tests/fixtures/icc/Rec2020-v4.icc").into());
+            Value::Undefined(include_bytes!("../../tests/fixtures/icc/AdobeCompat-v2.icc").into());
         let declared = |entries: &[(u16, &Value)]| {
             let mut ifd = page(1, &[8; 3], RGB);
             for &(tag, value) in entries {
@@ -508,8 +508,8 @@ pub(super) mod tests {
             (tags::PRIMARY_CHROMATICITIES, &p3),
         );
         let white = (tags::WHITE_POINT, &d65);
-        let bt2020 = parse_color("bt2020").unwrap();
-        assert_eq!(declared(&[white, p3, icc]), Declared::Color(bt2020));
+        let adobe = parse_color("adobe-rgb").unwrap();
+        assert_eq!(declared(&[white, p3, icc]), Declared::Color(adobe));
         let display_p3 = Declared::Color(ColorSpace::DISPLAY_P3);
         assert_eq!(declared(&[white, p3]), display_p3);
         assert_eq!(declared(&[p3]), display_p3);

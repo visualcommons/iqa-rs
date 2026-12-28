@@ -208,8 +208,8 @@ mod profile {
     ///
     /// Accepted are profiles with a `cicp` tag, and those made of a matrix and one
     /// curve for all channels, where the curve is a transfer function that
-    /// [`TransferFunction`] has. A gray image may carry an RGB profile: its samples
-    /// are then those of equal R, G, and B.
+    /// [`TransferFunction`] has, except [`TransferFunction::Bt709`]. A gray image may
+    /// carry an RGB profile: its samples are then those of equal R, G, and B.
     pub fn from_icc(icc: &[u8], gray_image: bool) -> Result<ColorSpace> {
         let profile = ColorProfile::new_from_slice(icc)
             .map_err(|e| anyhow!("the ICC profile cannot be read: {e}"))?;
@@ -350,10 +350,16 @@ mod profile {
             TransferFunction::Linear,
             TransferFunction::Gamma(gamma),
         ];
-        candidates
+        let found = candidates
             .into_iter()
             .find(|&candidate| curves.iter().all(|curve| follows(curve, candidate)))
-            .context("the curves of the ICC profile are not a transfer function iqa knows")
+            .context("the curves of the ICC profile are not a transfer function iqa knows")?;
+        // The curve of a profile gives the light that is shown. `Bt709` is a video signal:
+        // cameras encode it with this curve, but displays decode it with a power of 2.4.
+        if found == TransferFunction::Bt709 {
+            bail!("the ICC profile has the BT.709 curve, which iqa would decode as a power of 2.4");
+        }
+        Ok(found)
     }
 
     /// The exponent for which a power law meets the curve at one half.
@@ -441,7 +447,6 @@ mod profile {
                 // Adapts from a slightly different D65.
                 (file!("DisplayP3Compat-v4"), "display-p3"),
                 (file!("AdobeCompat-v2"), "adobe-rgb"),
-                (file!("Rec2020-v4"), "bt2020"),
             ] {
                 let expected = parse_color(name).unwrap();
                 assert_eq!(from_icc(icc, false).unwrap(), expected, "{name}");
@@ -488,6 +493,32 @@ mod profile {
                 let error = from_icc(icc, false).unwrap_err().to_string();
                 assert!(error.contains("not a transfer function"), "{error}");
             }
+        }
+
+        /// `TransferFunction::Bt709` stands for a video signal, which is shown with another curve.
+        #[test]
+        fn the_bt709_curve_is_refused_by_name() {
+            let refuse = |icc: &[u8], gray_image| {
+                let error = from_icc(icc, gray_image).unwrap_err().to_string();
+                assert!(error.contains("BT.709 curve"), "{error}");
+            };
+            refuse(file!("Rec2020-v4"), false);
+            refuse(file!("Rec2020-v4"), true);
+            // Only its curve is in the way.
+            let profile = ColorProfile::new_from_slice(file!("Rec2020-v4")).unwrap();
+            assert_eq!(primaries(&profile).unwrap(), Primaries::BT2020);
+            let curve = table((0..1024).map(|i| {
+                let light = decode(TransferFunction::Bt709, f64::from(i) / 1023.0);
+                (light * 65_535.0).round() as u16
+            }));
+            refuse(&build(b"RGB ", &matrix(SRGB, same(curve.clone()))), false);
+            refuse(&build(b"GRAY", &[(b"kTRC", curve)]), true);
+
+            // Code points do name the video signal.
+            let mut tags = matrix(SRGB, same(table([])));
+            tags.push((b"cicp", cicp([9, 14, 0, 1])));
+            let color = from_icc(&build(b"RGB ", &tags), false).unwrap();
+            assert_eq!(color, parse_color("bt2020").unwrap());
         }
 
         /// Assembles a display profile, with one block of data for each tag.
