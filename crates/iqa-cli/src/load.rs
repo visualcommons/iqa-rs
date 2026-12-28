@@ -1216,7 +1216,7 @@ mod tests {
     }
 
     #[test]
-    fn sizes_have_the_same_limits_in_every_format() {
+    fn sizes_have_limits_in_every_format() {
         for (width, height, fits) in [
             (32_768, 1, true),
             (1, 32_768, true),

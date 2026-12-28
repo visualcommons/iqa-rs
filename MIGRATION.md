@@ -413,7 +413,7 @@ file has, and refuses it where it would have to guess:
 | Damaged color data in a PNG file                       | Ignored                         | **Refused**, unless `--color` states the color                         |
 | CMYK JPEG                                              | Converted to RGB                | **Refused**                                                            |
 | JPEG with stray bytes between its segments             | Bytes skipped                   | **Refused**                                                            |
-| More than 32,768 pixels per side, or 2^28 in all       | Scored, if memory allows        | **Refused**                                                            |
+| More than 32,768 pixels per side, or 2^28 in all       | Scored, if memory allows        | **Refused**, as is a JPEG XL image of more than 2^28 samples           |
 | Extension that does not fit the content                | Refused                         | Read by its content                                                    |
 
 - A refused file ends the run without output on standard output, with a non-zero exit status.
