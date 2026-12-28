@@ -353,16 +353,18 @@ different depths are each scaled to floating point as the reference tools do it.
   curve of sRGB, for the media-relative colorimetric intent. Colors that BT.2020 cannot hold are
   an error and not clipped. Light up to 0.002 of full scale outside of it is kept, such as that of
   the red of Display P3, but `ssimulacra2` and `butteraugli` give an error for the slightly
-  negative samples. To score the stored samples instead, state their color with `--color`.
+  negative samples. An excess of up to 0.0001, which rounded numbers in profiles cause, is set to
+  0 or 1. To score the stored samples instead, state their color with `--color`.
 - Chromaticities that equal a standard set up to rounding become that set.
 - The BT.709 transfer function in the color encoding of a JXL file is an error too. It can
   stand for a video signal, but libjxl also writes it in place of such an ICC profile.
 - Code points that `iqa` does not have are an error, and so are an ICC profile that cannot be
   read or does not fit the samples, and a damaged or misplaced color chunk of a PNG file. State
-  the color with `--color` then. Other damage, such as an incomplete ICC profile in a JPEG file,
-  is always an error.
+  the color with `--color` then. Other damage, such as an incomplete ICC profile or stray bytes
+  between the segments in a JPEG file, is always an error. Other decoders may skip such bytes.
 - Two files that declare different colors are not compared. Convert one, or state the
-  color of both with `--color`.
+  color of both with `--color`. The exception is two files whose samples are both converted:
+  they then have the same color, and are compared even if their ICC profiles differ.
 - Images are turned as their file says. For JPEG, PNG, and TIFF files, where that is an
   orientation tag, a note says so: other tools may ignore the tag.
 - An HDR gain map is not applied. A note says that only the base image is scored.

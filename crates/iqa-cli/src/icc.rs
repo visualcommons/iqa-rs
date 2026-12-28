@@ -152,9 +152,20 @@ mod profile {
     /// The colors are those that the profile gives for the media-relative colorimetric
     /// intent, relative to its white. Alpha stays as it is.
     pub fn convert(image: &mut Decoded, icc: &[u8]) -> Result<ColorSpace> {
-        /// How far light may be outside of 0 to 1, which it then stays: more than profiles
-        /// are off by rounding, and than red in Display P3 is outside of BT.2020.
-        const ROUNDING: f64 = 2e-3;
+        /// How far light may be outside of 0 to 1: more than red in Display P3 is outside of
+        /// BT.2020.
+        const OUTSIDE: f64 = 2e-3;
+        /// How far it can be because a profile stores rounded numbers, of which some have only
+        /// four decimals. It then becomes 0 or 1, which is a third of an 8-bit step at most.
+        const ROUNDING: f64 = 1e-4;
+        let settled = |light: f64| {
+            let inside = light.clamp(0.0, 1.0);
+            if (light - inside).abs() <= ROUNDING {
+                inside
+            } else {
+                light
+            }
+        };
 
         let alpha = image.channels.has_alpha();
         let count = image.channels.count();
@@ -179,7 +190,7 @@ mod profile {
             let light = matvec3(&from_pcs, xyz);
             if light
                 .iter()
-                .any(|v| !(-ROUNDING..=1.0 + ROUNDING).contains(v))
+                .any(|v| !(-OUTSIDE..=1.0 + OUTSIDE).contains(v))
             {
                 bail!(
                     "the ICC profile gives colors that BT.2020 cannot hold, to which the samples \
@@ -187,9 +198,9 @@ mod profile {
                 );
             }
             if to_pcs.gray {
-                samples.push(srgb_oetf(xyz[1]) as f32);
+                samples.push(srgb_oetf(settled(xyz[1])) as f32);
             } else {
-                samples.extend(light.map(|v| srgb_oetf(v) as f32));
+                samples.extend(light.map(|v| srgb_oetf(settled(v)) as f32));
             }
             if alpha {
                 samples.push(at(first + count - 1) as f32);
@@ -525,6 +536,15 @@ mod profile {
             }
         }
 
+        /// The profile with a power of 3 in place of its last parametric curve of type 3.
+        fn with_cubic_curve(mut icc: Vec<u8>) -> Vec<u8> {
+            let at = icc.windows(4).rposition(|w| w == b"para").unwrap();
+            let cube =
+                [3.0, 1.0, 0.0, 1.0, 0.0].map(|v: f64| ((v * 65_536.0) as i32).to_be_bytes());
+            icc[at + 12..at + 32].copy_from_slice(cube.as_flattened());
+            icc
+        }
+
         #[test]
         fn alpha_and_gray_are_kept() {
             let icc = fixture("icc/Rec2020-v4.icc");
@@ -546,11 +566,7 @@ mod profile {
             assert_eq!(converted(&gray)[3], 0.2);
 
             // The curve of the gray profile becomes a power of 3, for which there is no color.
-            let mut icc = fixture("icc/sGrey-v4.icc");
-            let at = icc.windows(4).rposition(|w| w == b"para").unwrap();
-            let cube =
-                [3.0, 1.0, 0.0, 1.0, 0.0].map(|v: f64| ((v * 65_536.0) as i32).to_be_bytes());
-            icc[at + 12..at + 32].copy_from_slice(cube.as_flattened());
+            let icc = with_cubic_curve(fixture("icc/sGrey-v4.icc"));
             assert!(matches!(
                 declared(icc.clone(), Channels::Gray),
                 Declared::Profile(_)
@@ -565,6 +581,30 @@ mod profile {
                     "{ours} {expected}"
                 );
             }
+        }
+
+        /// The profile of Display P3 with a power of 3 as its curve, for which there is no color.
+        /// The red is outside of BT.2020 by 0.0012 in one channel, which no rounding causes.
+        #[test]
+        fn colors_just_outside_stay_and_rounding_does_not() {
+            let light = |sample: f32| srgb_eotf(sample.into());
+            let red = |icc: &[u8]| {
+                assert!(matches!(
+                    declared(icc.to_vec(), Channels::Rgb),
+                    Declared::Profile(_)
+                ));
+                let mut red = image(Channels::Rgb, Samples::U8(vec![255, 0, 0]));
+                convert(&mut red, icc).unwrap();
+                converted(&red).to_vec()
+            };
+            let p3 = red(&with_cubic_curve(fixture("icc/DisplayP3-v4.icc")));
+            let least = p3.iter().copied().fold(f32::INFINITY, f32::min);
+            assert!((-0.0015..-0.001).contains(&light(least)), "{p3:?}");
+
+            // The numbers of this profile make its own red -0.000006 in one channel.
+            let own = red(&fixture("icc/Rec2020-v4.icc"));
+            assert!(own.iter().all(|v| (0.0..=1.0).contains(v)), "{own:?}");
+            assert!(own.contains(&0.0), "{own:?}");
         }
 
         /// The green of ProPhoto RGB is outside of BT.2020.
