@@ -544,6 +544,35 @@ impl ColorSpace {
         Ok(Self::unchecked(primaries, transfer))
     }
 
+    /// The color space of two ITU-T H.273 code points: `ColourPrimaries` (table 2) and
+    /// `TransferCharacteristics` (table 3).
+    ///
+    /// These two describe samples that are full-range RGB or gray. The other fields of
+    /// H.273, matrix coefficients and the range, say how a file stores them, which its
+    /// decoder undoes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedCodePoint`] for a code point that is unspecified,
+    /// reserved, or has no counterpart here.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use iqa::ColorSpace;
+    ///
+    /// assert_eq!(ColorSpace::from_cicp(1, 13)?, ColorSpace::SRGB);
+    /// assert_eq!(ColorSpace::from_cicp(9, 16)?, ColorSpace::BT2100_PQ);
+    /// assert!(ColorSpace::from_cicp(2, 2).is_err());
+    /// # Ok::<(), iqa::Error>(())
+    /// ```
+    pub fn from_cicp(color_primaries: u16, transfer_characteristics: u16) -> Result<Self> {
+        Self::new(
+            cicp_primaries(color_primaries)?,
+            cicp_transfer(transfer_characteristics)?,
+        )
+    }
+
     /// States the luminance, in cd/m², at which a full-scale sample (`1.0` in
     /// floating point) is displayed.
     ///
@@ -663,6 +692,64 @@ impl ColorSpace {
             transfer,
         }
     }
+}
+
+pub(crate) const UNSPECIFIED: &str = "it means that the value is unspecified";
+pub(crate) const RESERVED: &str = "it is reserved";
+
+/// The primaries of a `ColourPrimaries` code point (H.273, table 2).
+fn cicp_primaries(code: u16) -> Result<Primaries> {
+    /// Illuminant C, as H.273 rounds it.
+    const C: (f64, f64) = (0.310, 0.316);
+
+    let refused = |reason| {
+        Err(Error::UnsupportedCodePoint {
+            name: "color primaries",
+            code,
+            reason,
+        })
+    };
+    match code {
+        1 => Ok(Primaries::BT709),
+        2 => refused(UNSPECIFIED),
+        4 => Primaries::new((0.67, 0.33), (0.21, 0.71), (0.14, 0.08), C),
+        5 => Primaries::new((0.64, 0.33), (0.29, 0.60), (0.15, 0.06), D65),
+        6 | 7 => Primaries::new((0.630, 0.340), (0.310, 0.595), (0.155, 0.070), D65),
+        8 => Primaries::new((0.681, 0.319), (0.243, 0.692), (0.145, 0.049), C),
+        9 => Ok(Primaries::BT2020),
+        10 => Primaries::new((1.0, 0.0), (0.0, 1.0), (0.0, 0.0), (1.0 / 3.0, 1.0 / 3.0)),
+        11 => Primaries::new(
+            (0.680, 0.320),
+            (0.265, 0.690),
+            (0.150, 0.060),
+            (0.314, 0.351),
+        ),
+        12 => Ok(Primaries::DISPLAY_P3),
+        22 => Primaries::new((0.630, 0.340), (0.295, 0.605), (0.155, 0.077), D65),
+        _ => refused(RESERVED),
+    }
+}
+
+/// The function of a `TransferCharacteristics` code point (H.273, table 3).
+fn cicp_transfer(code: u16) -> Result<TransferFunction> {
+    let reason = match code {
+        1 | 6 | 14 | 15 => return Ok(TransferFunction::Bt709),
+        4 => return Ok(TransferFunction::Gamma(2.2)),
+        5 => return Ok(TransferFunction::Gamma(2.8)),
+        8 => return Ok(TransferFunction::Linear),
+        13 => return Ok(TransferFunction::Srgb),
+        16 => return Ok(TransferFunction::Pq),
+        18 => return Ok(TransferFunction::Hlg),
+        2 => UNSPECIFIED,
+        // SMPTE ST 240, two logarithmic curves, xvYCC, BT.1361, and SMPTE ST 428-1.
+        7 | 9..=12 | 17 => "no metric supports this transfer function",
+        _ => RESERVED,
+    };
+    Err(Error::UnsupportedCodePoint {
+        name: "transfer characteristics",
+        code,
+        reason,
+    })
 }
 
 /// Mirror of the C `IqaColor` struct from `third_party/shim/shim_color.h`.
