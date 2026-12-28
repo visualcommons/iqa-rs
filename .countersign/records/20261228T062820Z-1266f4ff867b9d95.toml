@@ -1,0 +1,9 @@
+version = 1
+kind = "audit"
+created = "2026-12-28T06:28:20.293008581Z"
+
+[[file]]
+path = "src/image.rs"
+mode = "100644"
+blob = "fd181aef2f04b243a68b9b44363533fdc2560509"
+sha256 = "103218a2bfda307b4accd3725cf5ace0769313772193699a47df7d6cf9611609"
