@@ -90,6 +90,29 @@ jobs:
       - name: Documentation of iqa-cli without warnings or broken links
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items -p iqa-cli --features psnr-hvs-m,iw-ssim,tiff,exr,avif,jxl
 
+  # Lists code in the scopes of .countersign/config.toml that changed since a person signed it. On
+  # the release PR this must pass, so nothing ships before that person has reviewed or waived every
+  # change. Everywhere else it only reports, so it never holds a merge.
+  audits:
+    name: Human audits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # what was signed before, to compare with
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install: false
+      - name: Check
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          case "$BRANCH" in
+            release-plz-*) ./scripts/countersign.sh check ;;
+            *) ./scripts/countersign.sh check --report ;;
+          esac
+
   # Each metric, and the `gamut-core` conversions, enabled alone. Add every new
   # metric feature here.
   features:
