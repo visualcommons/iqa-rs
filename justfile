@@ -92,3 +92,11 @@ mutants-sweep:
     cargo mutants --no-default-features --features cvvdp -f 'src/cvvdp/*.rs'
     cargo mutants --no-default-features --features ssimulacra2,vendored-lcms2 -f src/ssimulacra2/mod.rs -f src/ssimulacra2/ffi.rs
     cargo mutants --no-default-features --features butteraugli,vendored-lcms2 -f src/butteraugli/mod.rs -f src/butteraugli/ffi.rs
+
+# Read and sign audited code. Needs mise, on Linux.
+countersign *args:
+    ./scripts/countersign.sh {{args}}
+
+# List audited code that changed since a person signed it. Fails if any did, unless given `--report`.
+check-audits *args:
+    ./scripts/countersign.sh check {{args}}

@@ -1,0 +1,39 @@
+version = 1
+kind = "audit"
+created = "2026-12-28T06:27:41.007956697Z"
+
+[[file]]
+path = ".cargo/mutants.toml"
+mode = "100644"
+blob = "59ac8dbb2868239eb7e32f3059a6c5e73ba87dbf"
+sha256 = "feaa6c9e5f0f46dd5cb2e2a5fd8b8a49770aaee8c2d55821ae531062ac48a86c"
+
+[[file]]
+path = ".countersign/config.toml"
+mode = "100644"
+blob = "0c3794a8243b278d14ddebd41bc8ce7c032176ba"
+sha256 = "f0e751aa835c75250eaaa64fca41a68f7ac2ca1ebbed3af46fe3156547d7bbfb"
+
+[[file]]
+path = ".countersign/signers"
+mode = "100644"
+blob = "20a25ef1e7751668fde9f3bb9cd05787c738eb7d"
+sha256 = "7c75538dd0eb2426b46017bf8150953a4a0cbbf68d899568652529b9e5b85d22"
+
+[[file]]
+path = "src/color.rs"
+mode = "100644"
+blob = "c4b4860c4b6c70529e305dae892a831d38a74a82"
+sha256 = "c0c0967d0b8dfabe1d4078a015be56e4931f02e4f41646195e3a306de704f28f"
+
+[[file]]
+path = "src/error.rs"
+mode = "100644"
+blob = "3f8ae36880dc93447939f9d059d840c1e3876008"
+sha256 = "d3ac8d2363366185732918488852d823eec660eda4cd22d642c5729a13bf2d5a"
+
+[[file]]
+path = "src/format.rs"
+mode = "100644"
+blob = "e899448cbe45dc768af22c9ecdf3b5618734c65f"
+sha256 = "15b131c5f22b8847ad1ccafcc6c6ab7a427c7fa8d52f5f9af553edf41e771fc5"

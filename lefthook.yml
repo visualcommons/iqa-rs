@@ -22,3 +22,10 @@ pre-push:
       run: just lint
     test:
       run: just test
+
+# Names the audited files (.countersign/config.toml) that the commit changed, and says nothing
+# otherwise. A missing binary must not fail a commit that has already been made.
+post-commit:
+  commands:
+    audited-code:
+      run: ./scripts/countersign.sh notice || true
