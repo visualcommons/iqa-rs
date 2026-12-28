@@ -98,6 +98,12 @@ jobs:
                 | [.manifest_path, .license // "unknown", .repository // "unknown"] | @tsv
               ' "$RUNNER_TEMP/metadata.json"
             )
+            # Its package leaves out the license of its repository, which the package of
+            # the repository's other crate, a dependency of it, has.
+            if [ "$name" = alloc-stdlib ]; then
+              manifest=$(jq -er 'first(.packages[] | select(.name == "alloc-no-stdlib")) | .manifest_path' \
+                "$RUNNER_TEMP/metadata.json")
+            fi
             mapfile -t files < <(
               find "$(dirname "$manifest")" -maxdepth 1 -type f \
                 -iregex '.*/\(licen[sc]e\|unlicense\|copying\|copyright\|notice\|patents\)[^/]*'
