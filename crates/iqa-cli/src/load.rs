@@ -13,6 +13,8 @@ mod tiff;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+#[cfg(any(feature = "png", feature = "tiff", feature = "jxl"))]
+use gamut_core::{self as pixel, DecodeImage};
 use iqa::{
     BitDepth, Channels, ColorSpace, Gray8, Gray16, GrayAlpha8, GrayAlpha16, GrayAlphaF32, GrayF32,
     Image, PixelFormat, Rgb8, Rgb16, RgbF32, Rgba8, Rgba16, RgbaF32,
@@ -23,14 +25,7 @@ use crate::Metric;
 /// What a file says about its color.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(
-    not(any(
-        feature = "png",
-        feature = "jpeg",
-        feature = "tiff",
-        feature = "exr",
-        feature = "avif",
-        feature = "jxl"
-    )),
+    not(any(feature = "icc", feature = "exr")),
     allow(dead_code, reason = "PNM files cannot declare a color")
 )]
 pub enum Declared {
@@ -38,6 +33,10 @@ pub enum Declared {
     Nothing,
     /// This color.
     Color(ColorSpace),
+    /// That of this ICC profile, which is none that the metrics take. The samples have to be
+    /// converted.
+    #[cfg(feature = "icc")]
+    Profile(Vec<u8>),
     /// A color that cannot be used, and why.
     Unusable(String),
 }
@@ -90,7 +89,7 @@ pub struct Decoded {
 impl Decoded {
     /// Turns the image as the orientation tag of its file says (EXIF 3.0, 4.6.5.1.6). The
     /// decoders for AVIF and JPEG XL do so on their own.
-    fn turned(mut self, orientation: u8) -> Self {
+    fn turned(mut self, orientation: u32) -> Self {
         if !(2..=8).contains(&orientation) {
             return self;
         }
@@ -224,194 +223,208 @@ fn is_avif(bytes: &[u8]) -> bool {
         .any(|brand| [b"avif", b"avio", b"avis"].contains(&brand))
 }
 
-/// A zeroed buffer, or an error where the memory for it is not available.
-///
-/// Its length is only what the header claims. The system provides zeroed memory when
-/// it is written to, so a file that ends early costs no more than what it holds.
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pnm", feature = "exr"))]
-fn buffer<T: Clone + Default>(len: Option<usize>) -> Result<Vec<T>> {
-    // `vec!` asks for zeroed memory but aborts where there is none, so this asks first.
-    Ok(vec![T::default(); check_memory::<T>(len)?])
+/// Refuses an image that is larger than the decoders of the `gamut` crates accept, which by
+/// default is 32,768 pixels per side and 2^28 in all.
+#[cfg(any(feature = "pnm", feature = "exr"))]
+fn check_size(width: u32, height: u32) -> Result<()> {
+    if !gamut_core::DecodeLimits::new().admits_dimensions(width, height) {
+        bail!("the image has {width}x{height} pixels, which exceeds the limits");
+    }
+    Ok(())
 }
 
-/// Returns `len`, or an error where the memory for that many samples is not available.
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "pnm",
-    feature = "exr",
-    feature = "avif",
-    feature = "jxl"
-))]
-fn check_memory<T>(len: Option<usize>) -> Result<usize> {
-    let len = len.context("the image is too large for this platform")?;
-    let mut probe = Vec::<T>::new();
-    probe
-        .try_reserve_exact(len)
-        .with_context(|| format!("not enough memory for {len} samples"))?;
-    // Keeps the compiler from leaving out an allocation that nothing uses.
-    drop(std::hint::black_box(probe));
-    Ok(len)
+/// Decodes an image in whichever layout has these channels: with 8-bit samples for a depth of
+/// 8, or else with 16-bit samples of that depth.
+#[cfg(any(feature = "png", feature = "tiff", feature = "jxl"))]
+fn samples<D>(
+    decoder: &D,
+    bytes: &[u8],
+    channels: Channels,
+    depth: BitDepth,
+) -> Result<(u32, u32, Samples)>
+where
+    D: DecodeImage<pixel::Gray8>
+        + DecodeImage<pixel::GrayAlpha8>
+        + DecodeImage<pixel::Rgb8>
+        + DecodeImage<pixel::Rgba8>
+        + DecodeImage<pixel::Gray16>
+        + DecodeImage<pixel::GrayAlpha16>
+        + DecodeImage<pixel::Rgb16>
+        + DecodeImage<pixel::Rgba16>,
+{
+    fn read<P: pixel::Pixel>(
+        decoder: &impl DecodeImage<P>,
+        bytes: &[u8],
+        samples: impl Fn(Vec<P::Sample>) -> Samples,
+    ) -> Result<(u32, u32, Samples)> {
+        let image = decoder.decode_image(bytes)?;
+        let (width, height) = (image.width(), image.height());
+        Ok((width, height, samples(image.into_samples())))
+    }
+    let deep = |samples| Samples::U16(samples, depth);
+    match (channels, depth) {
+        (Channels::Gray, BitDepth::Eight) => read::<pixel::Gray8>(decoder, bytes, Samples::U8),
+        (Channels::GrayAlpha, BitDepth::Eight) => {
+            read::<pixel::GrayAlpha8>(decoder, bytes, Samples::U8)
+        }
+        (Channels::Rgb, BitDepth::Eight) => read::<pixel::Rgb8>(decoder, bytes, Samples::U8),
+        (_, BitDepth::Eight) => read::<pixel::Rgba8>(decoder, bytes, Samples::U8),
+        (Channels::Gray, _) => read::<pixel::Gray16>(decoder, bytes, deep),
+        (Channels::GrayAlpha, _) => read::<pixel::GrayAlpha16>(decoder, bytes, deep),
+        (Channels::Rgb, _) => read::<pixel::Rgb16>(decoder, bytes, deep),
+        _ => read::<pixel::Rgba16>(decoder, bytes, deep),
+    }
+}
+
+/// The orientation in Exif data. As in other readers, damaged data has none.
+#[cfg(any(feature = "png", feature = "jpeg"))]
+fn orientation(exif: Option<Vec<u8>>) -> u32 {
+    exif.and_then(|exif| gamut_exif::Exif::parse(&exif).ok()?.orientation())
+        .map_or(1, u32::from)
 }
 
 /// `value · to / from`, rounded. `value` is at most `from`.
-#[cfg(any(feature = "pnm", feature = "avif", feature = "jxl"))]
+#[cfg(any(feature = "pnm", feature = "avif", all(test, feature = "jxl")))]
 fn rescale(value: u32, from: u32, to: u32) -> u16 {
     ((value * to + from / 2) / from) as u16
 }
 
 #[cfg(feature = "png")]
 mod png {
-    use std::io::Cursor;
-
-    use anyhow::{Context, Result, anyhow};
-    use image::metadata::Orientation;
+    use anyhow::{Context, Result, anyhow, bail};
+    use gamut_core::Cicp;
+    use gamut_png::{
+        ColorType, DeconstructLimits, PngDecoder, PngMetadata, SegmentKind, deconstruct_with_limits,
+    };
     use iqa::{BitDepth, Channels, ColorSpace, TransferFunction};
-    use png::{ColorType, Decoder, Info, Limits, Transformations};
 
-    use super::{Declared, Decoded, FullScale, Samples, buffer, gain_map_note};
-    use crate::icc::{exponent, from_cicp, from_icc, nearest_primaries};
+    use super::{Declared, Decoded, FullScale, gain_map_note, orientation, samples};
+    use crate::icc::{self, exponent, nearest_primaries};
+
+    /// The chunks that declare a color, in the precedence of the PNG specification (third
+    /// edition, 4.3).
+    const COLOR: [&[u8; 4]; 5] = [b"cICP", b"iCCP", b"sRGB", b"gAMA", b"cHRM"];
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
-        // Bounds one row and the metadata, such as a compressed ICC profile. The
-        // samples are not counted.
-        let limits = Limits { bytes: 1 << 30 };
-        let mut decoder = Decoder::new_with_limits(Cursor::new(bytes), limits);
-        // Palettes and depths below 8 become 8-bit samples, which is exact, and a
-        // transparent color becomes an alpha channel.
-        decoder.set_transformations(Transformations::EXPAND);
-        let mut reader = decoder.read_info()?;
-        let mut samples = buffer(reader.output_buffer_size())?;
-        let frame = reader.next_frame(&mut samples)?;
+        // Only for the chunks: the samples are not looked at.
+        let report =
+            deconstruct_with_limits(bytes, DeconstructLimits::default().with_max_image_bytes(0))?;
+        let mut color_chunks = Vec::new();
+        let mut in_samples = false;
+        for segment in &report.segments {
+            let SegmentKind::Chunk {
+                chunk_type, crc_ok, ..
+            } = segment.kind
+            else {
+                continue;
+            };
+            in_samples |= chunk_type == *b"IDAT";
+            if COLOR.contains(&&chunk_type) {
+                color_chunks.push((chunk_type, crc_ok && !in_samples));
+            } else if !crc_ok {
+                bail!(
+                    "the {} chunk of the PNG file is damaged",
+                    chunk_type.escape_ascii()
+                );
+            }
+        }
 
-        let channels = match frame.color_type {
-            ColorType::Grayscale => Channels::Gray,
-            ColorType::GrayscaleAlpha => Channels::GrayAlpha,
-            ColorType::Rgb | ColorType::Indexed => Channels::Rgb,
-            ColorType::Rgba => Channels::Rgba,
+        let transparent = report.chunk(b"tRNS").is_some();
+        let channels = match report.header.color_type {
+            ColorType::Grayscale if !transparent => Channels::Gray,
+            ColorType::Grayscale | ColorType::GrayscaleAlpha => Channels::GrayAlpha,
+            ColorType::Truecolor | ColorType::Indexed if !transparent => Channels::Rgb,
+            _ => Channels::Rgba,
         };
-        let samples = if frame.bit_depth == png::BitDepth::Sixteen {
-            let (pairs, _) = samples.as_chunks::<2>();
-            let samples = pairs.iter().map(|&pair| u16::from_be_bytes(pair));
-            Samples::U16(samples.collect(), BitDepth::Sixteen)
-        } else {
-            Samples::U8(samples)
+        let depth = match report.header.bit_depth {
+            16 => BitDepth::Sixteen,
+            _ => BitDepth::Eight,
         };
-        let chunks = chunks(bytes);
-        // The tag may follow the samples. They are complete, so what is damaged here is not needed.
-        let _ = reader.finish();
-        let exif = reader.info().exif_metadata.as_deref();
-        let orientation = exif.and_then(Orientation::from_exif_chunk);
+        let decoder = PngDecoder::new();
+        let (width, height, samples) = samples(&decoder, bytes, channels, depth)?;
+        let mut metadata = decoder.metadata(bytes)?;
+        let exif = metadata.exif.take();
         let decoded = Decoded {
-            width: frame.width,
-            height: frame.height,
+            width,
+            height,
             channels,
             samples,
-            color: color(reader.info(), &chunks),
+            color: color(metadata, &color_chunks, channels),
             // As written by Skia.
-            left_out: gain_map_note(chunks.contains(b"gmAP")),
+            left_out: gain_map_note(report.chunk(b"gmAP").is_some()),
             full_scale: FullScale::Peak,
         };
-        Ok(decoded.turned(orientation.map_or(1, Orientation::to_exif)))
+        Ok(decoded.turned(orientation(exif)))
     }
 
-    /// The types of all chunks. The decoder skips a damaged color chunk without an
-    /// error, and this is how that is noticed.
-    fn chunks(bytes: &[u8]) -> Vec<[u8; 4]> {
-        let mut types = Vec::new();
-        let mut rest = bytes.get(8..).unwrap_or_default();
-        while let Some(([l0, l1, l2, l3, kind @ ..], _)) = rest.split_first_chunk::<8>() {
-            types.push(*kind);
-            let length = u32::from_be_bytes([*l0, *l1, *l2, *l3]) as usize;
-            // Length, type, and checksum are four bytes each.
-            rest = rest.get(length.saturating_add(12)..).unwrap_or_default();
-        }
-        types
-    }
-
-    /// The color the chunks declare, in the precedence of the PNG specification
-    /// (third edition, 4.3).
-    fn color(info: &Info, chunks: &[[u8; 4]]) -> Declared {
-        let damaged =
-            |kind: &str| Declared::Unusable(format!("its {kind} chunk is damaged or misplaced"));
-        if let Some(cicp) = &info.coding_independent_code_points {
-            return from_cicp(
-                cicp.color_primaries,
-                cicp.transfer_function,
-                cicp.matrix_coefficients,
-                cicp.is_video_full_range_image,
-            )
-            .into();
-        }
-        if chunks.contains(b"cICP") {
-            return damaged("cICP");
-        }
-        if let Some(icc) = &info.icc_profile {
-            let gray = matches!(
-                info.color_type,
-                ColorType::Grayscale | ColorType::GrayscaleAlpha
-            );
-            return from_icc(icc, gray).into();
-        }
-        if chunks.contains(b"iCCP") {
-            return damaged("iCCP");
-        }
-        // Its content is only a rendering intent, which does not matter here.
-        if chunks.contains(b"sRGB") {
-            return Declared::Color(ColorSpace::SRGB);
-        }
-        if info.gama_chunk.is_none() && chunks.contains(b"gAMA") {
-            return damaged("gAMA");
-        }
-        if info.chrm_chunk.is_none() && chunks.contains(b"cHRM") {
-            return damaged("cHRM");
-        }
-        if info.gama_chunk.is_none() && info.chrm_chunk.is_none() {
-            return Declared::Nothing;
-        }
-        gama_chrm(info).into()
-    }
-
-    /// The color of the `gAMA` and `cHRM` chunks. Where one is missing, its half is
-    /// that of sRGB, as in libjxl.
-    fn gama_chrm(info: &Info) -> Result<ColorSpace> {
-        let transfer = match info.gama_chunk.map(|gamma| gamma.into_scaled()) {
-            None => TransferFunction::Srgb,
-            Some(100_000) => TransferFunction::Linear,
-            Some(encoding) => TransferFunction::Gamma(exponent(encoding.into(), 1e5)),
-        };
-        let primaries = match &info.chrm_chunk {
-            None => ColorSpace::SRGB.primaries(),
-            Some(c) => {
-                let xy = |(x, y): (png::ScaledFloat, png::ScaledFloat)| {
-                    (
-                        f64::from(x.into_scaled()) / 1e5,
-                        f64::from(y.into_scaled()) / 1e5,
-                    )
-                };
-                nearest_primaries(xy(c.red), xy(c.green), xy(c.blue), xy(c.white))
-                    .context("its cHRM chunk is invalid")?
+    /// The color that the chunks declare, each of which comes with whether it is intact and in
+    /// its place.
+    fn color(metadata: PngMetadata, chunks: &[([u8; 4], bool)], channels: Channels) -> Declared {
+        // Whether the chunk is there, or an error if it cannot be relied on.
+        let there = |kind: &[u8; 4]| {
+            let mut found = chunks.iter().filter(|(other, _)| other == kind);
+            match (found.next(), found.next()) {
+                (None, _) => Ok(false),
+                (Some((_, true)), None) => Ok(true),
+                _ => Err(damaged(kind)),
             }
         };
-        ColorSpace::new(primaries, transfer).map_err(|e| anyhow!("its gAMA chunk is invalid: {e}"))
+        let declared = || -> Result<Declared> {
+            if there(b"cICP")? {
+                let cicp = metadata.cicp.ok_or_else(|| damaged(b"cICP"))?;
+                return Ok(icc::coded(Cicp {
+                    color_primaries: cicp.color_primaries.into(),
+                    transfer_characteristics: cicp.transfer_function.into(),
+                    matrix_coefficients: cicp.matrix_coefficients.into(),
+                    full_range: cicp.full_range,
+                })
+                .into());
+            }
+            if there(b"iCCP")? {
+                let icc = metadata.icc_profile.ok_or_else(|| damaged(b"iCCP"))?;
+                return Ok(icc::declared(icc.profile, channels));
+            }
+            // Its content is only a rendering intent, which does not matter here.
+            if there(b"sRGB")? {
+                return Ok(Declared::Color(ColorSpace::SRGB));
+            }
+            let (gama, chrm) = (there(b"gAMA")?, there(b"cHRM")?);
+            if !gama && !chrm {
+                return Ok(Declared::Nothing);
+            }
+            // Where one is missing, its half is that of sRGB, as in libjxl.
+            let transfer = match metadata.gamma.filter(|&encoding| encoding != 0) {
+                None if gama => return Err(damaged(b"gAMA")),
+                None => TransferFunction::Srgb,
+                Some(100_000) => TransferFunction::Linear,
+                Some(encoding) => TransferFunction::Gamma(exponent(encoding.into(), 1e5)),
+            };
+            let primaries = match metadata.chromaticities {
+                None if chrm => return Err(damaged(b"cHRM")),
+                None => ColorSpace::SRGB.primaries(),
+                Some(c) => nearest_primaries(
+                    [c.red, c.green, c.blue, c.white]
+                        .map(|(x, y)| (f64::from(x) / 1e5, f64::from(y) / 1e5)),
+                )
+                .context("its cHRM chunk is invalid")?,
+            };
+            ColorSpace::new(primaries, transfer)
+                .map(Declared::Color)
+                .map_err(|e| anyhow!("its gAMA chunk is invalid: {e}"))
+        };
+        declared().unwrap_or_else(|e| Declared::Unusable(format!("{e:#}")))
+    }
+
+    fn damaged(kind: &[u8; 4]) -> anyhow::Error {
+        anyhow!("its {} chunk is damaged or misplaced", kind.escape_ascii())
     }
 
     #[cfg(test)]
     mod tests {
-        use super::*;
+        use ::png::{self, ColorType};
 
-        #[test]
-        fn exponents_are_what_their_rounded_reciprocal_stands_for() {
-            for (encoding, expected) in [
-                (45_455.0, 2.2),
-                (55_556.0, 1.8),
-                (45_471.0, 563.0 / 256.0),
-                (55_531.0, 461.0 / 256.0),
-                (45_460.0, 1e5 / 45_460.0),
-            ] {
-                assert_eq!(exponent(encoding, 1e5), expected, "{encoding}");
-            }
-        }
+        use super::*;
+        use crate::load::Samples;
 
         /// A 4x1 PNG with these packed samples.
         fn file(
@@ -435,6 +448,60 @@ mod png {
             writer.write_image_data(samples).unwrap();
             writer.finish().unwrap();
             file
+        }
+
+        /// The samples of an interlaced file come in seven passes, of which each has the pixels
+        /// with its number here (PNG, third edition, 8.1).
+        #[test]
+        fn interlaced_files_are_put_in_order() {
+            const PASSES: [&[u8; 8]; 8] = [
+                b"16462646",
+                b"77777777",
+                b"56565656",
+                b"77777777",
+                b"36463646",
+                b"77777777",
+                b"56565656",
+                b"77777777",
+            ];
+            let chunk = |kind: &[u8; 4], data: &[u8]| {
+                let body = [&kind[..], data].concat();
+                let sum = crate::load::crc(&body).to_be_bytes();
+                [&(data.len() as u32).to_be_bytes()[..], &body, &sum].concat()
+            };
+            let mut rows = Vec::new();
+            for pass in b'1'..=b'7' {
+                for (y, row) in PASSES.iter().enumerate() {
+                    let pixels = (0..8).filter(|&x| row[x] == pass);
+                    let pixels: Vec<u8> = pixels.map(|x| (y * 8 + x) as u8).collect();
+                    if !pixels.is_empty() {
+                        // Each row starts with its filter, which is none.
+                        rows.push(0);
+                        rows.extend(pixels);
+                    }
+                }
+            }
+            // A zlib stream that is not compressed, with its checksum.
+            let (a, b) = rows.iter().fold((1, 0), |(a, b), &byte| {
+                let a = (a + u32::from(byte)) % 65_521;
+                (a, (a + b) % 65_521)
+            });
+            let length = rows.len() as u16;
+            let data = [
+                &b"\x78\x01\x01"[..],
+                &length.to_le_bytes(),
+                &(!length).to_le_bytes(),
+                &rows,
+                &(b << 16 | a).to_be_bytes(),
+            ];
+            let file = [
+                b"\x89PNG\r\n\x1a\n".to_vec(),
+                chunk(b"IHDR", &[0, 0, 0, 8, 0, 0, 0, 8, 8, 0, 0, 0, 1]),
+                chunk(b"IDAT", &data.concat()),
+                chunk(b"IEND", &[]),
+            ];
+            let image = decode(&file.concat()).unwrap();
+            assert_eq!(image.samples, Samples::U8((0..64).collect()));
         }
 
         #[test]
@@ -502,15 +569,13 @@ mod png {
 
 #[cfg(feature = "jpeg")]
 mod jpeg {
-    use std::io::Cursor;
-
-    use anyhow::{Result, bail};
-    use image::codecs::jpeg::JpegDecoder;
-    use image::{ColorType, ImageDecoder};
+    use anyhow::{Result, anyhow, bail};
+    use gamut_core::PixelFormat;
+    use gamut_jpeg::JpegDecoder;
     use iqa::Channels;
 
-    use super::{Declared, Decoded, FullScale, Samples, buffer, gain_map_note};
-    use crate::icc::from_icc;
+    use super::{Declared, Decoded, FullScale, Samples, gain_map_note, orientation};
+    use crate::icc;
 
     /// Strings that only files with a gain map contain: the XMP namespace of Ultra
     /// HDR, the identifier of ISO 21496-1, and Apple's name for the extra image.
@@ -520,146 +585,70 @@ mod jpeg {
         b"urn:com:apple:photo:2020:aux:hdrgainmap",
     ];
 
-    /// The coded units of a JPEG file cover at most 32x32 pixels, with sampling factors
-    /// of up to 4, and take at least one bit each.
-    const MOST_PIXELS_PER_BYTE: u64 = 32 * 32 * 8;
-
     pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
-        let header = Header::read(bytes);
-        if header.components == Some(4) {
+        let decoder = JpegDecoder::new();
+        if decoder.info(bytes)?.components == 4 {
             bail!("CMYK JPEG files are not supported");
         }
-        let mut decoder = JpegDecoder::new(Cursor::new(bytes))?;
-        if header.components.is_none() {
-            bail!("the JPEG file has no frame header that can be read");
-        }
-        let (width, height) = decoder.dimensions();
-        // The decoder fills in what is missing at the end, so it would write all of a
-        // size that only the header claims.
-        if u64::from(width) * u64::from(height) > bytes.len() as u64 * MOST_PIXELS_PER_BYTE {
-            bail!("the file is too short for the {width}x{height} pixels it claims");
-        }
-        let channels = match decoder.color_type() {
-            ColorType::L8 => Channels::Gray,
-            ColorType::Rgb8 => Channels::Rgb,
+        let image = decoder.decode_native(bytes)?;
+        let channels = match image.format() {
+            PixelFormat::Gray8 => Channels::Gray,
+            PixelFormat::Rgb8 => Channels::Rgb,
             other => bail!("JPEG files with {other:?} samples are not supported"),
         };
-        let color = match decoder.icc_profile()? {
-            Some(icc) => from_icc(&icc, channels == Channels::Gray).into(),
-            None if header.icc => Declared::Unusable("its ICC profile is incomplete".into()),
-            None => Declared::Nothing,
-        };
-        let orientation = decoder.orientation()?.to_exif();
-        let mut samples = buffer(decoder.total_bytes().try_into().ok())?;
-        decoder.read_image(&mut samples)?;
+        // The decoder has read the same segments, so what is left to fail are the parts that a
+        // profile is stored in.
+        let metadata = decoder
+            .metadata(bytes)
+            .map_err(|e| anyhow!("its ICC profile is incomplete: {e}"))?;
+        let has_gain_map = GAIN_MAP
+            .iter()
+            .any(|name| bytes.windows(name.len()).any(|window| window == *name));
         let decoded = Decoded {
-            width,
-            height,
+            width: image.width(),
+            height: image.height(),
             channels,
-            samples: Samples::U8(samples),
-            color,
-            left_out: gain_map_note(
-                GAIN_MAP
-                    .iter()
-                    .any(|name| bytes.windows(name.len()).any(|window| window == *name)),
-            ),
+            samples: Samples::U8(image.into_samples()),
+            color: match metadata.icc {
+                Some(icc) => icc::declared(icc, channels),
+                None => Declared::Nothing,
+            },
+            left_out: gain_map_note(has_gain_map),
             full_scale: FullScale::Peak,
         };
-        Ok(decoded.turned(orientation))
-    }
-
-    /// What the segments before the first scan say that the decoder does not pass on.
-    #[derive(Debug, Default, PartialEq)]
-    struct Header {
-        components: Option<u8>,
-        /// Whether there is an ICC profile, complete or not.
-        icc: bool,
-    }
-
-    impl Header {
-        fn read(bytes: &[u8]) -> Self {
-            const START_OF_SCAN: u8 = 0xDA;
-            let mut header = Self::default();
-            // Skips the start-of-image marker.
-            let mut rest = bytes.get(2..).unwrap_or_default();
-            // Like the decoder, this skips fill bytes and anything else between segments.
-            while let Some(at) = rest
-                .windows(2)
-                .position(|pair| pair[0] == 0xFF && !matches!(pair[1], 0 | 0xFF))
-            {
-                let (marker, tail) = (rest[at + 1], &rest[at + 2..]);
-                let [high, low, ..] = tail else { break };
-                let length = usize::from(u16::from_be_bytes([*high, *low]));
-                let Some(body) = tail.get(2..length) else {
-                    break;
-                };
-                match marker {
-                    // DHT, JPG, and DAC share the range of the frame headers.
-                    0xC4 | 0xC8 | 0xCC => {}
-                    0xC0..=0xCF => header.components = body.get(5).copied(),
-                    0xE2 if body.starts_with(b"ICC_PROFILE\0") => header.icc = true,
-                    START_OF_SCAN => break,
-                    _ => {}
-                }
-                rest = &tail[length..];
-            }
-            header
-        }
+        Ok(decoded.turned(orientation(metadata.exif)))
     }
 
     #[cfg(test)]
     mod tests {
-        use super::Header;
+        use super::*;
 
-        #[test]
-        fn header_reads_segments_up_to_the_first_scan() {
-            let icc = b"\xFF\xD8\xFF\xE2\x00\x10ICC_PROFILE\0\x01\x02";
-            let table = b"\xFF\xC4\x00\x09\x01\x02\x03\x04\x05\x06\x07";
-            let frame = b"\xFF\xFF\xC2\x00\x08\x08\x00\x01\x00\x01\x04";
-            let scan = b"\xFF\xDA\x00\x02\xFF\xC0\x00\x08\x08\x00\x01\x00\x01\x03";
-            let file = [&icc[..], table, frame, scan].concat();
-            let expected = Header {
-                components: Some(4),
-                icc: true,
-            };
-            assert_eq!(Header::read(&file), expected);
-            let file = [&icc[..2], table, scan].concat();
-            assert_eq!(Header::read(&file), Header::default());
+        fn fixture(name: &str) -> Vec<u8> {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+            std::fs::read(format!("{dir}{name}")).unwrap()
         }
 
+        /// `make.py` had libjpeg-turbo decode these files.
         #[test]
-        fn header_skips_what_is_between_segments() {
-            for stray in [&b"\0\0"[..], b"\xFF\0", b"\x12\xFF\0\xFF\xFF"] {
-                let segment = b"\xFF\xE1\0\x04\xFF\xC0";
-                let frame = b"\xFF\xC0\x00\x08\x08\x00\x01\x00\x01\x04";
-                let file = [b"\xFF\xD8", stray, segment, stray, frame].concat();
-                assert_eq!(Header::read(&file).components, Some(4), "{stray:?}");
+        fn samples_are_those_of_libjpeg_turbo() {
+            for name in ["420.jpg", "422_progressive.jpg", "gray.jpg"] {
+                let image = decode(&fixture(name)).unwrap();
+                let expected = image::load_from_memory(&fixture(&format!("{name}.png"))).unwrap();
+                assert_eq!(
+                    image.channels.count(),
+                    usize::from(expected.color().channel_count())
+                );
+                assert_eq!(image.samples, Samples::U8(expected.into_bytes()), "{name}");
             }
         }
 
-        /// The decoder would fill all of the 12 GB with gray.
         #[test]
-        fn a_size_that_the_file_cannot_hold_is_refused() {
-            let mut file = include_bytes!("../tests/fixtures/p3_ref.jpg").to_vec();
-            let frame = file
-                .windows(4)
-                .position(|w| w == b"\xFF\xC0\0\x11")
-                .unwrap();
-            file[frame + 5..frame + 9].fill(0xFF);
-            let error = super::decode(&file).unwrap_err().to_string();
-            assert!(error.contains("too short for the 65535x65535"), "{error}");
-        }
-
-        #[test]
-        fn header_stops_at_damage() {
-            for file in [
-                &b""[..],
-                b"\xFF\xD8",
-                b"\xFF\xD8\xFF\xE2",
-                b"\xFF\xD8\xFF\xE2\x00\x00ICC_PROFILE\0",
-                b"\xFF\xD8\xFF\xE2\xFF\xFFICC_PROFILE\0",
-            ] {
-                assert_eq!(Header::read(file), Header::default(), "{file:?}");
+        fn every_cut_is_an_error() {
+            for name in ["p3_ref.jpg", "422_progressive.jpg", "gray.jpg"] {
+                let file = fixture(name);
+                for length in 0..file.len() {
+                    assert!(decode(&file[..length]).is_err(), "{name}: {length}");
+                }
             }
         }
     }
@@ -674,11 +663,12 @@ mod pnm {
     use image::{ColorType, ExtendedColorType, ImageDecoder};
     use iqa::{BitDepth, Channels};
 
-    use super::{Declared, Decoded, FullScale, Samples, buffer, rescale};
+    use super::{Declared, Decoded, FullScale, Samples, check_size, rescale};
 
     pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         let decoder = PnmDecoder::new(Cursor::new(bytes))?;
         let (width, height) = decoder.dimensions();
+        check_size(width, height)?;
         let maximum = decoder.header().maximal_sample();
         if maximum == 0 {
             bail!("the maximum sample value is zero");
@@ -698,7 +688,7 @@ mod pnm {
             ColorType::Rgba16 => (Channels::Rgba, true),
             other => bail!("PNM files with {other:?} samples are not supported"),
         };
-        let mut samples = buffer(decoder.total_bytes().try_into().ok())?;
+        let mut samples = vec![0; decoder.total_bytes().try_into()?];
         decoder.read_image(&mut samples)?;
         let samples = if wide {
             let (pairs, _) = samples.as_chunks::<2>();
@@ -746,8 +736,12 @@ mod pnm {
         use super::*;
 
         fn decode_gray(maximum: u32, values: &[u16]) -> Samples {
-            let mut file = format!("P5 {} 1 {maximum}\n", values.len()).into_bytes();
-            for value in values {
+            // No side may be longer than the limit.
+            let width = values.len().min(1000);
+            let height = values.len().div_ceil(width);
+            let mut file = format!("P5 {width} {height} {maximum}\n").into_bytes();
+            let padding = [0].iter().cycle();
+            for value in values.iter().chain(padding).take(width * height) {
                 let bytes = value.to_be_bytes();
                 file.extend(if maximum > 255 {
                     &bytes[..]
@@ -755,7 +749,13 @@ mod pnm {
                     &bytes[1..]
                 });
             }
-            decode(&file).unwrap().samples
+            match decode(&file).unwrap().samples {
+                Samples::U8(samples) => Samples::U8(samples[..values.len()].to_vec()),
+                Samples::U16(samples, depth) => {
+                    Samples::U16(samples[..values.len()].to_vec(), depth)
+                }
+                Samples::F32(_) => panic!("the samples are integers"),
+            }
         }
 
         #[test]
@@ -1161,17 +1161,17 @@ mod tests {
         }
     }
 
-    /// Files of a few bytes that claim 400 MB of samples.
+    /// Files of a few bytes that claim 256 MB of samples.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_claimed_size_takes_no_memory() {
         let files: &[Vec<u8>] = &[
             #[cfg(feature = "pnm")]
-            b"P5 20000 20000 255\n\0".to_vec(),
+            b"P5 16000 16000 255\n\0".to_vec(),
             #[cfg(feature = "png")]
             {
                 let mut png = Vec::new();
-                let mut encoder = ::png::Encoder::new(&mut png, 20_000, 20_000);
+                let mut encoder = ::png::Encoder::new(&mut png, 16_000, 16_000);
                 encoder.set_depth(::png::BitDepth::Eight);
                 drop(encoder.write_header().unwrap());
                 // Replaces the chunks after the header with the start of one with samples.
@@ -1180,21 +1180,80 @@ mod tests {
                 png
             },
             #[cfg(feature = "tiff")]
-            tiff::tests::claiming(20_000),
+            tiff::tests::claiming(16_000),
             #[cfg(feature = "exr")]
-            exr::tests::claiming(20_000),
+            exr::tests::claiming(16_000),
             #[cfg(feature = "jxl")]
-            jxl::tests::claiming(20_000),
+            jxl::tests::claiming(16_000),
         ];
         for file in files {
-            // The error is that of the end of the file, and not of missing memory.
-            let error = format!("{:#}", decode(file).unwrap_err());
-            assert!(!error.contains("memory"), "{error}");
+            assert!(decode(file).is_err());
         }
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));
         let peak = peak.unwrap().trim().trim_end_matches(" kB");
         assert!(peak.parse::<u32>().unwrap() < 200_000, "{peak} kB");
+    }
+
+    /// The fixtures of the formats that are built, with their names.
+    fn fixtures() -> Vec<(String, Vec<u8>)> {
+        const BUILT: [(&str, bool); 7] = [
+            ("png", cfg!(feature = "png")),
+            ("jpg", cfg!(feature = "jpeg")),
+            ("ppm", cfg!(feature = "pnm")),
+            ("tif", cfg!(feature = "tiff")),
+            ("exr", cfg!(feature = "exr")),
+            ("avif", cfg!(feature = "avif")),
+            ("jxl", cfg!(feature = "jxl")),
+        ];
+        let mut files = Vec::new();
+        for dir in ["tests/fixtures", "../../tests/fixtures/ssimulacra2"] {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let extension = path.extension().unwrap_or_default();
+                if BUILT
+                    .iter()
+                    .any(|&(name, built)| built && extension == name)
+                {
+                    let name = path.file_name().unwrap().display().to_string();
+                    files.push((name, std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn cut_fixtures_are_errors() {
+        for (name, file) in fixtures() {
+            for step in 0..40 {
+                let length = file.len() * step / 40;
+                assert!(decode(&file[..length]).is_err(), "{name}: {length}");
+            }
+            assert!(decode(&file[..file.len() - 1]).is_err(), "{name}");
+        }
+    }
+
+    /// Only some formats have checksums, so other damage may go unnoticed. It must not panic.
+    #[test]
+    fn damaged_fixtures_do_not_panic() {
+        for (name, file) in fixtures() {
+            for step in 0..60 {
+                let mut file = file.clone();
+                // More of the start, where the headers are.
+                let at = file.len() * step * step / 3600;
+                file[at] ^= 1 << (step % 8);
+                let image = decode(&file);
+                if name.ends_with(".png") {
+                    let noticed = match image {
+                        Err(_) => true,
+                        Ok(image) => matches!(image.color, Declared::Unusable(_)),
+                    };
+                    assert!(noticed, "{name}: {at}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1292,6 +1351,16 @@ mod tests {
     }
 }
 
+/// The checksum of PNG chunks (PNG, annex D).
+#[cfg(all(test, feature = "png"))]
+fn crc(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+        })
+    })
+}
+
 #[cfg(all(test, feature = "png", feature = "jpeg"))]
 mod orientation_tests {
     use image::metadata::Orientation;
@@ -1375,15 +1444,6 @@ mod orientation_tests {
                 [&plain[..at], &length, &body, &sum, &plain[at..]].concat()
             });
         }
-    }
-
-    /// The checksum of PNG chunks (PNG, annex D).
-    fn crc(bytes: &[u8]) -> u32 {
-        !bytes.iter().fold(u32::MAX, |crc, &byte| {
-            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
-                (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
-            })
-        })
     }
 
     #[test]

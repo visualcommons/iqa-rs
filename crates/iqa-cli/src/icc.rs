@@ -1,18 +1,10 @@
-//! The colors files declare: H.273 code points, ICC profiles, and names for
-//! `--color`.
-//!
-//! [`iqa::ColorSpace`] holds primaries and one transfer function, so that is all
-//! a declaration can be turned into. What does not fit is an error, never an
-//! approximation.
+//! The colors files declare: names and H.273 code points for `--color`, chromaticities, and
+//! ICC profiles.
 
-use anyhow::{Context, Result, bail};
-use iqa::{ColorSpace, Primaries, SignalRange, TransferFunction};
+use anyhow::{Result, bail};
+use iqa::{ColorSpace, Primaries, TransferFunction};
 
 type Xy = (f64, f64);
-
-const D65: Xy = (0.3127, 0.3290);
-/// Illuminant C, as H.273 rounds it.
-const C: Xy = (0.310, 0.316);
 
 /// The exponent of Adobe RGB (1998), 2 + 51/256.
 const ADOBE_GAMMA: f64 = 563.0 / 256.0;
@@ -23,7 +15,7 @@ fn primaries(red: Xy, green: Xy, blue: Xy, white: Xy) -> Primaries {
 }
 
 fn adobe_rgb() -> Primaries {
-    primaries((0.64, 0.33), (0.21, 0.71), (0.15, 0.06), D65)
+    primaries((0.64, 0.33), (0.21, 0.71), (0.15, 0.06), (0.3127, 0.3290))
 }
 
 fn prophoto_rgb() -> Primaries {
@@ -33,59 +25,6 @@ fn prophoto_rgb() -> Primaries {
         (0.0366, 0.0001),
         (0.3457, 0.3585),
     )
-}
-
-/// The primaries of an ITU-T H.273 `ColourPrimaries` code point (table 2).
-fn cicp_primaries(code: u8) -> Option<Primaries> {
-    Some(match code {
-        1 => Primaries::BT709,
-        4 => primaries((0.67, 0.33), (0.21, 0.71), (0.14, 0.08), C),
-        5 => primaries((0.64, 0.33), (0.29, 0.60), (0.15, 0.06), D65),
-        6 | 7 => primaries((0.630, 0.340), (0.310, 0.595), (0.155, 0.070), D65),
-        8 => primaries((0.681, 0.319), (0.243, 0.692), (0.145, 0.049), C),
-        9 => Primaries::BT2020,
-        10 => primaries((1.0, 0.0), (0.0, 1.0), (0.0, 0.0), (1.0 / 3.0, 1.0 / 3.0)),
-        11 => primaries(
-            (0.680, 0.320),
-            (0.265, 0.690),
-            (0.150, 0.060),
-            (0.314, 0.351),
-        ),
-        12 => Primaries::DISPLAY_P3,
-        22 => primaries((0.630, 0.340), (0.295, 0.605), (0.155, 0.077), D65),
-        _ => return None,
-    })
-}
-
-/// The function of an ITU-T H.273 `TransferCharacteristics` code point (table 3).
-fn cicp_transfer(code: u8) -> Option<TransferFunction> {
-    Some(match code {
-        1 | 6 | 14 | 15 => TransferFunction::Bt709,
-        4 => TransferFunction::Gamma(2.2),
-        5 => TransferFunction::Gamma(2.8),
-        8 => TransferFunction::Linear,
-        13 => TransferFunction::Srgb,
-        16 => TransferFunction::Pq,
-        18 => TransferFunction::Hlg,
-        _ => return None,
-    })
-}
-
-/// The color that a set of H.273 code points stands for.
-pub fn from_cicp(primaries: u8, transfer: u8, matrix: u8, full_range: bool) -> Result<ColorSpace> {
-    let range = if full_range {
-        SignalRange::Full
-    } else {
-        SignalRange::Limited
-    };
-    if matrix != 0 {
-        bail!("H.273 matrix coefficients {matrix} mean that the samples are not RGB");
-    }
-    let primaries = cicp_primaries(primaries)
-        .with_context(|| format!("H.273 color primaries {primaries} are not supported"))?;
-    let transfer = cicp_transfer(transfer)
-        .with_context(|| format!("H.273 transfer characteristics {transfer} are not supported"))?;
-    Ok(ColorSpace::new(primaries, transfer)?.with_range(range)?)
 }
 
 /// The names `--color` takes, besides a pair of H.273 code points.
@@ -111,7 +50,7 @@ pub fn parse_color(text: &str) -> Result<ColorSpace> {
             let Some((primaries, transfer)) = codes else {
                 bail!("expected one of {NAMES}, or two H.273 code points such as 9/16");
             };
-            return from_cicp(primaries, transfer, 0, true);
+            return Ok(ColorSpace::from_cicp(primaries, transfer)?);
         }
     };
     Ok(ColorSpace::new(primaries, transfer)?)
@@ -120,32 +59,17 @@ pub fn parse_color(text: &str) -> Result<ColorSpace> {
 /// Every set of primaries this CLI knows. A file stores rounded numbers, so a set
 /// that matches one of these up to rounding is replaced by it: two files that
 /// both mean Display P3 then declare the same color.
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "tiff",
-    feature = "exr",
-    feature = "avif",
-    feature = "jxl"
-))]
+#[cfg(any(feature = "icc", feature = "exr"))]
 fn known_primaries() -> impl Iterator<Item = Primaries> {
-    [adobe_rgb(), prophoto_rgb()].into_iter().chain(
-        [1, 12, 9, 11, 4, 5, 6, 8, 22]
-            .into_iter()
-            .filter_map(cicp_primaries),
-    )
+    let coded = [1, 12, 9, 11, 4, 5, 6, 8, 22]
+        .into_iter()
+        .filter_map(|code| Some(ColorSpace::from_cicp(code, 13).ok()?.primaries()));
+    [adobe_rgb(), prophoto_rgb()].into_iter().chain(coded)
 }
 
 /// The primaries with these chromaticities, or the known set they round to.
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "tiff",
-    feature = "exr",
-    feature = "avif",
-    feature = "jxl"
-))]
-pub fn nearest_primaries(red: Xy, green: Xy, blue: Xy, white: Xy) -> Result<Primaries> {
+#[cfg(any(feature = "png", feature = "tiff", feature = "exr", feature = "jxl"))]
+pub fn nearest_primaries([red, green, blue, white]: [Xy; 4]) -> Result<Primaries> {
     /// Far below the distance between any two known sets.
     const TOLERANCE: f64 = 5e-4;
     let close = |a: Xy, b: Xy| (a.0 - b.0).abs() < TOLERANCE && (a.1 - b.1).abs() < TOLERANCE;
@@ -174,531 +98,511 @@ pub fn exponent(encoding: f64, scale: f64) -> f64 {
         .unwrap_or(exact)
 }
 
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "tiff",
-    feature = "avif",
-    feature = "jxl"
-))]
-pub use profile::from_icc;
+#[cfg(feature = "icc")]
+pub use profile::{coded, convert, declared};
 
 /// ICC profiles (ICC.1:2022).
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "tiff",
-    feature = "avif",
-    feature = "jxl"
-))]
+#[cfg(feature = "icc")]
 mod profile {
     use anyhow::{Context, Result, anyhow, bail};
-    use iqa::{ColorSpace, Primaries, TransferFunction};
-    use moxcms::{
-        Chromaticity, ColorProfile, DataColorSpace, Matrix3d, ParametricCurve, ToneReprCurve,
-        Vector3d, XyY, Xyzd, adaption_matrix_d,
-    };
+    use gamut_cmm::{Pipeline, device_to_pcs};
+    use gamut_color::lab::{D50_XYZ, lab_to_xyz};
+    use gamut_color::linalg::{mat_inv_3x3, mat_mul3, matvec3};
+    use gamut_color::matrix::{bradford_adapt, rgb_to_xyz_matrix};
+    use gamut_color::transfer::{srgb_eotf, srgb_oetf};
+    use gamut_core::Cicp;
+    use gamut_icc::{DeviceClass, IccProfile, KnownTag, RenderingIntent, TagData};
+    use iqa::{Channels, ColorSpace, Primaries, TransferFunction};
 
-    use super::{ADOBE_GAMMA, from_cicp, known_primaries, nearest_primaries};
+    use super::{ADOBE_GAMMA, known_primaries};
+    use crate::load::{Declared, Decoded, Samples};
 
-    /// The white of the profile connection space (ICC.1:2022, 7.2.16).
-    const D50: Xyzd = Xyzd::new(0.9642, 1.0, 0.8249);
+    /// The color of these H.273 code points.
+    pub fn coded(cicp: Cicp) -> Result<ColorSpace> {
+        Ok(ColorSpace::try_from(cicp)?)
+    }
 
-    /// Reads the color of an ICC profile embedded in an RGB or a gray image.
+    /// Reads the color of an ICC profile embedded in an image with these channels: that of its
+    /// `cicp` tag, or else the known color that it does not differ from. Any other is
+    /// [`Declared::Profile`], for [`convert`].
     ///
-    /// Accepted are profiles with a `cicp` tag, and those made of a matrix and one
-    /// curve for all channels, where the curve is a transfer function that
-    /// [`TransferFunction`] has, except [`TransferFunction::Bt709`]. A gray image may
-    /// carry an RGB profile: its samples are then those of equal R, G, and B.
-    pub fn from_icc(icc: &[u8], gray_image: bool) -> Result<ColorSpace> {
-        let profile = ColorProfile::new_from_slice(icc)
-            .map_err(|e| anyhow!("the ICC profile cannot be read: {e}"))?;
-        let gray_profile = match profile.color_space {
-            DataColorSpace::Rgb => false,
-            DataColorSpace::Gray if gray_image => true,
+    /// A gray image may carry an RGB profile: its samples are then those of equal R, G,
+    /// and B.
+    pub fn declared(icc: Vec<u8>, channels: Channels) -> Declared {
+        let known = read(&icc, channels).and_then(|(profile, to_pcs)| {
+            if let Some(TagData::Cicp(cicp)) = profile.get(KnownTag::Cicp) {
+                return coded(*cicp)
+                    .map(Some)
+                    .context("the ICC profile has a cicp tag that cannot be used");
+            }
+            to_pcs?.known_color()
+        });
+        match known {
+            Ok(Some(color)) => Declared::Color(color),
+            Ok(None) => Declared::Profile(icc),
+            Err(e) => Declared::Unusable(format!("{e:#}")),
+        }
+    }
+
+    /// Converts the samples of an image to the primaries of BT.2020 with the curve of sRGB,
+    /// by the ICC profile that it declares, and returns that color.
+    ///
+    /// The colors are those that the profile gives for the media-relative colorimetric
+    /// intent, relative to its white. Alpha stays as it is.
+    pub fn convert(image: &mut Decoded, icc: &[u8]) -> Result<ColorSpace> {
+        /// How far light may be outside of 0 to 1, which it then stays: more than profiles
+        /// are off by rounding, and than red in Display P3 is outside of BT.2020.
+        const ROUNDING: f64 = 2e-3;
+
+        let alpha = image.channels.has_alpha();
+        let count = image.channels.count();
+        let (_, to_pcs) = read(icc, image.channels)?;
+        let to_pcs = to_pcs?;
+        let from_pcs = from_pcs(Primaries::BT2020)?;
+        let at = |i: usize| match &image.samples {
+            Samples::U8(samples) => f64::from(samples[i]) / 255.0,
+            Samples::U16(samples, depth) => f64::from(samples[i]) / depth.max_value(),
+            Samples::F32(samples) => samples[i].into(),
+        };
+        let pixels = image.width as usize * image.height as usize;
+        let mut samples = Vec::with_capacity(pixels * (if to_pcs.gray { 1 } else { 3 } + 1));
+        for pixel in 0..pixels {
+            let first = pixel * count;
+            let rgb = if count >= 3 {
+                [0, 1, 2].map(|channel| at(first + channel))
+            } else {
+                [at(first); 3]
+            };
+            let xyz = to_pcs.xyz(rgb)?;
+            let light = matvec3(&from_pcs, xyz);
+            if light
+                .iter()
+                .any(|v| !(-ROUNDING..=1.0 + ROUNDING).contains(v))
+            {
+                bail!(
+                    "the ICC profile gives colors that BT.2020 cannot hold, to which the samples \
+                     would be converted; state a color with --color, or convert the image"
+                );
+            }
+            if to_pcs.gray {
+                samples.push(srgb_oetf(xyz[1]) as f32);
+            } else {
+                samples.extend(light.map(|v| srgb_oetf(v) as f32));
+            }
+            if alpha {
+                samples.push(at(first + count - 1) as f32);
+            }
+        }
+        image.samples = Samples::F32(samples);
+        image.channels = match (to_pcs.gray, alpha) {
+            (true, false) => Channels::Gray,
+            (true, true) => Channels::GrayAlpha,
+            (false, false) => Channels::Rgb,
+            (false, true) => Channels::Rgba,
+        };
+        Ok(ColorSpace::new(Primaries::BT2020, TransferFunction::Srgb)?)
+    }
+
+    /// Parses a profile that fits the samples of an image, and what it says about them.
+    fn read(icc: &[u8], channels: Channels) -> Result<(IccProfile, Result<ToPcs>)> {
+        use gamut_icc::ColorSpace::{Gray, Lab, Rgb, Xyz};
+
+        let profile =
+            IccProfile::parse(icc).map_err(|e| anyhow!("the ICC profile cannot be read: {e}"))?;
+        let header = &profile.header;
+        let gray = match header.data_color_space {
+            Rgb => false,
+            Gray if channels.count() < 3 => true,
             other => {
                 bail!("the ICC profile is for {other:?} samples, which the image does not have")
             }
         };
-        if let Some(cicp) = &profile.cicp {
-            return from_cicp(
-                cicp.color_primaries as u8,
-                cicp.transfer_characteristics as u8,
-                cicp.matrix_coefficients as u8,
-                cicp.full_range,
-            )
-            .context("the ICC profile has a cicp tag that cannot be used");
-        }
-        // Where both exist, the table is the profile's meaning and the matrix only a
-        // fallback (ICC.1:2022, 8.4.2).
-        let tables = [
-            &profile.lut_a_to_b_perceptual,
-            &profile.lut_a_to_b_colorimetric,
-            &profile.lut_a_to_b_saturation,
-        ];
-        if tables.iter().any(|table| table.is_some()) {
-            bail!("the ICC profile is table-based");
-        }
-        if gray_profile {
-            let curve = profile.gray_trc.as_ref();
-            let curve = curve.context("the ICC profile has no gray curve")?;
-            // Only the curve matters: gray has no hue to place among primaries.
-            return Ok(ColorSpace::new(Primaries::BT709, transfer(&[curve])?)?);
-        }
-        let (Some(red), Some(green), Some(blue)) =
-            (&profile.red_trc, &profile.green_trc, &profile.blue_trc)
-        else {
-            bail!("the ICC profile has neither a cicp tag nor a matrix with curves");
+        let lab = match (header.device_class, header.pcs) {
+            (
+                DeviceClass::Input
+                | DeviceClass::Display
+                | DeviceClass::Output
+                | DeviceClass::ColorSpace,
+                Xyz | Lab,
+            ) => header.pcs == Lab,
+            (class, _) => bail!("the ICC profile is of the class {class:?}, not for images"),
         };
-        let transfer = transfer(&[red, green, blue])?;
-        Ok(ColorSpace::new(primaries(&profile)?, transfer)?)
+        let to_pcs = device_to_pcs(&profile, RenderingIntent::MediaRelativeColorimetric)
+            .map(|pipeline| ToPcs {
+                pipeline,
+                gray,
+                lab,
+            })
+            .map_err(|e| anyhow!("the ICC profile cannot be used: {e}"));
+        Ok((profile, to_pcs))
     }
 
-    /// The primaries of a matrix profile.
-    ///
-    /// Its colorants are relative to D50. Known sets are recognized in that form,
-    /// because profiles disagree on whether they state the white they were adapted
-    /// from. For the rest the adaptation is undone, as libjxl does: with the `chad`
-    /// tag, or else from the media white with the Bradford transform.
-    fn primaries(profile: &ColorProfile) -> Result<Primaries> {
-        /// Profiles store four decimals and differ in how they round D50.
-        const TOLERANCE: f64 = 1e-3;
+    /// The conversion from samples to the profile connection space.
+    struct ToPcs {
+        pipeline: Pipeline,
+        gray: bool,
+        /// Whether the space is CIELAB and not CIE XYZ.
+        lab: bool,
+    }
 
-        let colorants = [
-            profile.red_colorant,
-            profile.green_colorant,
-            profile.blue_colorant,
-        ]
-        .map(|c| [c.x, c.y, c.z]);
-        let close =
-            |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < TOLERANCE);
-        let known = known_primaries().find(|known| {
-            let known = d50_colorants(known);
-            colorants.iter().zip(&known).all(|(a, b)| close(a, b))
-        });
-        if let Some(known) = known {
-            return Ok(known);
+    impl ToPcs {
+        /// The CIE XYZ of a color, relative to a D50 white with a Y of 1.
+        fn xyz(&self, rgb: [f64; 3]) -> Result<[f64; 3]> {
+            let mut pcs = [0.0; 3];
+            self.pipeline
+                .eval(if self.gray { &rgb[..1] } else { &rgb }, &mut pcs)
+                .map_err(|e| anyhow!("the ICC profile cannot be used: {e}"))?;
+            Ok(if self.lab {
+                lab_to_xyz(pcs, D50_XYZ)
+            } else {
+                pcs
+            })
         }
 
-        // Primaries say how much of each makes white. Here the matrix says so too, so
-        // the two must agree.
-        let sum = [0, 1, 2].map(|i| colorants.iter().map(|c| c[i]).sum::<f64>());
-        if !sum
-            .iter()
-            .zip([D50.x, D50.y, D50.z])
-            .all(|(a, b)| (a - b).abs() < 5e-3)
-        {
-            bail!("the matrix of the ICC profile does not map white to white");
-        }
-        let undo = match profile.chromatic_adaptation {
-            Some(chad) if chad.determinant().is_some_and(|d| d != 0.0) => chad.inverse(),
-            Some(_) => bail!("the chromatic adaptation of the ICC profile cannot be undone"),
-            None => {
-                let white = profile.media_white_point.unwrap_or(D50);
-                adaption_matrix_d(D50.to_xyz(), white.to_xyz())
+        /// The known color that gives every probe the same light as the profile, up to the
+        /// precision of 8-bit samples and of the numbers in profiles. The closest, if there
+        /// are several.
+        fn known_color(&self) -> Result<Option<ColorSpace>> {
+            let mut probes = Vec::new();
+            for probe in probes_of(self.gray) {
+                probes.push((probe, self.xyz(probe)?));
             }
-        };
-        let xy = |v: [f64; 3]| {
-            let v = undo.mul_vector(Vector3d { v }).v;
-            let sum = v[0] + v[1] + v[2];
-            (v[0] / sum, v[1] / sum)
-        };
-        let [red, green, blue] = colorants.map(xy);
-        nearest_primaries(red, green, blue, xy([D50.x, D50.y, D50.z]))
-            .context("the ICC profile has a matrix that is not made of primaries")
-    }
+            let exponents = [1.8, 461.0 / 256.0, ADOBE_GAMMA, 2.2, 2.4, 2.6, 2.8];
+            let transfers = exponents.map(TransferFunction::Gamma);
+            let transfers = [TransferFunction::Srgb, TransferFunction::Linear]
+                .into_iter()
+                .chain(transfers);
+            // Gray has no hue to place among primaries.
+            let primaries = known_primaries().filter(|&p| !self.gray || p == Primaries::BT709);
 
-    /// The XYZ of each primary as an ICC profile stores it, adapted to D50.
-    fn d50_colorants(primaries: &Primaries) -> [[f64; 3]; 3] {
-        let xyz = |(x, y): (f64, f64)| {
-            let c = Chromaticity::new(x as f32, y as f32).to_scaled_xyzd();
-            [c.x, c.y, c.z]
-        };
-        let [r, g, b] = [primaries.red(), primaries.green(), primaries.blue()].map(xyz);
-        let (x, y) = primaries.white();
-        let white = XyY::new(x, y, 1.0).to_xyzd();
-        let columns = Matrix3d {
-            v: [0, 1, 2].map(|i| [r[i], g[i], b[i]]),
-        };
-        let matrix = adaption_matrix_d(white.to_xyz(), D50.to_xyz())
-            .mat_mul(ColorProfile::rgb_to_xyz_d(columns, white))
-            .v;
-        [0, 1, 2].map(|c| [0, 1, 2].map(|row| matrix[row][c]))
-    }
-
-    /// The transfer function that all `curves` follow.
-    fn transfer(curves: &[&ToneReprCurve]) -> Result<TransferFunction> {
-        let first = curves[0];
-        let gamma = match first {
-            ToneReprCurve::Lut(table) if table.is_empty() => 1.0,
-            ToneReprCurve::Lut(table) if table.len() == 1 => f64::from(table[0]) / 256.0,
-            // The parameter is a 16.16 fixed-point number, so 2.2 is stored as 2.199997.
-            ToneReprCurve::Parametric(params) if params.len() == 1 => {
-                let exact = f64::from(params[0]);
-                let short = (exact * 1e4).round() / 1e4;
-                if (exact - short).abs() < 1e-5 {
-                    short
-                } else {
-                    exact
+            let mut best = None;
+            for primaries in primaries {
+                let from_pcs = from_pcs(primaries)?;
+                let lights = probes
+                    .iter()
+                    .map(|&(probe, xyz)| (probe, matvec3(&from_pcs, xyz)));
+                let lights: Vec<_> = lights.collect();
+                for transfer in transfers.clone() {
+                    if let Some(off) = distance(&lights, transfer)
+                        && best.is_none_or(|(least, _)| off < least)
+                    {
+                        best = Some((off, ColorSpace::new(primaries, transfer)?));
+                    }
                 }
             }
-            _ => fit_gamma(first)?,
-        };
-        let candidates = [
-            TransferFunction::Srgb,
-            TransferFunction::Bt709,
-            TransferFunction::Linear,
-            TransferFunction::Gamma(gamma),
-        ];
-        let found = candidates
-            .into_iter()
-            .find(|&candidate| curves.iter().all(|curve| follows(curve, candidate)))
-            .context("the curves of the ICC profile are not a transfer function iqa knows")?;
-        // The curve of a profile gives the light that is shown. `Bt709` is a video signal:
-        // cameras encode it with this curve, but displays decode it with a power of 2.4. The
-        // metrics that measure the light of a display do so too; the others use this curve.
-        if found == TransferFunction::Bt709 {
-            bail!(
-                "the ICC profile has the BT.709 curve, which iqa would decode as a power of 2.4 \
-                 for delta-e-itp, pu21-psnr, pu21-ssim, and cvvdp"
-            );
+            Ok(best.map(|(_, color)| color))
         }
-        Ok(found)
     }
 
-    /// The exponent for which a power law meets the curve at one half.
-    fn fit_gamma(curve: &ToneReprCurve) -> Result<f64> {
-        let gamma = evaluate(curve, 0.5)?.ln() / 0.5f64.ln();
-        // A table of 16-bit values fixes the exponent to about four decimals.
-        let common = [1.8, 461.0 / 256.0, ADOBE_GAMMA, 2.2, 2.4, 2.6];
-        Ok(common
-            .into_iter()
-            .find(|common| (common - gamma).abs() < 3e-4)
-            .unwrap_or((gamma * 1e3).round() / 1e3))
+    /// The samples that profiles are compared at: ramps of gray and of each channel, which
+    /// show their curves, and a grid, which shows how tables mix the channels.
+    fn probes_of(gray: bool) -> Vec<[f64; 3]> {
+        const STEPS: u32 = 255;
+        const GRID: u32 = 8;
+        let ramp = (0..=STEPS).map(|i| f64::from(i) / f64::from(STEPS));
+        let mut probes: Vec<_> = ramp.clone().map(|v| [v; 3]).collect();
+        if !gray {
+            probes.extend(ramp.flat_map(|v| [[v, 0.0, 0.0], [0.0, v, 0.0], [0.0, 0.0, v]]));
+            let side = GRID + 1;
+            probes.extend((0..side.pow(3)).map(|i| {
+                [i / side / side, i / side % side, i % side].map(|v| f64::from(v) / f64::from(GRID))
+            }));
+        }
+        probes
     }
 
-    /// Whether the curve is the transfer function, up to the precision of tables.
-    fn follows(curve: &ToneReprCurve, transfer: TransferFunction) -> bool {
-        const STEPS: u32 = 1024;
+    /// The largest difference between the light of the probes and what `transfer` gives for
+    /// them, or `None` if any is too large.
+    fn distance(lights: &[([f64; 3], [f64; 3])], transfer: TransferFunction) -> Option<f64> {
         /// Less light than one 8-bit step of sRGB at black.
-        const LIGHT: f64 = 1.0 / 4096.0;
+        const BLACK: f64 = 1.0 / 4096.0;
+        /// Profiles store four decimals, and differ in how they round and adapt white.
+        const MATRIX: f64 = 3e-3;
         /// Half an 8-bit step, which short tables miss between their entries.
         const SAMPLE: f64 = 0.5 / 255.0;
 
-        (0..=STEPS).all(|i| {
-            let x = f64::from(i) / f64::from(STEPS);
-            let Ok(light) = evaluate(curve, x) else {
-                return false;
-            };
-            let near = |offset: f64| decode(transfer, (x + offset).clamp(0.0, 1.0));
-            (light - near(0.0)).abs() <= LIGHT || (near(-SAMPLE)..=near(SAMPLE)).contains(&light)
-        })
-    }
-
-    /// The light that a sample stands for, both from 0 to 1.
-    fn decode(transfer: TransferFunction, x: f64) -> f64 {
-        match transfer {
-            TransferFunction::Srgb if x <= 0.04045 => x / 12.92,
-            TransferFunction::Srgb => ((x + 0.055) / 1.055).powf(2.4),
-            TransferFunction::Bt709 if x <= 0.081 => x / 4.5,
-            TransferFunction::Bt709 => ((x + 0.099) / 1.099).powf(1.0 / 0.45),
-            TransferFunction::Gamma(gamma) => x.powf(gamma),
-            _ => x,
-        }
-    }
-
-    /// The value of the curve at `x` (ICC.1:2022, 10.6 and 10.18).
-    fn evaluate(curve: &ToneReprCurve, x: f64) -> Result<f64> {
-        Ok(match curve {
-            ToneReprCurve::Lut(table) => match table[..] {
-                [] => x,
-                [gamma] => x.powf(f64::from(gamma) / 256.0),
-                _ => {
-                    let at = x * (table.len() - 1) as f64;
-                    let low = (at as usize).min(table.len() - 2);
-                    let (a, b) = (f64::from(table[low]), f64::from(table[low + 1]));
-                    (a + (b - a) * (at - low as f64)) / 65_535.0
+        let decode = |sample: f64| match transfer {
+            TransferFunction::Srgb => srgb_eotf(sample),
+            TransferFunction::Gamma(gamma) => sample.powf(gamma),
+            _ => sample,
+        };
+        let mut most = 0.0_f64;
+        for &(probe, light) in lights {
+            let brightest = decode(probe.into_iter().fold(0.0, f64::max));
+            let matrix = MATRIX * brightest;
+            for (sample, light) in probe.into_iter().zip(light) {
+                let off = (light - decode(sample)).abs();
+                let low = decode((sample - SAMPLE).max(0.0)) - matrix;
+                let high = decode((sample + SAMPLE).min(1.0)) + matrix;
+                if off > BLACK + matrix && !(low..=high).contains(&light) {
+                    return None;
                 }
-            },
-            ToneReprCurve::Parametric(params) => {
-                let curve = ParametricCurve::new(params)
-                    .context("the ICC profile has a curve of an unknown type")?;
-                f64::from(curve.eval(x as f32)).clamp(0.0, 1.0)
+                most = most.max(off);
             }
-        })
+        }
+        Some(most)
+    }
+
+    /// The matrix from CIE XYZ, relative to the D50 white of the profile connection space, to
+    /// linear RGB. Other whites are adapted with the Bradford transform (ICC.1:2022, annex E).
+    fn from_pcs(primaries: Primaries) -> Result<[[f64; 3]; 3]> {
+        let xy = |(x, y)| [x, y];
+        let rgb = [primaries.red(), primaries.green(), primaries.blue()].map(xy);
+        let white = xy(primaries.white());
+        let sum: f64 = D50_XYZ.iter().sum();
+        let d50 = [D50_XYZ[0] / sum, D50_XYZ[1] / sum];
+        let to_xyz = rgb_to_xyz_matrix(&rgb, white);
+        bradford_adapt(white, d50)
+            .zip(to_xyz)
+            .and_then(|(adapt, to_xyz)| mat_inv_3x3(&mat_mul3(&adapt, &to_xyz)))
+            .context("the primaries have no matrix")
     }
 
     #[cfg(test)]
     mod tests {
+        use serde_json::Value;
+
         use super::*;
         use crate::icc::parse_color;
+        use crate::load::FullScale;
 
-        /// A profile from <https://github.com/saucecontrol/Compact-ICC-Profiles>,
-        /// which its author dedicated to the public domain.
-        macro_rules! file {
-            ($name:literal) => {
-                include_bytes!(concat!("../tests/fixtures/icc/", $name, ".icc"))
+        fn fixture(name: &str) -> Vec<u8> {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+            std::fs::read(format!("{dir}{name}")).unwrap()
+        }
+
+        fn image(channels: Channels, samples: Samples) -> Decoded {
+            let len = match &samples {
+                Samples::U8(samples) => samples.len(),
+                Samples::U16(samples, _) => samples.len(),
+                Samples::F32(samples) => samples.len(),
             };
+            Decoded {
+                width: (len / channels.count()) as u32,
+                height: 1,
+                channels,
+                samples,
+                color: Declared::Nothing,
+                full_scale: FullScale::Peak,
+                left_out: None,
+            }
+        }
+
+        fn converted(image: &Decoded) -> &[f32] {
+            let Samples::F32(samples) = &image.samples else {
+                panic!("converted samples are floating-point");
+            };
+            samples
+        }
+
+        /// `make.py` made these by the formulas of the specifications, and with lcms2 for the
+        /// profile that has a table.
+        #[test]
+        fn conversions_match_the_formulas_and_lcms2() {
+            let file = fixture("icc_reference.json");
+            let references: Value = serde_json::from_slice(&file).unwrap();
+            let references = references.as_object().unwrap();
+            assert_eq!(references.len(), 5);
+            for (name, rows) in references {
+                let rows: Vec<Vec<f64>> = serde_json::from_value(rows.clone()).unwrap();
+                let samples = rows.iter().flat_map(|row| &row[..3]).map(|&v| v as f32);
+                let mut image = image(Channels::Rgb, Samples::F32(samples.collect()));
+                let icc = fixture(&format!("icc/{name}.icc"));
+                assert!(
+                    matches!(declared(icc.clone(), Channels::Rgb), Declared::Profile(_)),
+                    "{name}"
+                );
+                let color = convert(&mut image, &icc).unwrap();
+                assert_eq!(color, ColorSpace::from_cicp(9, 13).unwrap());
+                // lcms2 calculates with 16 bits in tables.
+                let tolerance = if name == "Table" { 1e-4 } else { 1e-5 };
+                let expected = rows.iter().flat_map(|row| &row[3..]);
+                let off = converted(&image)
+                    .iter()
+                    .zip(expected)
+                    .map(|(&a, &b)| (f64::from(a) - b).abs())
+                    .fold(0.0, f64::max);
+                assert!(off < tolerance, "{name}: {off}");
+            }
         }
 
         #[test]
-        fn known_profiles_get_their_standard_color() {
-            for (icc, name) in [
-                (&file!("sRGB-v2-nano")[..], "srgb"),
-                (file!("sRGB-v2-magic"), "srgb"),
-                (file!("sRGB-v4"), "srgb"),
-                (file!("DisplayP3-v4"), "display-p3"),
-                // Adapts from a slightly different D65.
-                (file!("DisplayP3Compat-v4"), "display-p3"),
-                (file!("AdobeCompat-v2"), "adobe-rgb"),
+        fn profiles_of_known_colors_are_recognized() {
+            let adobe = parse_color("adobe-rgb").unwrap();
+            for (name, color) in [
+                ("sRGB-v2-nano", ColorSpace::SRGB),
+                ("sRGB-v2-magic", ColorSpace::SRGB),
+                ("sRGB-v4", ColorSpace::SRGB),
+                ("DisplayP3-v4", ColorSpace::DISPLAY_P3),
+                ("DisplayP3Compat-v4", ColorSpace::DISPLAY_P3),
+                ("AdobeCompat-v2", adobe),
             ] {
-                let expected = parse_color(name).unwrap();
-                assert_eq!(from_icc(icc, false).unwrap(), expected, "{name}");
-                assert_eq!(from_icc(icc, true).unwrap(), expected, "{name}, gray image");
+                let icc = fixture(&format!("icc/{name}.icc"));
+                for channels in [Channels::Rgb, Channels::Gray] {
+                    let declared = declared(icc.clone(), channels);
+                    assert_eq!(declared, Declared::Color(color), "{name}");
+                }
             }
-        }
-
-        #[test]
-        fn a_gray_profile_is_for_gray_images_only() {
-            let icc = file!("sGrey-v4");
-            assert_eq!(from_icc(icc, true).unwrap(), ColorSpace::SRGB);
-            let error = from_icc(icc, false).unwrap_err().to_string();
-            assert!(error.contains("Gray samples"), "{error}");
-        }
-
-        /// Apple RGB: Trinitron primaries, a D65 white, and an exponent of 1.8.
-        #[test]
-        fn other_matrix_profiles_get_their_own_primaries() {
-            let color = from_icc(file!("AppleCompat-v4"), false).unwrap();
-            assert_eq!(color.transfer(), TransferFunction::Gamma(1.8));
-            assert_apple_rgb(color.primaries());
-        }
-
-        fn assert_apple_rgb(p: Primaries) {
-            let found = [p.red(), p.green(), p.blue(), p.white()];
-            let expected = [
-                (0.625, 0.340),
-                (0.280, 0.595),
-                (0.155, 0.070),
-                (0.3127, 0.3290),
-            ];
-            for (found, expected) in found.iter().zip(expected) {
-                let off = (found.0 - expected.0)
-                    .abs()
-                    .max((found.1 - expected.1).abs());
-                assert!(off < 5e-5, "{found:?} is not {expected:?}");
-            }
-        }
-
-        #[test]
-        fn curves_iqa_does_not_have_are_refused() {
-            // Both have a linear part that their plain power law lacks.
-            for icc in [&file!("ProPhoto-v4")[..], file!("AdobeCompat-v4")] {
-                let error = from_icc(icc, false).unwrap_err().to_string();
-                assert!(error.contains("not a transfer function"), "{error}");
-            }
-        }
-
-        /// `TransferFunction::Bt709` stands for a video signal, which is shown with another curve.
-        #[test]
-        fn the_bt709_curve_is_refused_by_name() {
-            let refuse = |icc: &[u8], gray_image| {
-                let error = from_icc(icc, gray_image).unwrap_err().to_string();
-                assert!(error.contains("BT.709 curve"), "{error}");
+            let gray = fixture("icc/sGrey-v4.icc");
+            let declared = |channels| super::declared(gray.clone(), channels);
+            assert_eq!(declared(Channels::Gray), Declared::Color(ColorSpace::SRGB));
+            let Declared::Unusable(reason) = declared(Channels::Rgb) else {
+                panic!("a gray profile does not fit RGB samples");
             };
-            refuse(file!("Rec2020-v4"), false);
-            refuse(file!("Rec2020-v4"), true);
-            // Only its curve is in the way.
-            let profile = ColorProfile::new_from_slice(file!("Rec2020-v4")).unwrap();
-            assert_eq!(primaries(&profile).unwrap(), Primaries::BT2020);
-            let curve = table((0..1024).map(|i| {
-                let light = decode(TransferFunction::Bt709, f64::from(i) / 1023.0);
-                (light * 65_535.0).round() as u16
-            }));
-            refuse(&build(b"RGB ", &matrix(SRGB, same(curve.clone()))), false);
-            refuse(&build(b"GRAY", &[(b"kTRC", curve)]), true);
-
-            // Code points do name the video signal.
-            let mut tags = matrix(SRGB, same(table([])));
-            tags.push((b"cicp", cicp([9, 14, 0, 1])));
-            let color = from_icc(&build(b"RGB ", &tags), false).unwrap();
-            assert_eq!(color, parse_color("bt2020").unwrap());
+            assert!(reason.contains("Gray samples"), "{reason}");
         }
 
-        /// Assembles a display profile, with one block of data for each tag.
-        fn build(space: &[u8; 4], tags: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
-            let mut icc = vec![0; 128];
-            icc[8] = 4;
-            icc[12..16].copy_from_slice(b"mntr");
-            icc[16..20].copy_from_slice(space);
-            icc[20..24].copy_from_slice(b"XYZ ");
-            icc[36..40].copy_from_slice(b"acsp");
-            icc[68..80].copy_from_slice(&xyz([0.9642, 1.0, 0.8249])[8..]);
-            icc.extend((tags.len() as u32).to_be_bytes());
-            let mut at = icc.len() + tags.len() * 12;
-            for (signature, data) in tags {
-                icc.extend(*signature);
-                icc.extend((at as u32).to_be_bytes());
-                icc.extend((data.len() as u32).to_be_bytes());
-                at += data.len();
+        /// The profile with one more tag.
+        fn with_tag(icc: &[u8], name: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let count = u32::from_be_bytes(icc[128..132].try_into().unwrap());
+            let (table, rest) = icc[132..].split_at(12 * count as usize);
+            let mut out = [&icc[..128], &(count + 1).to_be_bytes()].concat();
+            for entry in table.as_chunks::<12>().0 {
+                let offset = u32::from_be_bytes(entry[4..8].try_into().unwrap()) + 12;
+                out.extend([&entry[..4], &offset.to_be_bytes(), &entry[8..]].concat());
             }
-            icc.extend(tags.iter().flat_map(|(_, data)| data));
-            let size = icc.len() as u32;
-            icc[..4].copy_from_slice(&size.to_be_bytes());
-            icc
-        }
-
-        fn xyz(values: [f64; 3]) -> Vec<u8> {
-            let fixed = values.map(|v| ((v * 65_536.0).round() as i32).to_be_bytes());
-            [&b"XYZ \0\0\0\0"[..], fixed.as_flattened()].concat()
-        }
-
-        fn table(values: impl IntoIterator<Item = u16>) -> Vec<u8> {
-            let values: Vec<u8> = values.into_iter().flat_map(u16::to_be_bytes).collect();
-            let count = (values.len() as u32 / 2).to_be_bytes();
-            [&b"curv\0\0\0\0"[..], &count, &values].concat()
-        }
-
-        /// A minimal `lut8Type`: 3 channels in and out, 2 grid points each.
-        fn lookup_table() -> Vec<u8> {
-            let header = b"mft1\0\0\0\0\x03\x03\x02\0";
-            let matrix = [0; 36];
-            let curves = [0; 3 * 256];
-            [&header[..], &matrix, &curves, &[0; 8 * 3], &curves].concat()
-        }
-
-        fn cicp(codes: [u8; 4]) -> Vec<u8> {
-            [&b"cicp\0\0\0\0"[..], &codes].concat()
-        }
-
-        /// The colorants of sRGB, as most profiles store them.
-        const SRGB: [[f64; 3]; 3] = [
-            [0.4361, 0.2225, 0.0139],
-            [0.3851, 0.7169, 0.0971],
-            [0.1431, 0.0606, 0.7141],
-        ];
-
-        fn matrix(
-            colorants: [[f64; 3]; 3],
-            curves: [Vec<u8>; 3],
-        ) -> Vec<(&'static [u8; 4], Vec<u8>)> {
-            let [r, g, b] = colorants.map(xyz);
-            let [rc, gc, bc] = curves;
-            vec![
-                (b"rXYZ", r),
-                (b"gXYZ", g),
-                (b"bXYZ", b),
-                (b"rTRC", rc),
-                (b"gTRC", gc),
-                (b"bTRC", bc),
-            ]
-        }
-
-        fn same(curve: Vec<u8>) -> [Vec<u8>; 3] {
-            [curve.clone(), curve.clone(), curve]
-        }
-
-        fn power(gamma: f64) -> Vec<u8> {
-            table(
-                (0..1024).map(|i| ((f64::from(i) / 1023.0).powf(gamma) * 65_535.0).round() as u16),
-            )
-        }
-
-        /// Apple RGB as in version 2 profiles, which state the white of the display
-        /// and not how they adapted it.
-        #[test]
-        fn without_chad_the_adaptation_is_undone_from_the_media_white() {
-            // From <http://www.brucelindbloom.com/index.html?Eqn_RGB_XYZ_Matrix.html>,
-            // adapted to D50 with the Bradford transform.
-            const APPLE: [[f64; 3]; 3] = [
-                [0.4755678, 0.2551812, 0.0184697],
-                [0.3396722, 0.6725693, 0.1133771],
-                [0.1489800, 0.0722496, 0.6933632],
-            ];
-            let mut tags = matrix(APPLE, same(table([461])));
-            tags.push((b"wtpt", xyz([0.95047, 1.0, 1.08883])));
-            let mut icc = build(b"RGB ", &tags);
-            icc[8] = 2;
-
-            let color = from_icc(&icc, false).unwrap();
-            assert_eq!(color.transfer(), TransferFunction::Gamma(461.0 / 256.0));
-            assert_apple_rgb(color.primaries());
+            let padded = rest.len().next_multiple_of(4);
+            let start = (out.len() + 12 + padded) as u32;
+            out.extend(
+                [
+                    &name[..],
+                    &start.to_be_bytes(),
+                    &(data.len() as u32).to_be_bytes(),
+                ]
+                .concat(),
+            );
+            out.extend(rest);
+            out.resize(start as usize, 0);
+            out.extend(data);
+            let size = (out.len() as u32).to_be_bytes();
+            out[..4].copy_from_slice(&size);
+            out
         }
 
         #[test]
-        fn curves_are_recognized_in_every_form() {
-            let transfer = |curve| {
-                let icc = build(b"RGB ", &matrix(SRGB, same(curve)));
-                let color = from_icc(&icc, false).unwrap();
-                assert_eq!(color.primaries(), Primaries::BT709);
-                color.transfer()
+        fn the_cicp_tag_counts_the_most() {
+            let icc = fixture("icc/sRGB-v4.icc");
+            let tagged = |codes: [u8; 4]| {
+                let data = [b"cicp\0\0\0\0", &codes[..]].concat();
+                declared(with_tag(&icc, b"cicp", &data), Channels::Rgb)
             };
-            assert_eq!(transfer(table([])), TransferFunction::Linear);
-            assert_eq!(transfer(table([256])), TransferFunction::Linear);
-            assert_eq!(transfer(table([0, 65_535])), TransferFunction::Linear);
             assert_eq!(
-                transfer(table([461])),
-                TransferFunction::Gamma(461.0 / 256.0)
+                tagged([9, 16, 0, 1]),
+                Declared::Color(ColorSpace::BT2100_PQ)
             );
-            for gamma in [1.8, ADOBE_GAMMA, 2.2, 2.4, 1.95] {
-                assert_eq!(transfer(power(gamma)), TransferFunction::Gamma(gamma));
+            for unusable in [[2, 2, 0, 1], [9, 16, 0, 0], [9, 16, 9, 1]] {
+                let Declared::Unusable(reason) = tagged(unusable) else {
+                    panic!("{unusable:?} is no color");
+                };
+                assert!(reason.contains("cicp tag"), "{reason}");
             }
-            // 2.2 in the fixed-point form of a parametric curve.
-            let parametric = [&b"para\0\0\0\0\0\0\0\0"[..], &144_179u32.to_be_bytes()].concat();
-            assert_eq!(transfer(parametric), TransferFunction::Gamma(2.2));
         }
 
         #[test]
-        fn profiles_that_are_not_one_curve_and_a_matrix_are_refused() {
-            let refuse = |space, tags: &[_], reason: &str| {
-                let error = from_icc(&build(space, tags), false).unwrap_err();
-                let error = format!("{error:#}");
-                assert!(error.contains(reason), "{error}");
+        fn profiles_that_do_not_describe_the_samples_are_refused() {
+            let icc = fixture("icc/sRGB-v4.icc");
+            let edited = |at: usize, value: &[u8]| {
+                let mut icc = icc.clone();
+                icc[at..at + value.len()].copy_from_slice(value);
+                icc
             };
-            let gamma = |g: f64| table([(g * 256.0).round() as u16]);
-            let good = matrix(SRGB, same(gamma(2.2)));
-
-            // A table wins over a matrix.
-            let mut with_table = good.clone();
-            with_table.push((b"A2B0", lookup_table()));
-            refuse(b"RGB ", &with_table, "table-based");
-
-            refuse(b"RGB ", &good[..5], "neither a cicp tag nor a matrix");
-            let curves = [gamma(2.2), gamma(2.2), gamma(1.8)];
-            refuse(b"RGB ", &matrix(SRGB, curves), "not a transfer function");
-            let lifted = table((0..256).map(|i| 3000 + i * 240));
-            refuse(
-                b"RGB ",
-                &matrix(SRGB, same(lifted)),
-                "not a transfer function",
-            );
-            let dark = SRGB.map(|c| c.map(|v| v / 2.0));
-            refuse(b"RGB ", &matrix(dark, same(gamma(2.2))), "white to white");
-            refuse(b"CMYK", &[], "Cmyk samples");
-            assert!(from_icc(b"not a profile", false).is_err());
+            for (icc, reason) in [
+                (b"not a profile".to_vec(), "cannot be read"),
+                (edited(12, b"link"), "DeviceLink"),
+                (edited(12, b"abst"), "Abstract"),
+                (edited(16, b"CMYK"), "Cmyk samples"),
+                (edited(16, b"Lab "), "Lab samples"),
+                // A tag of the curves or colors that nobody finds.
+                (edited(132 + 12 * 4, b"none"), "cannot be used"),
+            ] {
+                let declared = declared(icc, Channels::Rgb);
+                let Declared::Unusable(why) = declared else {
+                    panic!("{reason}: {declared:?}");
+                };
+                assert!(why.contains(reason), "{why}");
+            }
         }
 
         #[test]
-        fn a_cicp_tag_wins_over_tables_and_matrices() {
-            let mut tags = matrix(SRGB, same(table([])));
-            tags.push((b"A2B0", lookup_table()));
-            tags.push((b"cicp", cicp([9, 16, 0, 1])));
-            let color = from_icc(&build(b"RGB ", &tags), false).unwrap();
-            assert_eq!(color, ColorSpace::BT2100_PQ);
+        fn alpha_and_gray_are_kept() {
+            let icc = fixture("icc/Rec2020-v4.icc");
+            let deep = |samples: &[u16]| Samples::U16(samples.to_vec(), iqa::BitDepth::Ten);
+            let mut rgba = image(Channels::Rgba, deep(&[1023, 1023, 1023, 341, 0, 0, 0, 0]));
+            convert(&mut rgba, &icc).unwrap();
+            assert_eq!(rgba.channels, Channels::Rgba);
+            let samples = converted(&rgba);
+            assert!(
+                samples[..3].iter().all(|v| (v - 1.0).abs() < 1e-3),
+                "{samples:?}"
+            );
+            assert_eq!(samples[3..], [341.0 / 1023.0, 0.0, 0.0, 0.0, 0.0]);
 
-            for (codes, reason) in [
-                ([9, 16, 0, 0], "limited-range"),
-                ([9, 16, 9, 1], "not RGB"),
-                ([2, 2, 0, 1], "color primaries 2 are not supported"),
-                (
-                    [9, 17, 0, 1],
-                    "transfer characteristics 17 are not supported",
-                ),
-            ] {
-                let icc = build(b"RGB ", &[(b"cicp", cicp(codes))]);
-                let error = format!("{:#}", from_icc(&icc, false).unwrap_err());
-                assert!(error.contains(reason), "{error}");
+            // An RGB profile makes RGB of gray samples, as its white may not be that of them.
+            let mut gray = image(Channels::GrayAlpha, Samples::U8(vec![128, 51]));
+            convert(&mut gray, &icc).unwrap();
+            assert_eq!(gray.channels, Channels::Rgba);
+            assert_eq!(converted(&gray)[3], 0.2);
+
+            // The curve of the gray profile becomes a power of 3, for which there is no color.
+            let mut icc = fixture("icc/sGrey-v4.icc");
+            let at = icc.windows(4).rposition(|w| w == b"para").unwrap();
+            let cube =
+                [3.0, 1.0, 0.0, 1.0, 0.0].map(|v: f64| ((v * 65_536.0) as i32).to_be_bytes());
+            icc[at + 12..at + 32].copy_from_slice(cube.as_flattened());
+            assert!(matches!(
+                declared(icc.clone(), Channels::Gray),
+                Declared::Profile(_)
+            ));
+            let mut gray = image(Channels::Gray, Samples::U8(vec![0, 51, 255]));
+            convert(&mut gray, &icc).unwrap();
+            assert_eq!(gray.channels, Channels::Gray);
+            let expected = [0.0, srgb_oetf(0.2_f64.powi(3)), 1.0];
+            for (&ours, expected) in converted(&gray).iter().zip(expected) {
+                assert!(
+                    (f64::from(ours) - expected).abs() < 1e-4,
+                    "{ours} {expected}"
+                );
             }
+        }
+
+        /// The green of ProPhoto RGB is outside of BT.2020.
+        #[test]
+        fn colors_that_do_not_fit_are_an_error() {
+            let icc = fixture("icc/ProPhoto-v4.icc");
+            let mut green = image(Channels::Rgb, Samples::U8(vec![0, 255, 0]));
+            let error = convert(&mut green, &icc).unwrap_err().to_string();
+            assert!(error.contains("BT.2020 cannot hold"), "{error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_code_points_are_colors() {
+        assert_eq!(parse_color("9/16").unwrap(), ColorSpace::BT2100_PQ);
+        assert_eq!(parse_color("1/13").unwrap(), ColorSpace::SRGB);
+        for name in NAMES.split(", ") {
+            assert!(parse_color(name).is_ok(), "{name}");
+        }
+        for wrong in ["", "rgb", "9", "9/", "9/16/0", "2/2", "70000/1"] {
+            assert!(parse_color(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    #[cfg(any(feature = "png", feature = "jxl"))]
+    fn exponents_are_what_their_rounded_reciprocal_stands_for() {
+        for (encoding, expected) in [
+            (45_455.0, 2.2),
+            (55_556.0, 1.8),
+            (45_471.0, 563.0 / 256.0),
+            (55_531.0, 461.0 / 256.0),
+            (45_460.0, 1e5 / 45_460.0),
+        ] {
+            assert_eq!(exponent(encoding, 1e5), expected, "{encoding}");
         }
     }
 }

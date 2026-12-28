@@ -162,3 +162,27 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Until the `gamut` crates are released with what iqa-cli needs, all of them come from one
+# commit, so that there is a single `gamut-core`. Published crates do not get this section, so
+# .github/workflows/release-plz.yml refuses to publish while it is here. deny.toml allows the
+# repository.
+[patch.crates-io]
+gamut-av1 = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-avif = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-bitstream = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-cmm = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-codec-abi = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-color = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-core = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-deflate = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-dsp = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-exif = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-heif = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-icc = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-ifd = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-isobmff = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-jpeg = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-jxl = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-png = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }
+gamut-tiff = { git = "https://github.com/visualcommons/gamut", rev = "97234fcf75ba8c576b47c45cd9e2b883866cd9a3" }

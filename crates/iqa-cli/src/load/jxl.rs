@@ -1,311 +1,169 @@
 //! JPEG XL files with one image of up to 16 bits.
+//!
+//! Layers are put together as libjxl does, but for one that multiplies what is below it and also
+//! asks to clamp (which libjxl does not write unless told to): where what is below exceeds full
+//! scale, the `jxl` crate cuts that off and libjxl does not. Neither crate reports such a layer.
 
-use std::borrow::Cow;
-
-use ::jxl::api::{
-    Event, ExtraChannel, JxlBitDepth, JxlColorEncoding, JxlColorProfile, JxlDecoderOptions,
-    JxlTransferFunction,
-};
 use anyhow::{Context, Result, bail};
-use gamut_core::{
-    DecodeImage, DecodeLimits, Gray8, Gray16, GrayAlpha8, GrayAlpha16, Pixel, Rgb8, Rgb16, Rgba8,
-    Rgba16,
-};
-use gamut_jxl::JxlDecoder;
-use iqa::{BitDepth, Channels, ColorSpace, Primaries, TransferFunction};
+use gamut_jxl::{JxlColorEncoding, JxlDecoder, JxlTransfer};
+use iqa::{BitDepth, Channels, ColorSpace, TransferFunction};
 
-use super::{Declared, Decoded, FullScale, Samples, check_memory, gain_map_note, rescale};
-use crate::icc::{exponent, from_icc, nearest_primaries};
+use super::{Decoded, FullScale, Samples, gain_map_note, samples};
+use crate::icc::{self, exponent, nearest_primaries};
 
-/// How a file starts that has boxes around the image data.
-pub(super) const CONTAINER: [u8; 12] = *b"\0\0\0\x0CJXL \r\n\x87\n";
-
-/// The number of samples up to which the decoder goes.
-const MOST_SAMPLES: usize = 1 << 28;
+/// H.273 code points: the primaries of BT.709, primaries that are unspecified, and the transfer
+/// function of BT.709.
+const BT709_PRIMARIES: u16 = 1;
+const UNSPECIFIED: u16 = 2;
+const BT709_TRANSFER: u16 = 1;
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
-    let mut header = ::jxl::api::JxlDecoder::new(JxlDecoderOptions::default());
-    header.process(&mut &bytes[..], None, None)?;
-    let (Some(info), Some(profile)) = (header.basic_info(), header.embedded_color_profile()) else {
-        bail!("the JPEG XL file ends within its header");
-    };
-    if info.animation.is_some() {
+    let decoder = JxlDecoder::new();
+    let info = decoder.info(bytes)?;
+    if info.animated {
         bail!("animated JPEG XL files are not supported");
     }
-    let bits = match info.bit_depth {
-        JxlBitDepth::Int { bits_per_sample } if bits_per_sample <= 16 => bits_per_sample,
-        JxlBitDepth::Int { bits_per_sample } => {
-            bail!("JPEG XL files with {bits_per_sample} bits are not supported")
-        }
-        JxlBitDepth::Float { .. } => {
-            bail!("JPEG XL files with floating-point samples are not supported")
-        }
-    };
-    let has = |kind| info.extra_channels.iter().any(|c| c.ec_type == kind);
-    if profile.is_cmyk() || has(ExtraChannel::Black) {
+    if info.is_cmyk {
         bail!("CMYK JPEG XL files are not supported");
     }
-    let gray = profile.channels() == 1;
-    let channels = match (gray, has(ExtraChannel::Alpha)) {
-        (true, false) => Channels::Gray,
-        (true, true) => Channels::GrayAlpha,
-        (false, false) => Channels::Rgb,
-        (false, true) => Channels::Rgba,
+    if info.is_float {
+        bail!("JPEG XL files with floating-point samples are not supported");
+    }
+    let depth = match info.bits_per_sample {
+        // The full scale of these divides 255.
+        1 | 2 | 4 | 8 => BitDepth::Eight,
+        10 => BitDepth::Ten,
+        12 => BitDepth::Twelve,
+        // For those between, that of 16 bits is the closest.
+        ..=16 => BitDepth::Sixteen,
+        more => bail!("JPEG XL files with {more} bits are not supported"),
     };
-    let color = color(profile, gray);
-    if !info.uses_original_profile && !profile.can_output_to() {
+    let channels = match (info.color_channels, info.has_alpha) {
+        (1, false) => Channels::Gray,
+        (1, true) => Channels::GrayAlpha,
+        (_, false) => Channels::Rgb,
+        (_, true) => Channels::Rgba,
+    };
+    if !info.uses_original_profile && info.color_encoding == JxlColorEncoding::Icc {
         // The decoder would convert them to sRGB and clip what is outside of it.
         bail!(
             "lossy JPEG XL files with this kind of color profile are not supported; decode the \
              file to PNG first"
         );
     }
-
-    let gain_map = boxes(bytes).iter().any(|(kind, _)| kind == b"jhgm");
-    let mut left_out = Vec::from_iter(gain_map_note(gain_map));
-    // Spot colors are drawn into the image. Of several alpha channels, the first counts.
-    let known = [ExtraChannel::Alpha, ExtraChannel::SpotColor];
-    let alphas = info.extra_channels.iter().map(|c| c.ec_type);
-    let alphas = alphas.filter(|&kind| kind == ExtraChannel::Alpha).count();
-    if alphas > 1
-        || info
-            .extra_channels
-            .iter()
-            .any(|c| !known.contains(&c.ec_type))
-    {
-        left_out.push("has channels besides color and alpha, which are not scored".into());
-    }
-
-    // The decoder has a limit of its own on the number of samples.
-    let limits = DecodeLimits::new()
-        .with_max_width(u32::MAX)
-        .with_max_height(u32::MAX)
-        .with_max_pixels(u64::MAX);
-    let mut depth = match bits {
-        // The full scale of these divides 255.
-        1 | 2 | 4 | 8 => BitDepth::Eight,
-        10 => BitDepth::Ten,
-        12 => BitDepth::Twelve,
-        // For those between, that of 16 bits is the closest.
-        _ => BitDepth::Sixteen,
-    };
-    let (width, height) = info.size;
-    // The decoder allocates its output, and would abort where there is no memory for it.
-    let len = width.checked_mul(height);
-    let len = len.and_then(|pixels| pixels.checked_mul(channels.count()));
-    check_memory::<u8>(len)?;
-    let decoder = JxlDecoder::new().with_limits(limits);
-    let sixteen = |decoder: &JxlDecoder| {
-        check_memory::<u16>(len)?;
-        samples::<Gray16, GrayAlpha16, Rgb16, Rgba16>(decoder, bytes, channels)
-    };
-    let mut deeper = None;
-    if depth != BitDepth::Sixteen && has(ExtraChannel::Alpha) {
-        // Alpha has a depth of its own, which the decoder does not tell. Where that of the
-        // color does not hold its samples, 16 bits hold both.
-        let samples = sixteen(&decoder)?;
-        let full = depth.max_value() as u32;
-        let mut alpha = samples
-            .iter()
-            .skip(channels.count() - 1)
-            .step_by(channels.count());
-        if alpha.any(|&alpha| {
-            let stored = rescale(alpha.into(), 65_535, full);
-            rescale(stored.into(), full, 65_535) != alpha
-        }) {
-            depth = BitDepth::Sixteen;
-            deeper = Some(samples);
-        }
-    }
-    let samples = match (deeper, depth) {
-        (Some(samples), _) => Samples::U16(samples, depth),
-        (None, BitDepth::Eight) => {
-            check_memory::<u8>(len)?;
-            Samples::U8(samples::<Gray8, GrayAlpha8, Rgb8, Rgba8>(
-                &decoder, bytes, channels,
-            )?)
-        }
-        (None, _) => {
-            let decoder = decoder.with_codestream_bit_depth(matches!(bits, 10 | 12));
-            Samples::U16(sixteen(&decoder)?, depth)
-        }
-    };
-    // After the errors of the decoder, which say more about files that it cannot read.
-    if !has_one_frame(&codestream(bytes))? {
-        bail!(
-            "JPEG XL files with several frames, such as layers, are not supported; decode the \
-             file to PNG first"
+    let mut left_out = Vec::from_iter(gain_map_note(info.has_gain_map));
+    if info.extra_channels > usize::from(info.has_alpha) {
+        left_out.push(
+            "has channels besides color and alpha, of which only spot colors are scored".into(),
         );
     }
+
+    // Alpha has a depth of its own, which the decoder does not tell. Where that of the color
+    // does not hold its samples, 16 bits hold both.
+    let depth = if info.has_alpha && depth != BitDepth::Sixteen {
+        match samples(&decoder, bytes, channels, BitDepth::Sixteen)? {
+            (_, _, Samples::U16(samples, _)) if !holds_alpha(&samples, channels, depth) => {
+                BitDepth::Sixteen
+            }
+            _ => depth,
+        }
+    } else {
+        depth
+    };
+    // Otherwise the decoder stretches them to 16 bits.
+    let as_stored = matches!(depth, BitDepth::Ten | BitDepth::Twelve);
+    let as_stored = decoder.clone().with_codestream_bit_depth(as_stored);
+    let (width, height, samples) = samples(&as_stored, bytes, channels, depth)?;
     Ok(Decoded {
-        width: width.try_into()?,
-        height: height.try_into()?,
+        width,
+        height,
         channels,
         samples,
-        color,
+        color: match decoder.embedded_icc_profile(bytes)? {
+            Some(icc) if info.color_encoding == JxlColorEncoding::Icc => {
+                icc::declared(icc, channels)
+            }
+            _ => color(info.color_encoding).into(),
+        },
         full_scale: FullScale::Peak,
         left_out: (!left_out.is_empty()).then(|| left_out.join("; it ")),
     })
 }
 
-/// The samples of the image, in whichever of the four layouts has these channels.
-fn samples<G, Ga, Rgb, Rgba>(
-    decoder: &JxlDecoder,
-    bytes: &[u8],
-    channels: Channels,
-) -> Result<Vec<G::Sample>>
-where
-    G: Pixel,
-    Ga: Pixel<Sample = G::Sample>,
-    Rgb: Pixel<Sample = G::Sample>,
-    Rgba: Pixel<Sample = G::Sample>,
-    JxlDecoder: DecodeImage<G> + DecodeImage<Ga> + DecodeImage<Rgb> + DecodeImage<Rgba>,
-{
-    Ok(match channels {
-        Channels::Gray => DecodeImage::<G>::decode_image(decoder, bytes)?.into_samples(),
-        Channels::GrayAlpha => DecodeImage::<Ga>::decode_image(decoder, bytes)?.into_samples(),
-        Channels::Rgb => DecodeImage::<Rgb>::decode_image(decoder, bytes)?.into_samples(),
-        _ => DecodeImage::<Rgba>::decode_image(decoder, bytes)?.into_samples(),
-    })
+/// Whether samples of this depth can be all of the alpha, whose samples have 16 bits here.
+fn holds_alpha(samples: &[u16], channels: Channels, depth: BitDepth) -> bool {
+    let full = depth.max_value();
+    samples
+        .chunks_exact(channels.count())
+        .filter_map(<[u16]>::last)
+        .all(|&alpha| {
+            let stored = (f64::from(alpha) * full / 65_535.0).round();
+            (stored * 65_535.0 / full).round() == f64::from(alpha)
+        })
 }
 
-fn color(profile: &JxlColorProfile, gray: bool) -> Declared {
-    let encoding = match profile {
-        JxlColorProfile::Icc(icc) => return from_icc(icc, gray).into(),
-        JxlColorProfile::Simple(encoding) => encoding,
-    };
-    match encoding {
-        JxlColorEncoding::RgbColorSpace {
-            white_point,
-            primaries,
-            transfer_function,
-            ..
-        } => {
-            let xy = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
-            let [red, green, blue] = primaries.to_xy_coords().map(xy);
-            nearest_primaries(red, green, blue, xy(white_point.to_xy_coords()))
-                .context("its primaries are invalid")
-                .and_then(|primaries| Ok(ColorSpace::new(primaries, transfer(transfer_function)?)?))
-                .into()
+fn color(encoding: JxlColorEncoding) -> Result<ColorSpace> {
+    let (primaries, transfer) = match encoding {
+        JxlColorEncoding::Cicp(cicp) => (
+            match cicp.color_primaries {
+                // Gray, which has no hue to place among primaries.
+                UNSPECIFIED => BT709_PRIMARIES,
+                primaries => primaries,
+            },
+            cicp.transfer_characteristics,
+        ),
+        JxlColorEncoding::Custom(custom) => {
+            let primaries = match custom.primaries {
+                Some([red, green, blue]) => nearest_primaries(
+                    [red, green, blue, custom.white_point].map(|[x, y]| (x.into(), y.into())),
+                )
+                .context("its primaries are invalid")?,
+                None => ColorSpace::SRGB.primaries(),
+            };
+            let transfer = match custom.transfer {
+                JxlTransfer::Cicp(code) => {
+                    check_transfer(code)?;
+                    ColorSpace::from_cicp(BT709_PRIMARIES, code)?.transfer()
+                }
+                JxlTransfer::Gamma(encoding) => {
+                    // Stored as an integer number of 1e-7. A `gAMA` chunk of a PNG file, where
+                    // many come from, has 1e-5.
+                    let encoding = (f64::from(encoding) * 1e7).round();
+                    TransferFunction::Gamma(if encoding % 100.0 == 0.0 {
+                        exponent(encoding / 100.0, 1e5)
+                    } else {
+                        exponent(encoding, 1e7)
+                    })
+                }
+                _ => bail!("its transfer function is not supported"),
+            };
+            return Ok(ColorSpace::new(primaries, transfer)?);
         }
-        // Only the curve matters: gray has no hue to place among primaries.
-        JxlColorEncoding::GrayscaleColorSpace {
-            transfer_function, ..
-        } => transfer(transfer_function)
-            .and_then(|transfer| Ok(ColorSpace::new(Primaries::BT709, transfer)?))
-            .into(),
-        JxlColorEncoding::XYB { .. } => Declared::Unusable("its samples are XYB".into()),
-    }
+        JxlColorEncoding::Xyb => bail!("its samples are XYB"),
+        _ => bail!("its color encoding is not supported"),
+    };
+    check_transfer(transfer)?;
+    Ok(ColorSpace::from_cicp(primaries, transfer)?)
 }
 
-fn transfer(function: &JxlTransferFunction) -> Result<TransferFunction> {
-    Ok(match function {
-        // A video signal, which displays decode with a power of 2.4, or an ICC profile with this
-        // curve, which gives the light itself: libjxl stores this name in place of such a profile.
-        JxlTransferFunction::BT709 => bail!(
+/// Refuses the function of BT.709: a video signal, which displays decode with a power of 2.4,
+/// or an ICC profile with this curve, which gives the light itself. libjxl stores this name in
+/// place of such a profile.
+fn check_transfer(code: u16) -> Result<()> {
+    if code == BT709_TRANSFER {
+        bail!(
             "its BT.709 transfer function can stand for a video signal or for the curve of an ICC \
              profile, which differ for delta-e-itp, pu21-psnr, pu21-ssim, and cvvdp"
-        ),
-        JxlTransferFunction::Linear => TransferFunction::Linear,
-        JxlTransferFunction::SRGB => TransferFunction::Srgb,
-        JxlTransferFunction::PQ => TransferFunction::Pq,
-        JxlTransferFunction::HLG => TransferFunction::Hlg,
-        JxlTransferFunction::DCI => bail!("its DCI transfer function is not supported"),
-        JxlTransferFunction::Gamma(encoding) => {
-            // Stored as an integer number of 1e-7. A `gAMA` chunk of a PNG file, where many come
-            // from, has 1e-5.
-            let encoding = (f64::from(*encoding) * 1e7).round();
-            TransferFunction::Gamma(if encoding % 100.0 == 0.0 {
-                exponent(encoding / 100.0, 1e5)
-            } else {
-                exponent(encoding, 1e7)
-            })
-        }
-    })
-}
-
-/// Whether the image is a single frame. The decoder puts several together without telling. Some
-/// only help to decode another one, but it does not tell those from layers either.
-fn has_one_frame(codestream: &[u8]) -> Result<bool> {
-    let mut options = JxlDecoderOptions::default();
-    // Ends at the header of the only frame that is shown, which is the last.
-    options.scan_frames_only = true;
-    options.sample_limit = Some(MOST_SAMPLES);
-    let mut decoder = ::jxl::api::JxlDecoder::new(options);
-    let mut input = codestream;
-    loop {
-        match decoder.process(&mut input, None, None)? {
-            Event::BasicInfo => {}
-            Event::FrameHeader => break,
-            _ => bail!("the JPEG XL file is truncated"),
-        }
+        );
     }
-    let [shown] = decoder.scanned_frames() else {
-        return Ok(false);
-    };
-    let (start, target, is_last) = (shown.file_offset, shown.seek_target, shown.is_last);
-    // A seek starts at the earliest frame that is still stored. In an image that is not animated,
-    // the decoder stores every frame but the last, so that is the shown one only if it is alone.
-    Ok(is_last && decoder.start_new_frame(target)? == start)
-}
-
-/// The image data of the file, without the boxes that may be around it.
-fn codestream(bytes: &[u8]) -> Cow<'_, [u8]> {
-    if !bytes.starts_with(&CONTAINER) {
-        return bytes.into();
-    }
-    let mut parts = Vec::new();
-    for (kind, body) in boxes(bytes) {
-        match (&kind, body.split_first_chunk()) {
-            (b"jxlc", _) => return body.into(),
-            // In parts that have a number, of which the highest bit marks the last.
-            (b"jxlp", Some((&number, part))) => {
-                parts.push((u32::from_be_bytes(number) & !(1 << 31), part));
-            }
-            _ => {}
-        }
-    }
-    parts.sort_by_key(|&(number, _)| number);
-    Vec::from_iter(parts.iter().flat_map(|(_, part)| *part).copied()).into()
-}
-
-/// The type and content of all boxes. For a compressed box, the type is that of its content.
-fn boxes(bytes: &[u8]) -> Vec<([u8; 4], &[u8])> {
-    let mut boxes = Vec::new();
-    // A file without boxes is only image data.
-    let mut rest = if bytes.starts_with(&CONTAINER) {
-        bytes
-    } else {
-        &[]
-    };
-    while let Some((&[l0, l1, l2, l3, ref kind @ ..], body)) = rest.split_first_chunk::<8>() {
-        let (length, body) = match (u32::from_be_bytes([l0, l1, l2, l3]), body) {
-            // Up to the end of the file.
-            (0, _) => (rest.len(), body),
-            (1, body) => match body.split_first_chunk() {
-                Some((&length, body)) => (
-                    usize::try_from(u64::from_be_bytes(length)).unwrap_or(usize::MAX),
-                    body,
-                ),
-                None => break,
-            },
-            (length, _) => (length as usize, body),
-        };
-        let content = length.saturating_sub(rest.len() - body.len());
-        let content = &body[..content.min(body.len())];
-        let kind = match body.first_chunk() {
-            Some(inner) if kind == b"brob" => *inner,
-            _ => *kind,
-        };
-        boxes.push((kind, content));
-        // A length that does not cover the header is an error, and would not end this loop.
-        rest = rest.get(length.max(8)..).unwrap_or_default();
-    }
-    boxes
+    Ok(())
 }
 
 #[cfg(test)]
 pub(super) mod tests {
+    use iqa::Primaries;
+
+    use super::super::{Declared, rescale};
     use super::*;
 
     fn fixture(name: &str) -> Vec<u8> {
@@ -318,8 +176,14 @@ pub(super) mod tests {
     }
 
     /// The header of a JPEG XL image, and nothing after it: a square of side `size`, with these
-    /// fields for its bit depth and for its extra channels. Each has a value and a width in bits.
-    fn header(size: u32, depth: &[(u32, u32)], extra: &[(u32, u32)]) -> Vec<u8> {
+    /// fields for its bit depth, its extra channels, and its color. Each has a value and a width
+    /// in bits.
+    fn header(
+        size: u32,
+        depth: &[(u32, u32)],
+        extra: &[(u32, u32)],
+        color: &[(u32, u32)],
+    ) -> Vec<u8> {
         let count = u32::from(!extra.is_empty());
         let start = [
             (0x0AFF, 16),
@@ -334,9 +198,10 @@ pub(super) mod tests {
         ];
         // Samples that fit in 16 bits, and the number of extra channels.
         let middle = [(1, 1), (count, 2)];
-        // Not XYB, color as sRGB, no extensions, and default transforms.
-        let end = [(0, 1), (1, 1), (0, 2), (1, 1)];
-        let fields = [&start[..], depth, &middle, extra, &end].concat();
+        // No extensions, and default transforms.
+        let end = [(0, 2), (1, 1)];
+        // Before the color: not XYB.
+        let fields = [&start[..], depth, &middle, extra, &[(0, 1)], color, &end].concat();
         let (mut bytes, mut at) = (Vec::new(), 0);
         for (value, width) in fields {
             for bit in 0..width {
@@ -352,11 +217,13 @@ pub(super) mod tests {
 
     /// Integers of 8 bits.
     const EIGHT: [(u32, u32); 2] = [(0, 1), (0, 2)];
+    /// The default color.
+    const SRGB: [(u32, u32); 1] = [(1, 1)];
 
     /// A file that has no samples and claims a square of this size.
     #[cfg(target_os = "linux")]
     pub fn claiming(side: u32) -> Vec<u8> {
-        header(side, &EIGHT, &[])
+        header(side, &EIGHT, &[], &SRGB)
     }
 
     #[test]
@@ -369,67 +236,71 @@ pub(super) mod tests {
             (fixture("animated.jxl"), "animated JPEG XL"),
             (fixture("float.jxl"), "floating-point"),
             // 1 + 23 bits.
-            (header(8, &[(0, 1), (3, 2), (23, 6)], &[]), "with 24 bits"),
-            (header(8, &EIGHT, &black), "CMYK"),
-            (header(8, &EIGHT, &premultiplied), "premultiplied"),
-            (header(8, &EIGHT, &[]), "truncated"),
             (
-                header(8, &EIGHT, &[])[..5].to_vec(),
-                "ends within its header",
+                header(8, &[(0, 1), (3, 2), (23, 6)], &[], &SRGB),
+                "with 24 bits",
             ),
+            (header(8, &EIGHT, &black, &SRGB), "CMYK"),
+            (header(8, &EIGHT, &premultiplied, &SRGB), "premultiplied"),
+            (header(8, &EIGHT, &[], &SRGB), "truncated"),
+            (header(8, &EIGHT, &[], &SRGB)[..5].to_vec(), "truncated"),
         ] {
             let error = error(&file);
             assert!(error.contains(expected), "{expected}: {error}");
         }
     }
 
-    /// A file with this image data in three boxes, of which the last part is the second.
-    fn boxed(codestream: &[u8]) -> Vec<u8> {
-        let (first, rest) = codestream.split_at(codestream.len() - 10);
-        let (second, third) = rest.split_at(5);
-        let part = |number: u32, data: &[u8]| {
-            let length = data.len() as u32 + 12;
-            [
-                &length.to_be_bytes(),
-                &b"jxlp"[..],
-                &number.to_be_bytes(),
-                data,
-            ]
-            .concat()
-        };
-        let brand = b"\0\0\0\x14ftypjxl \0\0\0\x01jxl ";
-        let parts = [part(0, first), part(2 | 1 << 31, third), part(1, second)];
-        [&CONTAINER, &brand[..], &parts.concat()].concat()
+    /// `make.py` had libjxl decode these files, which have layers, crops, blending, or shapes
+    /// that repeat.
+    #[test]
+    fn frames_are_put_together_as_libjxl_does() {
+        for (name, decoded, tolerance) in [
+            ("layers", "layers", 0),
+            ("patches", "patches", 0),
+            ("patches_layers", "patches_layers", 0),
+            // libjxl may round otherwise.
+            ("blended", "blended", 1),
+            // The same with profiles that hardly take space in the file, and one that does.
+            ("icc_layers", "layers", 0),
+            ("icc_1000_zeros_layers", "layers", 0),
+            ("icc_250000_zeros_layers", "layers", 0),
+            ("icc_6000_random_layers", "layers", 0),
+        ] {
+            let image = decode(&fixture(&format!("{name}.jxl"))).unwrap();
+            let expected = fixture(&format!("{decoded}.jxl.png"));
+            let expected = image::load_from_memory(&expected).unwrap();
+            let size = (expected.width(), expected.height());
+            assert_eq!((image.width, image.height), size, "{name}");
+            let samples: Vec<u8> = match image.samples {
+                Samples::U8(samples) => samples,
+                // Blending makes alpha that is between those of 8 bits.
+                Samples::U16(samples, BitDepth::Sixteen) if name == "blended" => {
+                    let samples = samples.into_iter();
+                    samples
+                        .map(|v| rescale(v.into(), 65_535, 255) as u8)
+                        .collect()
+                }
+                other => panic!("{name}: {other:?}"),
+            };
+            let expected = expected.into_bytes();
+            assert_eq!(samples.len(), expected.len(), "{name}");
+            let off = samples.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b));
+            let off = off.max().unwrap();
+            assert!(off <= tolerance, "{name}: {off}");
+        }
     }
 
     #[test]
-    fn several_frames_are_refused_whatever_the_profile() {
-        let p3 = Declared::Color(crate::icc::parse_color("display-p3").unwrap());
-        // The sizes of profiles that hardly take space in the file, and of one that does.
+    fn icc_profiles_of_any_size_are_read() {
+        let p3 = Declared::Color(ColorSpace::DISPLAY_P3);
         for profile in [
             "icc",
             "icc_1000_zeros",
             "icc_250000_zeros",
             "icc_6000_random",
         ] {
-            let single = fixture(&format!("{profile}_single.jxl"));
-            for file in [boxed(&single), single] {
-                let image = decode(&file).unwrap();
-                assert_eq!((image.width, image.height), (61, 43), "{profile}");
-                assert_eq!(image.color, p3, "{profile}");
-            }
-            let layers = fixture(&format!("{profile}_layers.jxl"));
-            for file in [boxed(&layers), layers] {
-                let error = error(&file);
-                assert!(error.contains("several frames"), "{profile}: {error}");
-            }
-        }
-        // `patches.jxl` has a frame with shapes that repeat, and one that is shown.
-        for name in ["layers.jxl", "patches.jxl", "patches_layers.jxl"] {
-            for file in [boxed(&fixture(name)), fixture(name)] {
-                let error = error(&file);
-                assert!(error.contains("several frames"), "{name}: {error}");
-            }
+            let image = decode(&fixture(&format!("{profile}_single.jxl"))).unwrap();
+            assert_eq!(image.color, p3, "{profile}");
         }
     }
 
@@ -495,83 +366,76 @@ pub(super) mod tests {
 
     #[test]
     fn encodings_become_the_color_they_name() {
-        use ::jxl::api::{JxlPrimaries, JxlWhitePoint, RenderingIntent};
-        let rgb = |primaries, transfer_function| {
-            let encoding = JxlColorEncoding::RgbColorSpace {
-                white_point: JxlWhitePoint::D65,
-                primaries,
-                transfer_function,
-                rendering_intent: RenderingIntent::Relative,
-            };
-            color(&JxlColorProfile::Simple(encoding), false)
+        /// Not the default, no ICC profile, and RGB.
+        const RGB: [(u32, u32); 3] = [(0, 1), (0, 1), (0, 2)];
+        const GRAY: [(u32, u32); 3] = [(0, 1), (0, 1), (1, 2)];
+        const D65: [(u32, u32); 1] = [(1, 2)];
+        const RELATIVE: [(u32, u32); 1] = [(1, 2)];
+        // Names from 2 on are stored with an offset, in 4 or 6 bits.
+        let name = |code: u32| match code {
+            0..=1 => vec![(code, 2)],
+            2..=17 => vec![(2, 2), (code - 2, 4)],
+            _ => vec![(3, 2), (code - 18, 6)],
         };
-        use JxlTransferFunction as T;
+        let curve = |code: u32| [vec![(0, 1)], name(code)].concat();
+        let gamma = |encoding: u32| vec![(1, 1), (encoding, 24)];
+        let color = |fields: &[&[(u32, u32)]]| {
+            let file = header(
+                8,
+                &EIGHT,
+                &[],
+                &[fields.concat(), RELATIVE.to_vec()].concat(),
+            );
+            color(JxlDecoder::new().info(&file).unwrap().color_encoding)
+        };
         for (stored, expected) in [
-            (T::Linear, TransferFunction::Linear),
-            (T::SRGB, TransferFunction::Srgb),
-            (T::PQ, TransferFunction::Pq),
-            (T::HLG, TransferFunction::Hlg),
-            (T::Gamma(0.45455), TransferFunction::Gamma(2.2)),
-            (T::Gamma(0.454_545_5), TransferFunction::Gamma(2.2)),
-            (T::Gamma(0.555_555_6), TransferFunction::Gamma(1.8)),
+            (curve(8), TransferFunction::Linear),
+            (curve(13), TransferFunction::Srgb),
+            (curve(16), TransferFunction::Pq),
+            (curve(18), TransferFunction::Hlg),
+            (gamma(4_545_500), TransferFunction::Gamma(2.2)),
+            (gamma(4_545_455), TransferFunction::Gamma(2.2)),
+            (gamma(5_555_556), TransferFunction::Gamma(1.8)),
         ] {
-            let expected = ColorSpace::new(Primaries::BT2020, expected).unwrap();
-            assert_eq!(rgb(JxlPrimaries::BT2100, stored), Declared::Color(expected));
+            for (primaries, code) in [
+                (Primaries::BT709, 1),
+                (Primaries::BT2020, 9),
+                (Primaries::DISPLAY_P3, 11),
+            ] {
+                let expected = ColorSpace::new(primaries, expected).unwrap();
+                let color = color(&[&RGB, &D65, &name(code), &stored]).unwrap();
+                assert_eq!(color, expected);
+            }
+            // Only the curve of gray matters.
+            let expected = ColorSpace::new(Primaries::BT709, expected).unwrap();
+            assert_eq!(color(&[&GRAY, &D65, &stored]).unwrap(), expected);
         }
-        let Declared::Unusable(reason) = rgb(JxlPrimaries::SRGB, T::DCI) else {
-            panic!("DCI is not supported");
-        };
-        assert!(reason.contains("DCI"), "{reason}");
+        let error = color(&[&RGB, &D65, &name(1), &curve(17)]).unwrap_err();
+        assert!(error.to_string().contains("characteristics 17"), "{error}");
         // It may have been an ICC profile, whose curve is not that of a video signal.
-        let gray = JxlColorEncoding::GrayscaleColorSpace {
-            white_point: JxlWhitePoint::D65,
-            transfer_function: T::BT709,
-            rendering_intent: RenderingIntent::Relative,
-        };
-        for declared in [
-            rgb(JxlPrimaries::SRGB, T::BT709),
-            color(&JxlColorProfile::Simple(gray), true),
+        for ambiguous in [
+            color(&[&RGB, &D65, &name(1), &curve(1)]),
+            color(&[&GRAY, &D65, &curve(1)]),
         ] {
-            let Declared::Unusable(reason) = declared else {
-                panic!("the BT.709 transfer function is ambiguous");
-            };
-            assert!(reason.contains("BT.709 transfer function"), "{reason}");
+            let error = ambiguous.unwrap_err().to_string();
+            assert!(error.contains("BT.709 transfer function"), "{error}");
         }
-        // Numbers in place of a name, which are rounded.
-        let chromaticities = JxlPrimaries::Chromaticities {
-            rx: 0.64001,
-            ry: 0.33,
-            gx: 0.3,
-            gy: 0.6,
-            bx: 0.15,
-            by: 0.06,
+        // Numbers in place of a name, which are rounded. Millionths, doubled for the sign.
+        let xy = |x: u32, y: u32| {
+            [x, y].map(|v| match 2 * v {
+                v if v < 1 << 19 => [(0, 2), (v, 19)],
+                v if v < 1 << 20 => [(1, 2), (v - (1 << 19), 19)],
+                v => [(2, 2), (v - (1 << 20), 20)],
+            })
         };
-        let color = rgb(chromaticities, T::SRGB);
-        assert_eq!(color, Declared::Color(ColorSpace::SRGB));
-    }
-
-    #[test]
-    fn boxes_are_found_by_type() {
-        let file = |boxes: &[&[u8]]| [&CONTAINER, &boxes.concat()[..]].concat();
-        let types = |boxes: &[&[u8]]| {
-            let file = file(boxes);
-            let types = self::boxes(&file).into_iter().map(|(kind, _)| kind);
-            Vec::from_iter(types.skip(1))
-        };
-        assert_eq!(
-            types(&[b"\0\0\0\x09jxlc\0", b"\0\0\0\x08jhgm"]),
-            [*b"jxlc", *b"jhgm"]
-        );
-        // Compressed, with a long length, and up to the end.
-        assert_eq!(types(&[b"\0\0\0\x0Dbrobjhgm\0"]), [*b"jhgm"]);
-        let long = b"\0\0\0\x01free\0\0\0\0\0\0\0\x10";
-        assert_eq!(types(&[long, b"\0\0\0\0jhgmabc"]), [*b"free", *b"jhgm"]);
-        // Lengths that are too short or too long.
-        assert_eq!(
-            types(&[b"\0\0\0\x02free", b"\xFF\xFF\xFF\xFFfree"]),
-            [*b"free"; 2]
-        );
-        assert!(self::boxes(b"\xFF\x0A").is_empty());
+        let numbers = [
+            xy(640_010, 330_000),
+            xy(300_000, 600_000),
+            xy(150_000, 60_000),
+        ];
+        let numbers = numbers.as_flattened().as_flattened();
+        let custom = color(&[&RGB, &D65, &name(2), numbers, &curve(13)]).unwrap();
+        assert_eq!(custom, ColorSpace::SRGB);
     }
 
     #[test]

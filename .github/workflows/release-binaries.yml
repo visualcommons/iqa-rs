@@ -56,10 +56,11 @@ jobs:
         run: |
           cargo metadata --locked --format-version 1 --manifest-path crates/iqa-cli/Cargo.toml \
             --no-default-features --features "$FEATURES" > "$RUNNER_TEMP/metadata.json"
-          # A new feature has to be added to FEATURES, or here if it must stay out.
+          # A new feature has to be added to FEATURES, or here if it must stay out. `icc` is
+          # what the formats share.
           jq -e --arg features "$FEATURES" '
             .packages[] | select(.name == "iqa-cli") | .features | keys
-            | . == ($features | split(",") + ["default", "psnr-hvs-m", "iw-ssim"] | sort)
+            | . == ($features | split(",") + ["default", "icc", "psnr-hvs-m", "iw-ssim"] | sort)
           ' "$RUNNER_TEMP/metadata.json" || {
             echo "::error::FEATURES does not account for every feature of iqa-cli"
             exit 1
