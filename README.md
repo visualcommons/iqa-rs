@@ -351,8 +351,9 @@ different depths are each scaled to floating point as the reference tools do it.
   includes profiles based on tables, and those with the curve of BT.709, which `iqa` would take
   for a video signal. The result is floating-point samples with the primaries of BT.2020 and the
   curve of sRGB, for the media-relative colorimetric intent. Colors that BT.2020 cannot hold are
-  an error and not clipped. To score the stored samples instead, state their color with
-  `--color`.
+  an error and not clipped. Light up to 0.002 of full scale outside of it is kept, such as that of
+  the red of Display P3, but `ssimulacra2` and `butteraugli` give an error for the slightly
+  negative samples. To score the stored samples instead, state their color with `--color`.
 - Chromaticities that equal a standard set up to rounding become that set.
 - The BT.709 transfer function in the color encoding of a JXL file is an error too. It can
   stand for a video signal, but libjxl also writes it in place of such an ICC profile.
@@ -390,9 +391,12 @@ different depths are each scaled to floating point as the reference tools do it.
   may be anything, such as infrared or a mask.
 - Of a TIFF file with several pages or an EXR file with several parts, only the first is
   scored, and a note says so.
-- TIFF files with floating-point samples or CMYK are refused, and so are EXR files with deep data, subsampled channels, or HTJ2K compression.
+- TIFF files with floating-point samples or CMYK are refused, and so are EXR files with deep
+  data, subsampled channels, or HTJ2K compression.
 - Animated AVIF and JPEG XL files are refused. The layers of a still JPEG XL file are put
-  together, as libjxl does.
+  together as libjxl does, with one exception: a layer that multiplies what is below it, with
+  the option to clamp, comes out wrong where what is below exceeds full scale. `iqa-cli` cannot
+  detect this.
 - AVIF files that use a part of AV1 or HEIF that the decoder lacks, such as film grain or YCgCo
   color, are refused, and so are JPEG XL files with floating-point samples, more than 16 bits,
   CMYK, or color multiplied by alpha.
@@ -731,7 +735,8 @@ fn psnr_of_tiffs(reference: &[u8], distorted: &[u8]) -> Result<f64, Box<dyn std:
 - `ColorSpace::try_from(cicp)` converts the H.273 code points of a `Cicp`. Values that are
   unspecified, reserved, limited-range, or not RGB are an error. If the decoder converted
   YCbCr or limited-range samples to full-range RGB, set `matrix_coefficients` to 0 and
-  `full_range` to `true` first.
+  `full_range` to `true` first. Without the feature, `ColorSpace::from_cicp` takes the code
+  points for primaries and transfer function as numbers.
 - The feature names the major version of `gamut-core`, whose types are in the API. A later
   major will get a feature of its own.
 
