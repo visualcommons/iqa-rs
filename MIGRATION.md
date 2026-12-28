@@ -408,6 +408,7 @@ file has, and refuses it where it would have to guess:
 | Declares no color                                      | Taken to be sRGB                | The same, with a note                                                  |
 | The two declare different colors                       | Compared                        | **Refused**; one that declares none counts as sRGB                     |
 | ICC profile based on tables, or otherwise not known    | Ignored                         | **Refused**, unless `--color` states the color                         |
+| ICC profile with the BT.709 curve and no `cicp` tag    | Ignored                         | **Refused**, unless `--color` states the color                         |
 | Damaged color data in a PNG file                       | Ignored                         | **Refused**, unless `--color` states the color                         |
 | CMYK JPEG                                              | Converted to RGB                | **Refused**                                                            |
 | Extension that does not fit the content                | Refused                         | Read by its content                                                    |
