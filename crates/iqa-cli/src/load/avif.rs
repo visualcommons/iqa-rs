@@ -106,7 +106,7 @@ fn pick<T: Copy>(rgba: Vec<T>, channels: Channels) -> Vec<T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use gamut_core::Cicp;
@@ -128,6 +128,19 @@ mod tests {
         let mut inner = container.image().as_isobmff().clone();
         edit(&mut inner);
         inner.to_bytes().unwrap()
+    }
+
+    /// A file whose boxes claim this size for an image of 16x16 pixels.
+    pub fn claiming(width: u32, height: u32) -> Vec<u8> {
+        edited("gray.avif", |image| {
+            let properties = image.items.iter_mut().flat_map(|i| &mut i.properties);
+            for property in properties {
+                let kind = Arc::make_mut(&mut property.kind);
+                if matches!(kind, PropertyKind::ImageSpatialExtents { .. }) {
+                    *kind = PropertyKind::ImageSpatialExtents { width, height };
+                }
+            }
+        })
     }
 
     /// Sets the code points of all items that have some.

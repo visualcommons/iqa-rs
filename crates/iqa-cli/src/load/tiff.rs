@@ -187,11 +187,10 @@ pub(super) mod tests {
         little(with(ifd, tags::ORIENTATION, orientation), samples)
     }
 
-    /// A file that has 4 bytes of samples and claims a square of this size.
-    #[cfg(target_os = "linux")]
-    pub fn claiming(side: u32) -> Vec<u8> {
-        let length = Value::Long(vec![side]);
-        let ifd = with(page(side, &[8], BLACK_IS_ZERO), tags::IMAGE_LENGTH, length);
+    /// A file that has 4 bytes of samples and claims this size.
+    pub fn claiming(width: u32, height: u32) -> Vec<u8> {
+        let length = Value::Long(vec![height]);
+        let ifd = with(page(width, &[8], BLACK_IS_ZERO), tags::IMAGE_LENGTH, length);
         little(ifd, &[0; 4])
     }
 

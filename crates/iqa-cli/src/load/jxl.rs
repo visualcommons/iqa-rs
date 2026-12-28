@@ -175,11 +175,11 @@ pub(super) mod tests {
         format!("{:#}", decode(bytes).err().unwrap())
     }
 
-    /// The header of a JPEG XL image, and nothing after it: a square of side `size`, with these
+    /// The header of a JPEG XL image, and nothing after it: of this width and height, with these
     /// fields for its bit depth, its extra channels, and its color. Each has a value and a width
     /// in bits.
     fn header(
-        size: u32,
+        [width, height]: [u32; 2],
         depth: &[(u32, u32)],
         extra: &[(u32, u32)],
         color: &[(u32, u32)],
@@ -187,11 +187,13 @@ pub(super) mod tests {
         let count = u32::from(!extra.is_empty());
         let start = [
             (0x0AFF, 16),
-            // The height as 18 bits, and a width equal to it.
+            // The height as 18 bits, and the width, which is not given as a ratio, too.
             (0, 1),
             (2, 2),
-            (size - 1, 18),
-            (1, 3),
+            (height - 1, 18),
+            (0, 3),
+            (2, 2),
+            (width - 1, 18),
             // Not all defaults, no orientation or animation.
             (0, 1),
             (0, 1),
@@ -220,10 +222,9 @@ pub(super) mod tests {
     /// The default color.
     const SRGB: [(u32, u32); 1] = [(1, 1)];
 
-    /// A file that has no samples and claims a square of this size.
-    #[cfg(target_os = "linux")]
-    pub fn claiming(side: u32) -> Vec<u8> {
-        header(side, &EIGHT, &[], &SRGB)
+    /// A file that has no samples and claims this size.
+    pub fn claiming(width: u32, height: u32) -> Vec<u8> {
+        header([width, height], &EIGHT, &[], &SRGB)
     }
 
     #[test]
@@ -237,13 +238,19 @@ pub(super) mod tests {
             (fixture("float.jxl"), "floating-point"),
             // 1 + 23 bits.
             (
-                header(8, &[(0, 1), (3, 2), (23, 6)], &[], &SRGB),
+                header([8, 8], &[(0, 1), (3, 2), (23, 6)], &[], &SRGB),
                 "with 24 bits",
             ),
-            (header(8, &EIGHT, &black, &SRGB), "CMYK"),
-            (header(8, &EIGHT, &premultiplied, &SRGB), "premultiplied"),
-            (header(8, &EIGHT, &[], &SRGB), "truncated"),
-            (header(8, &EIGHT, &[], &SRGB)[..5].to_vec(), "truncated"),
+            (header([8, 8], &EIGHT, &black, &SRGB), "CMYK"),
+            (
+                header([8, 8], &EIGHT, &premultiplied, &SRGB),
+                "premultiplied",
+            ),
+            (header([8, 8], &EIGHT, &[], &SRGB), "truncated"),
+            (
+                header([8, 8], &EIGHT, &[], &SRGB)[..5].to_vec(),
+                "truncated",
+            ),
         ] {
             let error = error(&file);
             assert!(error.contains(expected), "{expected}: {error}");
@@ -381,7 +388,7 @@ pub(super) mod tests {
         let gamma = |encoding: u32| vec![(1, 1), (encoding, 24)];
         let color = |fields: &[&[(u32, u32)]]| {
             let file = header(
-                8,
+                [8, 8],
                 &EIGHT,
                 &[],
                 &[fields.concat(), RELATIVE.to_vec()].concat(),

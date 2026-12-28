@@ -1171,33 +1171,81 @@ mod tests {
         }
     }
 
-    /// Files of a few bytes that claim 256 MB of samples.
+    /// Files with few samples or none that claim this size.
+    fn claiming(width: u32, height: u32) -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            #[cfg(feature = "pnm")]
+            ("PNM", format!("P5 {width} {height} 255\n\0").into_bytes()),
+            #[cfg(feature = "png")]
+            ("PNG", {
+                let sides = [width, height].map(u32::to_be_bytes);
+                let header = [sides.as_flattened(), &[8, 0, 0, 0, 0]].concat();
+                let chunk = |kind: &[u8; 4], data: &[u8]| {
+                    let body = [&kind[..], data].concat();
+                    let length = (data.len() as u32).to_be_bytes();
+                    [&length[..], &body, &crc(&body).to_be_bytes()].concat()
+                };
+                [
+                    b"\x89PNG\r\n\x1a\n".to_vec(),
+                    chunk(b"IHDR", &header),
+                    // The start of compressed samples.
+                    chunk(b"IDAT", b"\x78\x01"),
+                    chunk(b"IEND", &[]),
+                ]
+                .concat()
+            }),
+            #[cfg(feature = "jpeg")]
+            ("JPEG", {
+                let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gray.jpg");
+                let mut jpeg = std::fs::read(path).unwrap();
+                // After the marker of the frame are its length and the depth of its samples.
+                let frame = jpeg.windows(2).position(|w| w == b"\xFF\xC0").unwrap();
+                let sides = [height, width].map(|side| (side as u16).to_be_bytes());
+                jpeg[frame + 5..frame + 9].copy_from_slice(sides.as_flattened());
+                jpeg
+            }),
+            #[cfg(feature = "tiff")]
+            ("TIFF", tiff::tests::claiming(width, height)),
+            #[cfg(feature = "exr")]
+            ("EXR", exr::tests::claiming(width, height)),
+            #[cfg(feature = "avif")]
+            ("AVIF", avif::tests::claiming(width, height)),
+            #[cfg(feature = "jxl")]
+            ("JPEG XL", jxl::tests::claiming(width, height)),
+        ]
+    }
+
+    #[test]
+    fn sizes_have_the_same_limits_in_every_format() {
+        for (width, height, fits) in [
+            (32_768, 1, true),
+            (1, 32_768, true),
+            (32_769, 1, false),
+            (1, 32_769, false),
+            // 2^28, and one row more.
+            (16_384, 16_384, true),
+            (16_384, 16_385, false),
+        ] {
+            for (format, file) in claiming(width, height) {
+                let error = match decode(&file) {
+                    Ok(_) => String::new(),
+                    Err(e) => format!("{e:#}").to_lowercase(),
+                };
+                // Its decoder counts the samples of each channel, of which this file has three.
+                let fits = fits && !(format == "JPEG XL" && height == 16_384);
+                let limited = error.contains("limit");
+                assert_eq!(limited, !fits, "{format}, {width}x{height}: {error}");
+            }
+        }
+    }
+
+    /// 256 MB of samples, of which the files do not have any.
     #[test]
     #[cfg(target_os = "linux")]
     fn a_claimed_size_takes_no_memory() {
-        let files: &[Vec<u8>] = &[
-            #[cfg(feature = "pnm")]
-            b"P5 16000 16000 255\n\0".to_vec(),
-            #[cfg(feature = "png")]
-            {
-                let mut png = Vec::new();
-                let mut encoder = ::png::Encoder::new(&mut png, 16_000, 16_000);
-                encoder.set_depth(::png::BitDepth::Eight);
-                drop(encoder.write_header().unwrap());
-                // Replaces the chunks after the header with the start of one with samples.
-                png.truncate(33);
-                png.extend(b"\0\x01\0\0IDAT\x78\x01");
-                png
-            },
-            #[cfg(feature = "tiff")]
-            tiff::tests::claiming(16_000),
-            #[cfg(feature = "exr")]
-            exr::tests::claiming(16_000),
-            #[cfg(feature = "jxl")]
-            jxl::tests::claiming(16_000),
-        ];
-        for file in files {
-            assert!(decode(file).is_err());
+        for (format, file) in claiming(16_000, 16_000) {
+            // The decoder takes the size of the AV1 data for AVIF.
+            assert_eq!(decode(&file).is_err(), format != "AVIF", "{format}");
         }
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         let peak = status.lines().find_map(|l| l.strip_prefix("VmHWM:"));

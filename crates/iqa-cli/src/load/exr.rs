@@ -262,22 +262,25 @@ pub(super) mod tests {
         write(&image(channels[0].sample_data.len(), vec![channels]))
     }
 
-    /// A file without any samples that claims a square of this size.
-    #[cfg(target_os = "linux")]
-    pub fn claiming(side: usize) -> Vec<u8> {
+    /// A file without any samples that claims this size.
+    pub fn claiming(width: u32, height: u32) -> Vec<u8> {
         let image = image(1, vec![vec![full("Y", &[0.0])]]);
         let mut file = write(&image);
         // The windows hold the first and the last coordinate of both axes.
-        let last = (side as i32 - 1).to_le_bytes();
-        let window = [&[0; 8], &last[..], &last].concat();
+        let last = [width, height].map(|side| (side - 1).to_le_bytes());
+        let window = [&[0; 8], last.as_flattened()].concat();
         for name in [&b"dataWindow\0box2i\0"[..], b"displayWindow\0box2i\0"] {
             let at = file.windows(name.len()).position(|w| w == name).unwrap() + name.len() + 4;
             file[at..at + 16].copy_from_slice(&window);
         }
+        let name = b"chunkCount\0int\0";
+        let at = file.windows(name.len()).position(|w| w == name).unwrap() + name.len() + 4;
+        file[at..at + 4].copy_from_slice(&height.to_le_bytes());
         // One offset for each row, and nothing where they point.
         let header = file.len() - 8 - 12;
         file.truncate(header);
-        file.extend((0..side).flat_map(|_| ((header + 8 * side) as u64).to_le_bytes()));
+        let end = (header + 8 * height as usize) as u64;
+        file.extend((0..height).flat_map(|_| end.to_le_bytes()));
         file
     }
 
