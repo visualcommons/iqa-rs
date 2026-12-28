@@ -1050,6 +1050,16 @@ fn convert<T: Copy>(samples: Vec<T>, from: Channels, to: Channels, opaque: T) ->
     out
 }
 
+/// The checksum of PNG chunks (PNG, annex D).
+#[cfg(all(test, feature = "png"))]
+fn crc(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(u32::MAX, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1349,16 +1359,6 @@ mod tests {
             assert!(score(a, b, ColorSpace::BT2100_PQ, Metric::Butteraugli).is_ok());
         }
     }
-}
-
-/// The checksum of PNG chunks (PNG, annex D).
-#[cfg(all(test, feature = "png"))]
-fn crc(bytes: &[u8]) -> u32 {
-    !bytes.iter().fold(u32::MAX, |crc, &byte| {
-        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
-            (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
-        })
-    })
 }
 
 #[cfg(all(test, feature = "png", feature = "jpeg"))]

@@ -98,8 +98,10 @@ pub fn exponent(encoding: f64, scale: f64) -> f64 {
         .unwrap_or(exact)
 }
 
+#[cfg(feature = "png")]
+pub use profile::coded;
 #[cfg(feature = "icc")]
-pub use profile::{coded, convert, declared};
+pub use profile::{convert, declared};
 
 /// ICC profiles (ICC.1:2022).
 #[cfg(feature = "icc")]
