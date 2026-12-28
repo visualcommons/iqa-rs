@@ -303,55 +303,47 @@ did not have. The documentation of `Error` describes them.
 
 ## Scores that change
 
-Measured by scoring the 58 image pairs in `tests/fixtures` with 1.2.1 and 2.0, each as 8-bit and
-16-bit RGB, 8-bit and 16-bit gray, and 8-bit RGBA, with default options and with `Luma709`.
-For MS-SSIM, SSIM, and IW-SSIM, 144 synthetic pairs from 100x75 to 1920x1080 were added.
-
-| Metric                          | Images affected                                       | Largest change measured                     |
-| ------------------------------- | ----------------------------------------------------- | ------------------------------------------- |
-| MS-SSIM                         | A width or height that is not divisible by 16         | 0.0006 from 176 pixels a side, 0.0021 below |
-| MS-SSIM                         | Others from 176 pixels a side, unless the score is 1  | 0.00002, always down                        |
-| IW-SSIM                         | Synthetic references, such as linear gradients        | 0.007, up or down                           |
-| SSIMULACRA2                     | Those with a pixel that is not opaque                 | 33.56 became -13.79                         |
-| Butteraugli                     | Those with a pixel that is not opaque                 | 2.26 became 46.41                           |
-| SSIM, DSSIM, IW-SSIM            | All, by rounding                                      | 0.00000000000003                            |
-| SSIMULACRA2                     | Others with 8-bit or 16-bit samples                   | 0.07, up or down                            |
-| Butteraugli                     | Others with 8-bit or 16-bit samples                   | 0.00002                                     |
-| PSNR, PSNR-HVS-M, CIEDE2000     | None                                                  | None                                        |
+| Metric                        | Images affected                                | Why                                        |
+| ----------------------------- | ---------------------------------------------- | ------------------------------------------ |
+| MS-SSIM                       | A width or height that is not divisible by 16  | The last odd row or column is kept         |
+| MS-SSIM                       | From 176 pixels a side, unless the score is 1  | The weights are used as published          |
+| IW-SSIM                       | Synthetic references, such as linear gradients | Rounding errors no longer decide the score |
+| SSIMULACRA2, Butteraugli      | Those with a pixel that is not opaque          | Alpha is used                              |
+| SSIMULACRA2, Butteraugli      | Others with 8-bit or 16-bit samples            | Samples are converted as in the tools      |
+| SSIM, DSSIM, MS-SSIM, IW-SSIM | Any, but only by rounding                      | Sums are now more accurate                 |
+| PSNR, PSNR-HVS-M, CIEDE2000   | None                                           | The calculation is the same                |
 
 - **MS-SSIM** now matches the authors' `msssim.m`. It halves the image up to four times. Where a
   side was odd, 1.x dropped the last row or column, and 2.0 keeps it. A height of 1080 is
-  affected, as it becomes 135, and 720 is not. Other content than that measured can change more.
-  From 176 pixels a side it also uses the published weights as they are, which sum to 1.0001.
-  That alone lowers a score by less than 0.00004.
+  affected, as it becomes 135, and 720 is not. From 176 pixels a side it also uses the published
+  weights as they are, which sum to 1.0001. 1.x scaled them to sum to 1. That alone turns a score
+  `s` into `s^1.0001`, which is lower by less than 0.00004.
   [`tests/ms_ssim_reference.rs`](tests/ms_ssim_reference.rs) compares it with `msssim.m`.
 - **SSIMULACRA2 and Butteraugli** now give the scores of their reference tools. 1.x turned an
   integer sample into a floating-point one with slightly different rounding, which SSIMULACRA2
-  amplifies. 0.07 was measured between two nearly uniform images that score 92.4. The same content
-  at 8 and at 16 bits can now score differently, by 0.05 for one pair, as it does in the tools.
-- **Windows:** in MSVC builds, SSIMULACRA2 scores change further, by up to about 0.01 in our
-  tests. One constant was rounded differently there, and is now the same on every platform
+  amplifies. The same content at 8 and at 16 bits can now score slightly differently, as it does
+  in the tools.
+- **Windows:** in MSVC builds, SSIMULACRA2 scores change further. One constant was rounded
+  differently there, and is now the same on every platform
   ([#83](https://github.com/visualcommons/iqa-rs/issues/83)).
 - **Compiler flags:** the C++ code of SSIMULACRA2 and Butteraugli is now compiled with
   `-ffp-contract=off`. Before, the compiler could merge a multiplication and an addition into one
   operation, which rounds differently, so scores depended on the compiler and its flags. They can
   move in builds for aarch64, and in x86-64 builds whose C++ flags or compiler defaults allow
-  fused multiply-add, such as `-march=x86-64-v3`. SSIMULACRA2 moved by up to 0.0025 in
-  [`tests/ssimulacra2_reference.rs`](tests/ssimulacra2_reference.rs). Other x86-64 builds are not
-  affected. `CFLAGS` and `CXXFLAGS` come after the flag, so `-ffp-contract=fast` there, or
-  `-ffast-math` with Clang, still changes scores. MSVC does not take the flag, and since
-  Visual Studio 2022 does not merge them by default. Older versions can, with `/arch:AVX2` or
-  higher.
+  fused multiply-add, such as `-march=x86-64-v3`. Other x86-64 builds are not affected. `CFLAGS`
+  and `CXXFLAGS` come after the flag, so `-ffp-contract=fast` there, or `-ffast-math` with Clang,
+  still changes scores. MSVC does not take the flag, and since Visual Studio 2022 does not merge
+  them by default. Older versions can, with `/arch:AVX2` or higher.
 - **Alpha:** 1.x ignored it. SSIMULACRA2 and Butteraugli now blend the images with a dark and a
   bright background, as their reference tools do. To score the color alone, drop the alpha channel and
   use `Image::srgb8`. The other metrics still ignore alpha.
-- **Rounding** of SSIM, DSSIM, and IW-SSIM can add up to more on large, uniform images: up
-  to 0.0000000005 for SSIM at 8000x6000, as measured in
-  [#100](https://github.com/visualcommons/iqa-rs/pull/100).
+- **Rounding** of SSIM, DSSIM, MS-SSIM, and IW-SSIM differs because they are now computed row by
+  row, with sums that keep the rounding error of each addition. In 1.x those errors added up, most
+  on large, uniform images ([#100](https://github.com/visualcommons/iqa-rs/pull/100)). Do not
+  compare old and new scores for exact equality.
 - **IW-SSIM** of a reference whose bands have a singular covariance, such as a linear gradient,
   depended on rounding errors, so an image and the same one on its side could score differently.
-  It no longer does. The 0.007 was measured on gradients of 44x61 pixels. Other images keep
-  their scores.
+  It no longer does. Other images keep their scores, apart from rounding.
 - **ARM:** on aarch64 CPUs with SVE, SSIMULACRA2 and Butteraugli of 1.x could give wrong scores or
   abort ([#82](https://github.com/visualcommons/iqa-rs/issues/82)). They no longer use SVE.
 
