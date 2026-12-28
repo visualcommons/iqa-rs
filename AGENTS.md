@@ -18,3 +18,8 @@ part: identical content needs no new review. If you did, carry on, and explain n
 
 Only a person audits. Agents never run `countersign init`, sign or waive, and never edit
 `.countersign/signers` or `.countersign/records/`.
+
+There is one exception, made once at the maintainer's explicit request: an agent read the first scope
+and signed it with the maintainer's key. Those are the two records dated 2026-12-28,
+`20261228T062741Z-30b58e4e2d3588ea.toml` and `20261228T062820Z-1266f4ff867b9d95.toml`. `countersign`
+reports their files as audited, but they do not mean that a person has read the code.
