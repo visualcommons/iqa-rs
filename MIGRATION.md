@@ -426,4 +426,8 @@ Scores of other upright 8-bit files without alpha in sRGB change only as listed
 | `p3_*.png`           | `ssimulacra2` | 33.5567 | 29.1199  |
 | `alpha_*.png`        | `ssimulacra2` | 33.5567 | -13.7862 |
 
+To check a row, install the old version with `cargo install iqa-cli --version 1.2.1 --locked` and
+score the `ref` and `dist` files of that name with `--metric psnr,ssimulacra2`. Then do the same
+with 2.0.
+
 The [README](README.md#what-the-files-declare) has the full rules, the new formats, and the new flags.
