@@ -407,10 +407,11 @@ file has, and refuses it where it would have to guess:
 | Declares a color                                       | Taken to be sRGB                | Scored in that color                                                   |
 | Declares no color                                      | Taken to be sRGB                | The same, with a note                                                  |
 | The two declare different colors                       | Compared                        | **Refused**; one that declares none counts as sRGB                     |
-| ICC profile based on tables, or otherwise not known    | Ignored                         | **Refused**, unless `--color` states the color                         |
-| ICC profile with the BT.709 curve and no `cicp` tag    | Ignored                         | **Refused**, unless `--color` states the color                         |
+| ICC profile for a color that `iqa` does not have       | Ignored                         | Converted to BT.2020 with the curve of sRGB, with a note               |
+| The same, with colors outside of BT.2020               | Ignored                         | **Refused**, unless `--color` states the color                         |
 | Damaged color data in a PNG file                       | Ignored                         | **Refused**, unless `--color` states the color                         |
 | CMYK JPEG                                              | Converted to RGB                | **Refused**                                                            |
+| More than 32,768 pixels per side, or 2^28 in all       | Scored, if memory allows        | **Refused**                                                            |
 | Extension that does not fit the content                | Refused                         | Read by its content                                                    |
 
 - A refused file ends the run without output on standard output, with a non-zero exit status.
