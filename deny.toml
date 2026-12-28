@@ -25,6 +25,10 @@ multiple-versions = "warn"
 wildcards = "deny"
 
 [sources]
-# Only crates.io: no git dependencies and no alternative registries.
+# Only crates.io, and the repository that `[patch.crates-io]` in Cargo.toml takes the
+# `gamut` crates from until they are released.
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = ["https://github.com/visualcommons/gamut"]
+# A commit, and not a branch or a tag, which can move.
+required-git-spec = "rev"

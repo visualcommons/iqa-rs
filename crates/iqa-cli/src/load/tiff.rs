@@ -1,32 +1,22 @@
 //! TIFF files with integer samples of 1, 8, or 16 bits.
 
-use anyhow::{Context, Result, bail};
-use gamut_core::convert::unpremultiply_alpha;
-use gamut_core::{Gray8, Gray16, GrayAlpha8, GrayAlpha16, Pixel, Rgb8, Rgb16, Rgba8, Rgba16};
-use gamut_ifd::{Ifd, IfdReader};
-use gamut_tiff::{DecodeLimits, ExtraSample, PhotometricInterpretation, TiffDecoder, tags};
+use anyhow::{Result, bail};
+use gamut_ifd::Ifd;
+use gamut_tiff::{ExtraSample, PhotometricInterpretation, TiffDecoder, tags};
 use iqa::{BitDepth, Channels, ColorSpace, TransferFunction};
 
-use super::{Declared, Decoded, FullScale, Samples};
-use crate::icc::{from_icc, nearest_primaries};
+use super::{Declared, Decoded, FullScale, Samples, samples};
+use crate::icc::{self, nearest_primaries};
 
 /// `TransferFunction` (TIFF 6.0, section 20).
 const TRANSFER_FUNCTION: u16 = 301;
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
-    // The decoder takes memory only as it decodes samples, so no size needs a limit.
-    let limits = DecodeLimits::new()
-        .with_max_width(u32::MAX)
-        .with_max_height(u32::MAX)
-        .with_max_pixels(u64::MAX);
-    let decoder = TiffDecoder::new().with_limits(limits);
+    let decoder = TiffDecoder::new();
     let info = decoder.info(bytes)?;
-    // `info` fails if there is no first page.
-    let pages = gamut_ifd::read(bytes)?.ifds;
-    if is_reduced(&pages[0]) {
+    if info.reduced_resolution {
         bail!("the first image of the TIFF file is only a preview, as in camera raw files");
     }
-
     let channels = match (info.photometric, info.samples_per_pixel) {
         (PhotometricInterpretation::Cmyk, _) => bail!("CMYK TIFF files are not supported"),
         (PhotometricInterpretation::WhiteIsZero | PhotometricInterpretation::BlackIsZero, 2) => {
@@ -46,30 +36,37 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         // Palettes become RGB. The decoder refuses everything else.
         _ => Channels::Rgb,
     };
-    let associated =
-        channels.has_alpha() && info.extra_sample == Some(ExtraSample::AssociatedAlpha);
-    let straight;
-    let stored = if associated {
-        straight = marked_straight(bytes)?;
-        &straight
-    } else {
-        bytes
+    let depth = match info.bits_per_sample {
+        16 => BitDepth::Sixteen,
+        _ => BitDepth::Eight,
     };
-    let samples = if info.bits_per_sample == 16 {
-        let samples =
-            samples::<Gray16, GrayAlpha16, Rgb16, Rgba16>(&decoder, stored, channels, associated)?;
-        Samples::U16(samples, BitDepth::Sixteen)
-    } else {
-        let samples =
-            samples::<Gray8, GrayAlpha8, Rgb8, Rgba8>(&decoder, stored, channels, associated)?;
-        Samples::U8(samples)
-    };
+    if channels.has_alpha() && info.extra_sample == Some(ExtraSample::AssociatedAlpha) {
+        // The decoder divides color by alpha, and gives no sign where color exceeds alpha and
+        // is lost.
+        let stored = decoder.clone().with_unpremultiply(false);
+        let (_, _, stored) = samples(&stored, bytes, channels, depth)?;
+        let count = channels.count();
+        if match stored {
+            Samples::U8(samples) => exceeds_alpha(&samples, count),
+            Samples::U16(samples, _) => exceeds_alpha(&samples, count),
+            Samples::F32(samples) => exceeds_alpha(&samples, count),
+        } {
+            bail!(
+                "the TIFF file marks its color as multiplied by alpha, but some of it is \
+                 greater than alpha, which cannot be expressed as color and alpha"
+            );
+        }
+    }
+    let (width, height, samples) = samples(&decoder, bytes, channels, depth)?;
 
-    let others = pages[1..].iter().filter(|page| !is_reduced(page)).count();
-    let orientation = pages[0].get_u32(tags::ORIENTATION).unwrap_or(1);
+    // The decoder does not pass on the color tags.
+    let pages = gamut_ifd::read(bytes)?.ifds;
+    // Those with this bit are a smaller version of another one.
+    let is_reduced = |page: &&Ifd| page.get_u32(tags::NEW_SUBFILE_TYPE).unwrap_or(0) & 1 != 0;
+    let others = pages.len() - 1 - pages[1..].iter().filter(is_reduced).count();
     let decoded = Decoded {
-        width: info.width,
-        height: info.height,
+        width,
+        height,
         channels,
         samples,
         color: color(&pages[0], channels),
@@ -77,97 +74,23 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
         left_out: (others > 0)
             .then(|| format!("has {} pages; only the first is scored", others + 1)),
     };
-    Ok(decoded.turned(orientation.try_into().unwrap_or(1)))
+    Ok(decoded.turned(pages[0].get_u32(tags::ORIENTATION).unwrap_or(1)))
 }
 
-/// A copy of the file that marks its alpha as straight where it is associated.
-///
-/// The decoder divides associated color by alpha, and gives no sign where color exceeds alpha
-/// and is lost. From this copy it gives the samples as they are stored.
-fn marked_straight(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut reader = IfdReader::open(bytes)?;
-    let page = reader.read_ifd(reader.first_ifd_offset())?;
-    // Of a repeated tag, the decoder takes the last.
-    let mut entries = page.entries.iter();
-    let place = entries
-        .rfind(|entry| entry.tag == tags::EXTRA_SAMPLES)
-        .and_then(|entry| {
-            // A value that fits is at the end of its entry.
-            let variant = reader.variant();
-            let inline = (variant.entry_size() - variant.inline_threshold()) as u64;
-            let start = reader.value_offset(entry).unwrap_or(entry.offset + inline);
-            Some((start, entry.field_type()?.size()))
-        });
-    let (start, size) = place.context("the ExtraSamples tag of the TIFF file is damaged")?;
-    let mut copy = bytes.to_vec();
-    let code = usize::try_from(start)
-        .ok()
-        .and_then(|start| copy.get_mut(start..)?.get_mut(..size))
-        .context("the ExtraSamples tag of the TIFF file is damaged")?;
-    // The code is 1, so in any byte order and size one byte is 1 and the others are 0.
-    for byte in code.iter_mut().filter(|byte| **byte == 1) {
-        *byte = 2;
-    }
-    Ok(copy)
-}
-
-/// The samples of the first page, in whichever of the four layouts has these channels.
-/// The decoder refuses one that would lose something. Color that is `associated` with alpha
-/// is divided by it.
-fn samples<G, Ga, Rgb, Rgba>(
-    decoder: &TiffDecoder,
-    bytes: &[u8],
-    channels: Channels,
-    associated: bool,
-) -> Result<Vec<G::Sample>>
-where
-    G: Pixel,
-    Ga: Pixel<Sample = G::Sample>,
-    Rgb: Pixel<Sample = G::Sample>,
-    Rgba: Pixel<Sample = G::Sample>,
-{
-    Ok(match channels.count() {
-        1 => decoder.decode_page_as::<G>(bytes, 0)?.into_samples(),
-        2 => with_alpha::<Ga>(decoder, bytes, associated)?,
-        3 => decoder.decode_page_as::<Rgb>(bytes, 0)?.into_samples(),
-        _ => with_alpha::<Rgba>(decoder, bytes, associated)?,
+/// Whether color is greater than alpha in any of these pixels.
+fn exceeds_alpha<T: PartialOrd>(samples: &[T], channels: usize) -> bool {
+    samples.chunks_exact(channels).any(|pixel| {
+        let (alpha, colors) = pixel.split_last().expect("a pixel has channels");
+        colors.iter().any(|color| color > alpha)
     })
-}
-
-fn with_alpha<P: Pixel>(
-    decoder: &TiffDecoder,
-    bytes: &[u8],
-    associated: bool,
-) -> Result<Vec<P::Sample>> {
-    let mut image = decoder.decode_page_as::<P>(bytes, 0)?;
-    if associated {
-        let exceeds = |pixel: &[P::Sample]| {
-            let (alpha, colors) = pixel.split_last().expect("a pixel has channels");
-            colors.iter().any(|color| color > alpha)
-        };
-        if image.as_samples().chunks_exact(P::CHANNELS).any(exceeds) {
-            bail!(
-                "the TIFF file marks its color as multiplied by alpha, but some of it is \
-                 greater than alpha, which cannot be expressed as color and alpha"
-            );
-        }
-        unpremultiply_alpha(&mut image);
-    }
-    Ok(image.into_samples())
-}
-
-/// Whether the page is a smaller version of another one.
-fn is_reduced(page: &Ifd) -> bool {
-    page.get_u32(tags::NEW_SUBFILE_TYPE).unwrap_or(0) & 1 != 0
 }
 
 /// The color the tags declare: an ICC profile, or else primaries. As with `cHRM` in a PNG
 /// file, primaries alone come with the transfer function of sRGB.
 fn color(page: &Ifd, channels: Channels) -> Declared {
     if let Some(icc) = page.get(tags::ICC_PROFILE) {
-        let gray = matches!(channels, Channels::Gray | Channels::GrayAlpha);
         return match icc.as_bytes() {
-            Some(icc) => from_icc(icc, gray).into(),
+            Some(icc) => icc::declared(icc.to_vec(), channels),
             None => Declared::Unusable("its ICC profile is not stored as bytes".into()),
         };
     }
@@ -194,7 +117,7 @@ fn color(page: &Ifd, channels: Channels) -> Declared {
         Some(Some(v)) if v.len() == 6 => [(v[0], v[1]), (v[2], v[3]), (v[4], v[5])],
         Some(_) => return Declared::Unusable("its PrimaryChromaticities tag is damaged".into()),
     };
-    nearest_primaries(red, green, blue, white)
+    nearest_primaries([red, green, blue, white])
         .and_then(|primaries| Ok(ColorSpace::new(primaries, TransferFunction::Srgb)?))
         .into()
 }
@@ -264,11 +187,10 @@ pub(super) mod tests {
         little(with(ifd, tags::ORIENTATION, orientation), samples)
     }
 
-    /// A file that has 4 bytes of samples and claims a square of this size.
-    #[cfg(target_os = "linux")]
-    pub fn claiming(side: u32) -> Vec<u8> {
-        let length = Value::Long(vec![side]);
-        let ifd = with(page(side, &[8], BLACK_IS_ZERO), tags::IMAGE_LENGTH, length);
+    /// A file that has 4 bytes of samples and claims this size.
+    pub fn claiming(width: u32, height: u32) -> Vec<u8> {
+        let length = Value::Long(vec![height]);
+        let ifd = with(page(width, &[8], BLACK_IS_ZERO), tags::IMAGE_LENGTH, length);
         little(ifd, &[0; 4])
     }
 
@@ -325,6 +247,19 @@ pub(super) mod tests {
             assert_eq!(decoded.color, Declared::Nothing);
             assert_eq!(decoded.left_out, None);
         }
+    }
+
+    /// `make.py` had libtiff write and decode this file.
+    #[test]
+    fn jpeg_compression_gives_the_samples_of_libtiff() {
+        let fixture = |name| {
+            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
+            std::fs::read(format!("{dir}{name}")).unwrap()
+        };
+        let image = decode(&fixture("jpeg.tif")).unwrap();
+        let expected = image::load_from_memory(&fixture("jpeg.tif.png")).unwrap();
+        assert_eq!(image.channels, Channels::Rgb);
+        assert_eq!(image.samples, Samples::U8(expected.into_bytes()));
     }
 
     #[test]

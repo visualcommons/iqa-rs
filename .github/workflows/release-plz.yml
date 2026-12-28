@@ -77,6 +77,19 @@ jobs:
         with:
           fetch-depth: 2 # the parents of this commit too
           persist-credentials: false
+      # Cargo leaves `[patch]` out of what it publishes: the crates on crates.io would build
+      # with other dependencies than the ones that were tested here.
+      - name: Refuse to publish while dependencies are patched
+        run: |
+          if ! grep -qE '^\[patch[].]' Cargo.toml; then exit 0; fi
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          for path in 3/i/iqa iq/a-/iqa-cli; do
+            published=$(curl --fail --silent --show-error --retry 3 "https://index.crates.io/$path")
+            if ! jq -e --slurp --arg version "$version" 'any(.vers == $version)' <<< "$published" > /dev/null; then
+              echo "::error::version $version of ${path##*/} is not on crates.io and would be published, but Cargo.toml has a [patch] section, which published crates do not get. Return to released dependencies first."
+              exit 1
+            fi
+          done
       # release-plz releases a version whose tag does not exist. After a merge commit of a
       # release PR, it publishes and tags the last commit of the PR and not this one, so the
       # archives, which are built from this commit, are only right if both have the same

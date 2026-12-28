@@ -56,10 +56,11 @@ jobs:
         run: |
           cargo metadata --locked --format-version 1 --manifest-path crates/iqa-cli/Cargo.toml \
             --no-default-features --features "$FEATURES" > "$RUNNER_TEMP/metadata.json"
-          # A new feature has to be added to FEATURES, or here if it must stay out.
+          # A new feature has to be added to FEATURES, or here if it must stay out. `icc` is
+          # what the formats share.
           jq -e --arg features "$FEATURES" '
             .packages[] | select(.name == "iqa-cli") | .features | keys
-            | . == ($features | split(",") + ["default", "psnr-hvs-m", "iw-ssim"] | sort)
+            | . == ($features | split(",") + ["default", "icc", "psnr-hvs-m", "iw-ssim"] | sort)
           ' "$RUNNER_TEMP/metadata.json" || {
             echo "::error::FEATURES does not account for every feature of iqa-cli"
             exit 1
@@ -97,6 +98,12 @@ jobs:
                 | [.manifest_path, .license // "unknown", .repository // "unknown"] | @tsv
               ' "$RUNNER_TEMP/metadata.json"
             )
+            # Its package leaves out the license of its repository, which the package of
+            # the repository's other crate, a dependency of it, has.
+            if [ "$name" = alloc-stdlib ]; then
+              manifest=$(jq -er 'first(.packages[] | select(.name == "alloc-no-stdlib")) | .manifest_path' \
+                "$RUNNER_TEMP/metadata.json")
+            fi
             mapfile -t files < <(
               find "$(dirname "$manifest")" -maxdepth 1 -type f \
                 -iregex '.*/\(licen[sc]e\|unlicense\|copying\|copyright\|notice\|patents\)[^/]*'

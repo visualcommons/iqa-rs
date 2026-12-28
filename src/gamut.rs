@@ -2,7 +2,7 @@
 
 use gamut_core as gamut;
 
-use crate::color::{ColorSpace, Primaries, SignalRange, TransferFunction};
+use crate::color::{ColorSpace, RESERVED, SignalRange, UNSPECIFIED};
 use crate::error::{Error, Result};
 use crate::format::{
     Gray8, Gray16, GrayAlpha8, GrayAlpha16, PixelFormat, Rgb8, Rgb16, Rgba8, Rgba16,
@@ -163,75 +163,15 @@ impl TryFrom<gamut::Cicp> for ColorSpace {
     type Error = Error;
 
     fn try_from(cicp: gamut::Cicp) -> Result<Self> {
-        let primaries = primaries(cicp.color_primaries)?;
-        let transfer = transfer(cicp.transfer_characteristics)?;
+        let color = Self::from_cicp(cicp.color_primaries, cicp.transfer_characteristics)?;
         matrix(cicp.matrix_coefficients)?;
         let range = if cicp.full_range {
             SignalRange::Full
         } else {
             SignalRange::Limited
         };
-        Self::new(primaries, transfer)?.with_range(range)
+        color.with_range(range)
     }
-}
-
-const UNSPECIFIED: &str = "it means that the value is unspecified";
-const RESERVED: &str = "it is reserved";
-
-/// The primaries of a `ColourPrimaries` code point (H.273, table 2).
-fn primaries(code: u16) -> Result<Primaries> {
-    const D65: (f64, f64) = (0.3127, 0.3290);
-    /// Illuminant C, as H.273 rounds it.
-    const C: (f64, f64) = (0.310, 0.316);
-
-    let refused = |reason| {
-        Err(Error::UnsupportedCodePoint {
-            name: "color primaries",
-            code,
-            reason,
-        })
-    };
-    match code {
-        1 => Ok(Primaries::BT709),
-        2 => refused(UNSPECIFIED),
-        4 => Primaries::new((0.67, 0.33), (0.21, 0.71), (0.14, 0.08), C),
-        5 => Primaries::new((0.64, 0.33), (0.29, 0.60), (0.15, 0.06), D65),
-        6 | 7 => Primaries::new((0.630, 0.340), (0.310, 0.595), (0.155, 0.070), D65),
-        8 => Primaries::new((0.681, 0.319), (0.243, 0.692), (0.145, 0.049), C),
-        9 => Ok(Primaries::BT2020),
-        10 => Primaries::new((1.0, 0.0), (0.0, 1.0), (0.0, 0.0), (1.0 / 3.0, 1.0 / 3.0)),
-        11 => Primaries::new(
-            (0.680, 0.320),
-            (0.265, 0.690),
-            (0.150, 0.060),
-            (0.314, 0.351),
-        ),
-        12 => Ok(Primaries::DISPLAY_P3),
-        22 => Primaries::new((0.630, 0.340), (0.295, 0.605), (0.155, 0.077), D65),
-        _ => refused(RESERVED),
-    }
-}
-
-/// The function of a `TransferCharacteristics` code point (H.273, table 3).
-fn transfer(code: u16) -> Result<TransferFunction> {
-    let reason = match code {
-        1 | 6 | 14 | 15 => return Ok(TransferFunction::Bt709),
-        4 => return Ok(TransferFunction::Gamma(2.2)),
-        5 => return Ok(TransferFunction::Gamma(2.8)),
-        8 => return Ok(TransferFunction::Linear),
-        13 => return Ok(TransferFunction::Srgb),
-        16 => return Ok(TransferFunction::Pq),
-        18 => return Ok(TransferFunction::Hlg),
-        2 => UNSPECIFIED,
-        // SMPTE ST 240, two logarithmic curves, xvYCC, BT.1361, and SMPTE ST 428-1.
-        7 | 9..=12 | 17 => "no metric supports this transfer function",
-        _ => RESERVED,
-    };
-    Err(Error::UnsupportedCodePoint {
-        name: "transfer characteristics",
-        code,
-        reason,
-    })
 }
 
 /// Checks that a `MatrixCoefficients` code point (H.273, table 4) means RGB.

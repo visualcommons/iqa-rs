@@ -22,7 +22,8 @@
 //!
 //! Files keep their bit depth, alpha, and gray or RGB layout, and are scored in
 //! the color they declare. Remarks, such as that a file declares none and is
-//! treated as sRGB, go to standard error.
+//! treated as sRGB, go to standard error. One whose ICC profile is for another color than
+//! those the metrics take is converted, also with a remark.
 //!
 //! An infinite score (e.g. the PSNR of two pixel-identical images) is the string
 //! `"Infinity"`, and an undefined one is `null`. A metric that cannot be
@@ -33,12 +34,10 @@
 //! fit the color of the images.
 //!
 //! With no `--metric`, every available metric is computed; `--list-metrics` prints
-//! them and each metric's direction. `--interpret` adds what the source of a metric
-//! says its score means, and lists all of that together with `--list-metrics`.
+//! them and each metric's direction.
 //!
 //! [`iqa`]: https://crates.io/crates/iqa
 
-mod bands;
 mod icc;
 mod load;
 
@@ -46,7 +45,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
-use bands::Scale;
 use clap::Parser;
 use iqa::{
     ButteraugliOptions, Ciede2000Options, ColorSpace, CvvdpDisplay, CvvdpOptions, DeltaEItpOptions,
@@ -109,8 +107,6 @@ struct MetricDef {
     higher_is_better: bool,
     /// The metric, or why this build does not have it.
     metric: Result<Metric, &'static str>,
-    /// What is published about the meaning of its scores.
-    scale: &'static Scale,
 }
 
 #[cfg(feature = "iw-ssim")]
@@ -138,66 +134,56 @@ const METRICS: &[MetricDef] = &[
         name: "psnr",
         higher_is_better: true,
         metric: Ok(Metric::Psnr),
-        scale: &bands::PSNR,
     },
     MetricDef {
         name: "ssim",
         higher_is_better: true,
         metric: Ok(Metric::Ssim),
-        scale: &bands::SSIM,
     },
     MetricDef {
         name: "dssim",
         // Structural dissimilarity `(1 - SSIM) / 2`; 0.0 is identical.
         higher_is_better: false,
         metric: Ok(Metric::Dssim),
-        scale: &bands::DSSIM,
     },
     MetricDef {
         name: "ms-ssim",
         higher_is_better: true,
         metric: Ok(Metric::MsSsim),
-        scale: &bands::MS_SSIM,
     },
     MetricDef {
         name: "iw-ssim",
         higher_is_better: true,
         metric: IW_SSIM,
-        scale: &bands::IW_SSIM,
     },
     MetricDef {
         name: "psnr-hvs-m",
         higher_is_better: true,
         metric: PSNR_HVS_M,
-        scale: &bands::PSNR_HVS_M,
     },
     MetricDef {
         name: "ciede2000",
         // CIEDE2000 (ΔE₀₀) perceptual color difference; 0.0 is identical.
         higher_is_better: false,
         metric: Ok(Metric::Ciede2000),
-        scale: &bands::CIEDE2000,
     },
     MetricDef {
         name: "delta-e-itp",
         // The color difference of ITU-R BT.2124; 0.0 is identical.
         higher_is_better: false,
         metric: Ok(Metric::DeltaEItp),
-        scale: &bands::DELTA_E_ITP,
     },
     MetricDef {
         name: "pu21-psnr",
         // PSNR of light in a perceptually uniform encoding, over R, G, and B.
         higher_is_better: true,
         metric: Ok(Metric::Pu21Psnr),
-        scale: &bands::PU21_PSNR,
     },
     MetricDef {
         name: "pu21-ssim",
         // SSIM of luminance in the same encoding.
         higher_is_better: true,
         metric: Ok(Metric::Pu21Ssim),
-        scale: &bands::PU21_SSIM,
     },
     MetricDef {
         name: "cvvdp",
@@ -205,19 +191,16 @@ const METRICS: &[MetricDef] = &[
         higher_is_better: true,
         // `--display` replaces it.
         metric: Ok(Metric::Cvvdp(CvvdpDisplay::STANDARD_4K)),
-        scale: &bands::CVVDP,
     },
     MetricDef {
         name: "ssimulacra2",
         higher_is_better: true,
         metric: Ok(Metric::Ssimulacra2),
-        scale: &bands::SSIMULACRA2,
     },
     MetricDef {
         name: "butteraugli",
         higher_is_better: false,
         metric: Ok(Metric::Butteraugli),
-        scale: &bands::BUTTERAUGLI,
     },
 ];
 
@@ -283,11 +266,6 @@ struct Args {
         value_parser = parse_display
     )]
     display: CvvdpDisplay,
-
-    /// Print each score as an object that also has the description its source gives
-    /// it. With `--list-metrics`, list those descriptions and their sources.
-    #[arg(long)]
-    interpret: bool,
 
     /// List the available metrics and their direction, then exit.
     #[arg(short, long)]
@@ -363,9 +341,6 @@ fn score_value(score: f64, decimals: Option<u8>) -> Value {
 /// Computes the metrics and returns the scores as a JSON object, with finite ones
 /// rounded when `decimals` is given, and the names of the metrics that failed.
 ///
-/// With `interpret`, a score is an object that also has its `interpretation`, which is
-/// that of the score before rounding.
-///
 /// A metric that cannot be computed does not stop the others. Its value is an
 /// object whose `error` says why.
 fn compute(
@@ -373,7 +348,6 @@ fn compute(
     metrics: &[&'static MetricDef],
     display: CvvdpDisplay,
     decimals: Option<u8>,
-    interpret: bool,
 ) -> (Value, Vec<&'static str>) {
     let mut out = Map::new();
     let mut failed = Vec::new();
@@ -386,10 +360,6 @@ fn compute(
             Err(reason) => Err(reason.to_string()),
         };
         let value = match score {
-            Ok(score) if interpret => json!({
-                "score": score_value(score, decimals),
-                "interpretation": def.scale.interpret(score),
-            }),
             Ok(score) => score_value(score, decimals),
             Err(e) => {
                 failed.push(def.name);
@@ -402,24 +372,44 @@ fn compute(
 }
 
 /// Decides what color an image has: the one stated with `--color`, else the one the
-/// file declares, else sRGB. Adds a note where that is not simply what the file says.
+/// file declares, else sRGB. Converts the samples where the file has an ICC profile for
+/// another color than those the metrics take. Adds a note where the result is not simply
+/// what the file says.
 fn resolve_color(
     path: &Path,
-    declared: Declared,
+    image: &mut Decoded,
     stated: Option<ColorSpace>,
     notes: &mut Vec<String>,
 ) -> Result<ColorSpace> {
     let path = path.display();
-    match (declared, stated) {
+    match (
+        std::mem::replace(&mut image.color, Declared::Nothing),
+        stated,
+    ) {
         (Declared::Nothing, None) => {
             notes.push(format!("{path} declares no color; treated as sRGB"));
             Ok(ColorSpace::SRGB)
         }
         (Declared::Color(color), None) => Ok(color),
+        #[cfg(feature = "icc")]
+        (Declared::Profile(icc), None) => {
+            let color = icc::convert(image, &icc)
+                .with_context(|| format!("cannot convert the color of {path}"))?;
+            notes.push(format!(
+                "{path} has an ICC profile for none of the colors that iqa-cli knows; its samples \
+                 are converted to the primaries of BT.2020 with the curve of sRGB"
+            ));
+            Ok(color)
+        }
         (Declared::Unusable(reason), None) => {
             bail!("cannot use the color {path} declares: {reason}; state one with --color")
         }
         (Declared::Color(color), Some(stated)) if color != stated => {
+            notes.push(format!("--color replaces the color {path} declares"));
+            Ok(stated)
+        }
+        #[cfg(feature = "icc")]
+        (Declared::Profile(_), Some(stated)) => {
             notes.push(format!("--color replaces the color {path} declares"));
             Ok(stated)
         }
@@ -464,8 +454,7 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
                 path.display()
             ));
         }
-        let declared = std::mem::replace(&mut image.color, Declared::Nothing);
-        let color = resolve_color(path, declared, args.color, notes)?;
+        let color = resolve_color(path, &mut image, args.color, notes)?;
         Ok((image, color))
     };
     let (reference, color) = open(reference_path)?;
@@ -486,13 +475,7 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
     };
     let pair = load::pair(reference, distorted, color)?;
 
-    let (json, failed) = compute(
-        pair.as_ref(),
-        &metrics,
-        args.display,
-        args.decimals,
-        args.interpret,
-    );
+    let (json, failed) = compute(pair.as_ref(), &metrics, args.display, args.decimals);
     // Without `--metric`, a metric that cannot score this kind of image is expected.
     let all_failed = !metrics.is_empty() && failed.len() == metrics.len();
     let failure = (!failed.is_empty() && (args.metric.is_some() || all_failed))
@@ -503,8 +486,8 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
     })
 }
 
-/// The metrics and their direction, and what their scores mean if `interpret`.
-fn metric_list(interpret: bool) -> String {
+/// The metrics and their direction.
+fn metric_list() -> String {
     let mut out = String::new();
     for m in available() {
         let dir = if m.higher_is_better {
@@ -513,11 +496,6 @@ fn metric_list(interpret: bool) -> String {
             "lower is better"
         };
         out += &format!("{:<14} {dir}\n", m.name);
-        if interpret {
-            for line in m.scale.listing() {
-                out += &format!("    {line}\n");
-            }
-        }
     }
     out
 }
@@ -525,7 +503,7 @@ fn metric_list(interpret: bool) -> String {
 fn main() -> Result<ExitCode> {
     let args = Args::parse();
     if args.list_metrics {
-        print!("{}", metric_list(args.interpret));
+        print!("{}", metric_list());
         return Ok(ExitCode::SUCCESS);
     }
     let mut notes = Vec::new();
@@ -631,13 +609,7 @@ mod tests {
             })
         });
         for decimals in [None, Some(0), Some(2)] {
-            let (json, failed) = compute(
-                &pair,
-                &defs("psnr,ssimulacra2,ssim"),
-                DISPLAY,
-                decimals,
-                false,
-            );
+            let (json, failed) = compute(&pair, &defs("psnr,ssimulacra2,ssim"), DISPLAY, decimals);
             let expected = r#"{"psnr":"Infinity","ssim":null,"ssimulacra2":"-Infinity"}"#;
             assert_eq!(json.to_string(), expected);
             assert!(failed.is_empty());
@@ -650,7 +622,7 @@ mod tests {
             Metric::Ssim => Err(iqa::Error::ImageTooSmall(4, 4, 11)),
             _ => Ok(0.5),
         });
-        let (json, failed) = compute(&pair, &defs("psnr,ssim,dssim"), DISPLAY, None, false);
+        let (json, failed) = compute(&pair, &defs("psnr,ssim,dssim"), DISPLAY, None);
         let reason = "image too small: 4x4, minimum is 11x11";
         let expected = json!({ "psnr": 0.5, "ssim": { "error": reason }, "dssim": 0.5 });
         assert_eq!(json, expected);
@@ -658,50 +630,27 @@ mod tests {
     }
 
     #[test]
-    fn interpret_puts_a_description_next_to_each_score() {
-        let pair = Scores(|metric| match metric {
-            Metric::Ssim => Err(iqa::Error::ImageTooSmall(4, 4, 11)),
-            Metric::Ssimulacra2 => Ok(69.96),
-            Metric::Dssim => Ok(f64::NAN),
-            _ => Ok(f64::INFINITY),
-        });
-        let metrics = defs("psnr,ssim,dssim,ssimulacra2");
-        let (json, failed) = compute(&pair, &metrics, DISPLAY, Some(0), true);
-        let between = "between medium quality (50) and high quality (70)";
-        let expected = json!({
-            "psnr": { "score": "Infinity", "interpretation": "no published interpretation" },
-            "ssim": { "error": "image too small: 4x4, minimum is 11x11" },
-            "dssim": { "score": null, "interpretation": null },
-            // The score before rounding is below 70.
-            "ssimulacra2": { "score": 70, "interpretation": between },
-        });
-        assert_eq!(json, expected);
-        assert_eq!(failed, ["ssim"]);
-    }
-
-    #[test]
-    fn list_adds_the_descriptions_only_when_asked() {
-        let plain = metric_list(false);
-        assert_eq!(plain.lines().count(), available().count());
-        assert!(plain.starts_with("psnr           higher is better\nssim "));
-        let full = metric_list(true);
-        for def in METRICS {
-            let entry = format!("\n{:<14} ", def.name);
-            assert_eq!(format!("\n{full}").contains(&entry), def.metric.is_ok());
-        }
-        assert!(full.contains("\n    70        high quality: artifacts are perceptible"));
-        assert!(full.contains("\n    no published interpretation: "));
-        // Without the added lines, it is the plain list.
-        let mut kept: Vec<_> = full.lines().collect();
-        kept.retain(|line| !line.starts_with(' '));
-        assert_eq!(kept, plain.lines().collect::<Vec<_>>());
+    fn list_has_the_metrics_that_are_built() {
+        let list = metric_list();
+        assert_eq!(list.lines().count(), available().count());
+        assert!(list.starts_with("psnr           higher is better\nssim "));
+        assert!(list.contains("\nbutteraugli    lower is better\n"));
     }
 
     #[test]
     fn a_stated_color_replaces_the_declared_one_and_says_so() {
         let resolve = |declared, stated| {
             let mut notes = Vec::new();
-            let color = resolve_color(Path::new("a.png"), declared, stated, &mut notes);
+            let mut image = Decoded {
+                width: 1,
+                height: 1,
+                channels: iqa::Channels::Gray,
+                samples: load::Samples::U8(vec![0]),
+                color: declared,
+                full_scale: FullScale::Peak,
+                left_out: None,
+            };
+            let color = resolve_color(Path::new("a.png"), &mut image, stated, &mut notes);
             (color.map_err(|e| e.to_string()), notes.join("\n"))
         };
         let p3 = ColorSpace::DISPLAY_P3;
@@ -842,7 +791,6 @@ mod tests {
             "-f, --format",
             "-l, --list-metrics",
             "--decimals <N>",
-            "--interpret",
             "--color <COLOR>",
             "--peak-luminance <NITS>",
             "-h, --help",

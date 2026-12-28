@@ -1,21 +1,24 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["numpy==2.5.5", "OpenEXR==3.5.5", "pillow==13.0.0", "tifffile==2026.12.12", "imagecodecs==2026.11.11"]
+# dependencies = ["numpy==2.5.5", "OpenEXR==3.5.5", "pillow==13.0.0", "tifffile==2026.12.12", "imagecodecs==2026.11.11", "colour-science==0.4.7"]
 # ///
-"""Makes the TIFF, EXR, AVIF, and JPEG XL fixtures from the PNG ones of the `iqa` crate.
+"""Makes the TIFF, EXR, AVIF, JPEG XL, and most JPEG fixtures from the PNG ones of the `iqa` crate.
 
     uv run crates/iqa-cli/tests/fixtures/make.py
 
 The files are written by libtiff (through Pillow), tifffile, OpenEXR, libavif, and libjxl
 (both through imagecodecs or Pillow), and not by the crates that `iqa-cli` reads them with, so
-its tests compare two implementations.
+its tests compare two implementations. The conversions of ICC profiles come from the formulas of
+the specifications, with colour-science, and from lcms2.
 """
 
 import ctypes
+import json
 from ctypes import byref, c_uint32, c_void_p
 from io import BytesIO
 from pathlib import Path
 
+import colour
 import imagecodecs
 import numpy as np
 import OpenEXR
@@ -65,8 +68,9 @@ def pillow(image, format, **kwargs):
     return out.getvalue()
 
 
-def libjxl(layers, profile=None, extra=None, options=()):
+def libjxl(layers, profile=None, extra=None, options=(), blends=None):
     """8-bit RGB images on top of each other at (5, 7), and an extra channel for the only one.
+    Or RGBA images, of which `blends` has the mode, column, and row for each but the first.
     imagecodecs cannot write these, so this calls the libjxl that comes with it."""
     folder = Path(imagecodecs.__file__).parent.with_suffix(".libs")
     lib = ctypes.CDLL(next(folder.glob("libjxl-*")))
@@ -87,7 +91,8 @@ def libjxl(layers, profile=None, extra=None, options=()):
     lib.JxlEncoderInitBasicInfo(info)
     info[1], info[2] = layers[0].shape[1], layers[0].shape[0]
     info[9] = 1  # Without loss.
-    info[14] = int(extra is not None)
+    info[14] = int(extra is not None or blends is not None)
+    info[15] = 8 * int(blends is not None)
     checked("JxlEncoderSetBasicInfo", encoder, info)
     if extra is not None:
         kind, plane = extra
@@ -109,11 +114,16 @@ def libjxl(layers, profile=None, extra=None, options=()):
         lib.JxlEncoderInitFrameHeader(frame)
         if i > 0:
             # A crop, its place and size, and what it is laid on.
-            frame[4:9] = 1, 5, 7, image.shape[1], image.shape[0]
-            frame[10] = 1
+            mode, x, y = blends[i - 1] if blends else (0, 5, 7)
+            frame[4:9] = 1, x % 2**32, y % 2**32, image.shape[1], image.shape[0]
+            # With the first extra channel as alpha, and without clamping, as by default.
+            frame[9:13] = mode, 1, 0, 0
         frame[13] = int(i + 1 < len(layers))  # Where to keep the result for the next one.
         checked("JxlEncoderSetFrameHeader", settings, frame)
-        checked("JxlEncoderAddImageFrame", settings, *pixels(image, 3))
+        if i > 0 and blends:
+            blend = (c_uint32 * 4)(*frame[9:13])
+            checked("JxlEncoderSetExtraChannelBlendInfo", settings, ctypes.c_size_t(0), blend)
+        checked("JxlEncoderAddImageFrame", settings, *pixels(image, image.shape[2]))
         if extra is not None:
             checked("JxlEncoderSetExtraChannelBuffer", settings, *pixels(plane, 1), 0)
     lib.JxlEncoderCloseInput(encoder)
@@ -283,6 +293,124 @@ for name, profile in [
     write(f"{name}_single.jxl", libjxl([p3], profile))
     write(f"{name}_layers.jxl", libjxl([p3, p3[:20, :30].copy()], profile))
 
-# One color, but too large for a process whose memory is limited.
-flat = np.full((6000, 6000, 3), 128, np.uint8)
-write("large.avif", imagecodecs.avif_encode(flat, level=50, pixelformat="yuv420", speed=9))
+# Every blend mode of libjxl but the first, which replaces: to add, to lay on top, to lay on top
+# and add, and to multiply. The last two reach outside of the image.
+rgba = png("alpha_ref.png")
+turned_over = rgba[::-1, ::-1]
+parts = [turned_over[:20, :30], turned_over[3:33, 5:45], turned_over[:25, :25], turned_over[9:, 9:]]
+blends = [(1, 4, 6), (2, 15, 9), (3, -5, -3), (4, 30, 20)]
+write("blended.jxl", libjxl([rgba, *(part.copy() for part in parts)], blends=blends))
+
+# What libjxl puts the layers together to, as `djxl` does. The profiles make no difference.
+for name in ["layers", "patches", "patches_layers", "blended"]:
+    decoded = imagecodecs.jpegxl_decode((HERE / f"{name}.jxl").read_bytes())
+    write(f"{name}.jxl.png", imagecodecs.png_encode(decoded, level=9))
+
+# Baseline and progressive JPEG files, with less resolution for color or without color, and what
+# libjpeg-turbo decodes them to.
+for name, image, options in [
+    ("420.jpg", p3, {"subsampling": "4:2:0"}),
+    ("422_progressive.jpg", p3, {"subsampling": "4:2:2", "progressive": True}),
+    ("gray.jpg", p3[..., 1], {}),
+]:
+    data = pillow(image, "JPEG", quality=85, **options)
+    write(name, data)
+    write(f"{name}.png", imagecodecs.png_encode(imagecodecs.jpeg8_decode(data), level=9))
+
+# The same compression in a TIFF file, and what libtiff makes of it.
+data = pillow(p3, "TIFF", compression="jpeg", quality=85)
+write("jpeg.tif", data)
+with Image.open(BytesIO(data)) as image:
+    write("jpeg.tif.png", imagecodecs.png_encode(np.asarray(image.convert("RGB")), level=9))
+
+
+def curve(data):
+    """The parametric curve of an ICC profile (ICC.1:2022, 10.18)."""
+    kind = int.from_bytes(data[8:10], "big")
+    g, a, b, c, d, e, f = [1.0] * 7
+    values = np.frombuffer(data[12:], ">i4") / 65536
+    if kind == 0:
+        return lambda x: x ** values[0]
+    if kind == 3:
+        g, a, b, c, d = values[:5]
+        return lambda x: np.where(x >= d, (a * x + b) ** g, c * x)
+    raise ValueError(kind)
+
+
+def tags(profile):
+    count = int.from_bytes(profile[128:132], "big")
+    for i in range(count):
+        entry = profile[132 + 12 * i :][:12]
+        start, size = (int.from_bytes(entry[at : at + 4], "big") for at in [4, 8])
+        yield entry[:4].decode(), profile[start : start + size]
+
+
+D50 = np.array([0.9642, 1.0, 0.8249])
+
+
+def bt2020_with_srgb_curve(xyz):
+    """Light relative to D50 (ICC.1:2022, annex E) in the primaries of BT.2020, and with the
+    curve of IEC 61966-2-1."""
+    space = colour.RGB_COLOURSPACES["ITU-R BT.2020"]
+    white = colour.xy_to_XYZ(space.whitepoint)
+    adapted = colour.chromatic_adaptation(xyz, D50, white, "Von Kries", transform="Bradford")
+    light = np.einsum("ij,...j", np.linalg.inv(colour.normalised_primary_matrix(
+        space.primaries, space.whitepoint)), adapted)
+    return light, colour.models.eotf_inverse_sRGB(light)
+
+
+def table_profile():
+    """An RGB profile (version 2) with nothing but a table of CIELAB values (`mft2`), which has
+    curves and 5 colors for each channel."""
+    grid = np.stack(np.meshgrid(*[np.linspace(0, 1, 5)] * 3, indexing="ij"), axis=-1)
+    # Mixes the channels, which no matrix after a curve for each does like this.
+    mixed = 0.05 + 0.85 * (0.9 * grid**1.2 + 0.1 * grid[..., [1, 2, 0]] * grid)
+    to_xyz = colour.normalised_primary_matrix([[0.64, 0.33], [0.3, 0.6], [0.15, 0.06]],
+                                              colour.XYZ_to_xy(D50))
+    lab = colour.XYZ_to_Lab(np.einsum("ij,...j", to_xyz, mixed), colour.XYZ_to_xy(D50))
+    # ICC.1:2001-04, 6.3.4.2: 100 and 255 are 0xFF00.
+    codes = np.stack([lab[..., 0] * 652.8, *((lab[..., i] + 128) * 256 for i in [1, 2])], -1)
+    inputs = np.tile(np.linspace(0, 1, 33) ** 1.8 * 65535, 3)
+    outputs = np.tile([0, 65535], 3)
+    words = [np.round(part).astype(">u2").tobytes() for part in [inputs, codes.ravel(), outputs]]
+    identity = np.eye(3, dtype=">i4") * 65536
+    table = (b"mft2" + bytes(4) + bytes([3, 3, 5, 0]) + identity.astype(">i4").tobytes()
+             + (33).to_bytes(2, "big") + (2).to_bytes(2, "big") + b"".join(words))
+    table += bytes(-len(table) % 4)
+    white = b"XYZ " + bytes(4) + np.round(D50 * 65536).astype(">i4").tobytes()
+    start = 132 + 2 * 12
+    entries = [(b"wtpt", start, 20), (b"A2B0", start + 20, len(table))]
+    directory = (2).to_bytes(4, "big") + b"".join(
+        name + at.to_bytes(4, "big") + size.to_bytes(4, "big") for name, at, size in entries)
+    size = start + 20 + len(table)
+    header = (size.to_bytes(4, "big") + bytes(4) + bytes([2, 0x40, 0, 0]) + b"mntrRGB Lab "
+              + bytes(12) + b"acsp" + bytes(28) + white[8:] + bytes(48))
+    return header + directory + white + table
+
+
+# Samples, and what converting them by the profile gives: by the formulas of the specifications
+# for profiles with curves and a matrix, and by lcms2 for the one with a table.
+write("icc/Table.icc", table_profile())
+rng = np.random.default_rng(3)
+samples = np.concatenate([np.linspace(0, 1, 9)[:, None] * [1, 1, 1], rng.random((200, 3))])
+references = {}
+for name in ["AdobeCompat-v4", "AppleCompat-v4", "ProPhoto-v4", "Rec2020-v4", "Table"]:
+    profile = (HERE / f"icc/{name}.icc").read_bytes()
+    if name == "Table":
+        # The intent is the colorimetric one, relative to white.
+        xyz = imagecodecs.cms_transform(
+            samples[None], profile, imagecodecs.cms_profile("xyz"), colorspace="rgb",
+            outcolorspace="xyz", outdtype="float64", intent=1)[0]
+    else:
+        tag = dict(tags(profile))
+        light = np.stack([curve(tag[f"{c}TRC"])(samples[:, i]) for i, c in enumerate("rgb")], 1)
+        matrix = [np.frombuffer(tag[f"{c}XYZ"][8:], ">i4") / 65536 for c in "rgb"]
+        xyz = light @ np.array(matrix)
+    light, converted = bt2020_with_srgb_curve(xyz)
+    inside = ((light >= 0) & (light <= 1)).all(axis=1)
+    rows = np.concatenate([samples, converted], axis=1)[inside][:40]
+    assert len(rows) == 40, (name, len(rows))
+    references[name] = rows.round(9).tolist()
+rows = ("[\n" + ",\n".join(map(json.dumps, rows)) + "\n]" for rows in references.values())
+pairs = ",\n".join(f"{json.dumps(name)}: {rows}" for name, rows in zip(references, rows))
+write("icc_reference.json", ("{" + pairs + "}\n").encode())

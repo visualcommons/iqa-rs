@@ -619,12 +619,11 @@ fn unusable_colors_are_errors_unless_one_is_stated() {
         &[&damaged[8..18], b"\0\0", &damaged[20..damaged.len() - 4]].concat(),
     );
     for (color, reason) in [
-        (iccp(&own("icc/ProPhoto-v4.icc")), "not a transfer function"),
-        (iccp(&own("icc/Rec2020-v4.icc")), "BT.709 curve"),
+        (iccp(&own("icc/sGrey-v4.icc")), "for Gray samples"),
         (iccp(b"not a profile"), "cannot be read"),
         (damaged, "iCCP chunk is damaged"),
         (cicp([9, 16, 0, 0]), "limited-range"),
-        (cicp([2, 2, 0, 1]), "primaries 2 are not supported"),
+        (cicp([2, 2, 0, 1]), "primaries 2 cannot be used"),
         (chunk(b"gAMA", &[0; 4]), "gAMA chunk is damaged"),
         (chunk(b"cHRM", &[0; 32]), "cHRM chunk is invalid"),
     ] {
@@ -642,9 +641,14 @@ fn unusable_colors_are_errors_unless_one_is_stated() {
 
 /// A PNG file of 16x16 pixels whose 8-bit R, G, and B all are `value`.
 fn flat(value: u8, color: &[u8]) -> Bytes {
+    solid([value; 3], color)
+}
+
+/// A PNG file of 16x16 pixels of this color with 8 bits.
+fn solid(rgb: [u8; 3], color: &[u8]) -> Bytes {
     let size = 16u32.to_be_bytes();
     let header = [&size[..], &size, &[8, 2, 0, 0, 0]].concat();
-    let row = [&[0][..], &[value; 16 * 3]].concat();
+    let row = [&[0][..], &rgb.repeat(16)].concat();
     [
         &b"\x89PNG\r\n\x1a\n"[..],
         &chunk(b"IHDR", &header),
@@ -655,10 +659,10 @@ fn flat(value: u8, color: &[u8]) -> Bytes {
     .concat()
 }
 
-/// The sRGB profile with another curve: the parameters g, a, b, c, and d of the parametric
-/// curve of type 3 (ICC.1:2022, 10.18).
-fn srgb_with_curve(parameters: [f64; 5]) -> Bytes {
-    let mut icc = own("icc/sRGB-v4.icc");
+/// The profile with another curve: the parameters g, a, b, c, and d of the parametric curve of
+/// type 3 (ICC.1:2022, 10.18).
+fn with_curve(name: &str, parameters: [f64; 5]) -> Bytes {
+    let mut icc = own(name);
     let curve = b"para\0\0\0\0\0\x03\0\0";
     let at = icc.windows(curve.len()).position(|w| w == curve).unwrap() + curve.len();
     let fixed = parameters.map(|v| ((v * 65_536.0).round() as i32).to_be_bytes());
@@ -673,7 +677,7 @@ fn the_bt709_curve_of_a_profile_is_not_scored_as_a_power_law() {
     let files = Files::new("bt709-curve");
     let args = ["-m", "delta-e-itp", "--peak-luminance", "100"];
     let run = |curve| {
-        let color = iccp(&srgb_with_curve(curve));
+        let color = iccp(&with_curve("icc/sRGB-v4.icc", curve));
         files.run(&flat(128, &color), &flat(140, &color), &args)
     };
 
@@ -682,10 +686,131 @@ fn the_bt709_curve_of_a_profile_is_not_scored_as_a_power_law() {
     let score = power.json["delta-e-itp"].as_f64().unwrap();
     assert!((score - 13.479).abs() < 1e-3, "{score}");
 
-    let bt709 = run([1.0 / 0.45, 1.0 / 1.099, 0.099 / 1.099, 1.0 / 4.5, 0.081]);
-    assert!(!bt709.success, "{}", bt709.json);
-    assert_eq!(bt709.json, Value::Null);
-    assert!(bt709.stderr.contains("BT.709 curve"), "{}", bt709.stderr);
+    // The constants of BT.709 with more digits, as in ITU-R BT.2087.
+    let (alpha, beta) = (1.099_296_826_809_442, 0.018_053_968_510_807);
+    let offset = (alpha - 1.0) / alpha;
+    let bt709 = run([1.0 / 0.45, 1.0 / alpha, offset, 1.0 / 4.5, 4.5 * beta]);
+    assert!(bt709.success, "{}", bt709.stderr);
+    let score = bt709.json["delta-e-itp"].as_f64().unwrap();
+    assert!((score - 10.843).abs() < 1e-3, "{score}");
+    let notes = bt709
+        .stderr
+        .matches("are converted to the primaries of BT.2020");
+    assert_eq!(notes.count(), 2, "{}", bt709.stderr);
+}
+
+/// A profile that has to be converted, and what `--color` does with it.
+#[test]
+fn colors_that_no_metric_takes_are_converted_unless_one_is_stated() {
+    let files = Files::new("converted");
+    let prophoto = |value| flat(value, &iccp(&own("icc/ProPhoto-v4.icc")));
+    let (reference, distorted) = (prophoto(128), prophoto(140));
+    let output = files.run(&reference, &distorted, &["-m", "psnr"]);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stderr.lines().count(), 2, "{}", output.stderr);
+    assert!(output.stderr.contains("are converted to the primaries"));
+    // Gray in the curve of sRGB, for which `icc_reference.json` has the formulas.
+    let srgb = |value: f64| {
+        let light = (value / 255.0).powf(1.8);
+        1.055 * light.powf(1.0 / 2.4) - 0.055
+    };
+    let expected = -20.0 * (srgb(140.0) - srgb(128.0)).log10();
+    let score = output.json["psnr"].as_f64().unwrap();
+    assert!((score - expected).abs() < 1e-2, "{score} {expected}");
+
+    // The stored samples.
+    let args = ["-m", "psnr", "--color", "prophoto-rgb"];
+    let output = files.run(&reference, &distorted, &args);
+    assert!(output.success, "{}", output.stderr);
+    let expected = -20.0 * (12.0_f64 / 255.0).log10();
+    let score = output.json["psnr"].as_f64().unwrap();
+    assert!((score - expected).abs() < 1e-9, "{score} {expected}");
+    let notes = output.stderr.matches("--color replaces the color");
+    assert_eq!(notes.count(), 2, "{}", output.stderr);
+
+    // Green, which BT.2020 does not have.
+    let mut green = own("icc/ProPhoto-v4.icc");
+    let red = green.windows(4).position(|w| w == b"rXYZ").unwrap();
+    let other = green.windows(4).position(|w| w == b"gXYZ").unwrap();
+    // `p3_ref.png` has a saturated red, which becomes that green.
+    for i in 4..12 {
+        green.swap(red + i, other + i);
+    }
+    let file = colored(iccp(&green));
+    let output = files.run(&file, &file, &["-m", "psnr"]);
+    assert!(!output.success, "{}", output.json);
+    assert!(
+        output.stderr.contains("BT.2020 cannot hold"),
+        "{}",
+        output.stderr
+    );
+    assert!(output.stderr.contains("--color"), "{}", output.stderr);
+}
+
+/// Rounded numbers in this profile make some of its own colors slightly negative in BT.2020.
+#[test]
+fn every_color_of_a_bt2020_profile_is_scored() {
+    let files = Files::new("bt2020-profile");
+    let profile = iccp(&own("icc/Rec2020-v4.icc"));
+    for color in [[200, 0, 0], [0, 0, 200], [200, 200, 0], [200, 100, 0]] {
+        let (reference, distorted) = (solid(color, &profile), solid([180; 3], &profile));
+        let output = files.run(
+            &reference,
+            &distorted,
+            &["-m", "psnr,ssimulacra2,butteraugli"],
+        );
+        assert!(output.success, "{color:?}: {}", output.stderr);
+    }
+}
+
+/// The red of Display P3, with a curve for which there is no color, is negative in BT.2020.
+#[test]
+fn colors_just_outside_of_bt2020_are_scored_by_the_metrics_that_take_them() {
+    let files = Files::new("just-outside");
+    let profile = with_curve("icc/DisplayP3-v4.icc", [3.0, 1.0, 0.0, 1.0, 0.0]);
+    let profile = iccp(&profile);
+    let (reference, distorted) = (solid([255, 0, 0], &profile), solid([250, 0, 0], &profile));
+    let scored = "psnr,ssim,dssim,ciede2000,delta-e-itp,pu21-psnr,pu21-ssim";
+    let args = ["-m", scored, "--peak-luminance", "100"];
+    let output = files.run(&reference, &distorted, &args);
+    assert!(output.success, "{} {}", output.json, output.stderr);
+    for metric in ["ssimulacra2", "butteraugli"] {
+        let output = files.run(&reference, &distorted, &["-m", metric]);
+        assert!(!output.success, "{metric}: {}", output.json);
+        let reason = output.json[metric]["error"].as_str().unwrap();
+        assert!(reason.contains("-0.01"), "{metric}: {reason}");
+    }
+}
+
+/// The samples of both are converted to one color.
+#[test]
+fn files_with_different_profiles_that_are_converted_are_compared() {
+    let files = Files::new("two-profiles");
+    let file = |name| flat(128, &iccp(&own(name)));
+    let (bt2020, prophoto) = (file("icc/Rec2020-v4.icc"), file("icc/ProPhoto-v4.icc"));
+    let output = files.run(&bt2020, &prophoto, &["-m", "psnr"]);
+    assert!(output.success, "{}", output.stderr);
+    let notes = output
+        .stderr
+        .matches("are converted to the primaries of BT.2020");
+    assert_eq!(notes.count(), 2, "{}", output.stderr);
+    // The light of the same sample by the curve of each profile, in the curve of sRGB.
+    let sample = 128.0_f64 / 255.0;
+    let srgb = |light: f64| 1.055 * light.powf(1.0 / 2.4) - 0.055;
+    let bt2020 = srgb(((sample + 0.0993) / 1.0993).powf(1.0 / 0.45));
+    let expected = -20.0 * (bt2020 - srgb(sample.powf(1.8))).abs().log10();
+    let score = output.json["psnr"].as_f64().unwrap();
+    assert!((score - expected).abs() < 1e-2, "{score} {expected}");
+
+    // Not with a color that is scored as it is stored.
+    let srgb = flat(128, &chunk(b"sRGB", &[0]));
+    let output = files.run(&file("icc/Rec2020-v4.icc"), &srgb, &["-m", "psnr"]);
+    assert!(!output.success);
+    assert!(
+        output.stderr.contains("different colors"),
+        "{}",
+        output.stderr
+    );
 }
 
 /// A JPEG segment.
@@ -722,7 +847,7 @@ fn gain_maps_are_noted() {
 }
 
 #[test]
-fn cmyk_and_incomplete_profiles_in_jpeg_files_are_refused() {
+fn cmyk_incomplete_profiles_and_stray_bytes_in_jpeg_files_are_refused() {
     let files = Files::new("jpeg");
     let jpeg = own("p3_ref.jpg");
     // The first of two parts, in a file whose own profile claims to be complete.
@@ -740,14 +865,20 @@ fn cmyk_and_incomplete_profiles_in_jpeg_files_are_refused() {
     );
 
     let cmyk = own("cmyk.jpg");
-    // The decoder skips stray bytes between two segments.
-    let first = 4 + usize::from(u16::from_be_bytes([cmyk[4], cmyk[5]]));
-    let stray = [&cmyk[..first], &[0, 0], &cmyk[first..]].concat();
-    for file in [cmyk, stray] {
-        let output = files.run(&file, &file, &["-m", "psnr"]);
-        assert!(!output.success);
-        assert!(output.stderr.contains("CMYK"), "{}", output.stderr);
-    }
+    let output = files.run(&cmyk, &cmyk, &["-m", "psnr"]);
+    assert!(!output.success);
+    assert!(output.stderr.contains("CMYK"), "{}", output.stderr);
+
+    // After the first segment.
+    let first = 4 + usize::from(u16::from_be_bytes([jpeg[4], jpeg[5]]));
+    let stray = [&jpeg[..first], &[0, 0], &jpeg[first..]].concat();
+    let output = files.run(&stray, &stray, &["-m", "psnr"]);
+    assert!(!output.success);
+    assert!(
+        output.stderr.contains("expected a marker"),
+        "{}",
+        output.stderr
+    );
 }
 
 /// The RGB samples of the two files are the same, and only one has alpha.
@@ -859,25 +990,6 @@ fn lossy_files_have_the_samples_of_the_reference_decoders() {
             psnr == "Infinity" || psnr.as_f64() > Some(least),
             "{file}: {psnr}"
         );
-    }
-}
-
-/// The decoder needs more than the RGBA pixels, which take 144 MB here, and would abort where it
-/// does not get it.
-#[test]
-#[cfg(all(target_os = "linux", feature = "avif"))]
-fn an_avif_file_that_does_not_fit_in_memory_is_an_error() {
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/large.avif");
-    for kilobytes in ["200000", "300000", "400000"] {
-        let output = Command::new("sh")
-            .args(["-c", "ulimit -v $0 && exec \"$@\"", kilobytes])
-            .args([env!("CARGO_BIN_EXE_iqa-cli"), "-m", "psnr"])
-            .args(["-r", file, "-d", file])
-            .output()
-            .unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(1), "{kilobytes}: {error}");
-        assert!(error.contains("not enough memory"), "{kilobytes}: {error}");
     }
 }
 

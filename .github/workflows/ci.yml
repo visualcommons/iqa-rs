@@ -34,9 +34,9 @@ jobs:
       - name: Install lcms2
         run: sudo apt-get update && sudo apt-get install -y liblcms2-dev
       # The license of PSNR-HVS-M restricts commercial use, and part of the original of
-      # IW-SSIM has none, so both must stay opt-in in both crates. The decoders and the
-      # conversions from `gamut-core` are opt-in so that nobody builds a crate they did not
-      # ask for. Only tests use dev-dependencies.
+      # IW-SSIM has none, so both must stay opt-in in both crates. The decoders of TIFF, EXR,
+      # AVIF, and JPEG XL, and the conversions from `gamut-core` in `iqa`, are opt-in so that
+      # nobody builds a crate they did not ask for. Only tests use dev-dependencies.
       - name: Verify that default builds leave out PSNR-HVS-M, IW-SSIM, and the opt-in dependencies
         run: |
           tree=$(cargo tree --workspace --edges no-dev --format '{p} {f}')
@@ -44,7 +44,9 @@ jobs:
             echo "::error::the default features enable psnr-hvs-m or iw-ssim"
             exit 1
           fi
-          if grep -E '^[^a-z]*(gamut-|jxl |exr )' <<< "$tree"; then
+          library=$(cargo tree -p iqa --edges no-dev)
+          if grep -E '^[^a-z]*(gamut-(tiff|av1|avif|heif|jxl) |jxl |exr )' <<< "$tree" ||
+            grep 'gamut-' <<< "$library"; then
             echo "::error::the default features build an opt-in dependency"
             exit 1
           fi

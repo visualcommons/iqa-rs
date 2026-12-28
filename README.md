@@ -243,7 +243,6 @@ JSON, or empty if nothing could be scored.
 | `--format <FORMAT>`       | `-f`  | Output format; only `json` is supported                           |
 | `--list-metrics`          | `-l`  | List the available metrics and their direction                    |
 | `--decimals <N>`          |       | Round finite scores to at most `N` decimals; unrounded by default |
-| `--interpret`             |       | Add the published description of each score, see below            |
 | `--color <COLOR>`         |       | Color of both images, replacing what the files declare            |
 | `--peak-luminance <NITS>` |       | Luminance of a full-scale sample, in cd/m²                        |
 | `--display <NAME>`        |       | Display for `cvvdp`; defaults to `standard_4k`                    |
@@ -299,15 +298,9 @@ the release PR while the release tag points to the last commit of the PR; both h
 
 ### What the scores mean
 
-`--interpret` prints each score as an object that also has the description its source
-gives it. `iqa-cli --list-metrics --interpret` lists all of them.
-
-```sh
-iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr --decimals 1 --interpret
-# -> {"psnr":{"interpretation":"no published interpretation","score":38.1},"ssimulacra2":{"interpretation":"between excellent quality (85) and visually lossless (90)","score":87.4}}
-```
-
-Only descriptions that a metric's authors or a standard have published are shown:
+Few metrics come with a published description of their scores. These are the ones that the
+authors of a metric give, as collected for
+[#47](https://github.com/visualcommons/iqa-rs/issues/47):
 
 | Metric        | Score    | Published description                                                                 |
 | ------------- | -------- | ------------------------------------------------------------------------------------- |
@@ -326,42 +319,9 @@ Only descriptions that a metric's authors or a standard have published are shown
 
 Sources: [`psnr-hvs-m`](https://web.archive.org/web/20240719160746/https://ponomarenko.info/psnrhvsm.m),
 [`cvvdp`](https://github.com/gfxdisp/ColorVideoVDP/blob/4883a8b2a251f1a82c5a7e1d5878e5dc239ec4c8/README.md),
-and [`ssimulacra2`](https://github.com/cloudinary/ssimulacra2/blob/81feacf6a5b0bbd7ec11b4a881a4615033ab0b10/README.md#usage).
-
-- SSIMULACRA2's authors describe single scores, not ranges. A score between two of them
-  is given as that, such as "between high quality (70) and very high quality (80)".
-  Their tests at 1:1 are from a normal viewing distance.
-- PSNR-HVS-M's authors describe only the score of images whose differences are all
-  masked, 100000 in their program and infinite here. For any other score the
-  interpretation is "not described by the source".
-- CVVDP's authors describe the ends of its scale. In between, they say what a difference
-  of two scores means: if one image scores 1 JOD more than another version of it, 75% of
-  viewers would choose it, and 91% if it scores 2 more.
-- `--decimals` does not affect the description: 69.96 is below 70 even if it prints as 70.
-- An undefined score has `null` for both, and a metric with an error only has the `error`.
-
-The other metrics have "no published interpretation":
-
-| Metric        | Why no description is shown                                                      |
-| ------------- | -------------------------------------------------------------------------------- |
-| `psnr`        | no standard that gives any was found                                             |
-| `ssim`        | the authors' paper and page give none                                            |
-| `dssim`       | it is derived from SSIM, whose authors give none                                 |
-| `ms-ssim`     | the authors' paper gives none                                                    |
-| `iw-ssim`     | the authors' paper and page give none                                            |
-| `ciede2000`   | none was found, but the text of the standard, ISO/CIE 11664-6, was not available |
-| `delta-e-itp` | BT.2124 describes the difference of two colors, and this is the mean of many     |
-| `pu21-psnr`   | the authors' paper and code give none                                            |
-| `pu21-ssim`   | the authors' paper and code give none                                            |
-| `butteraugli` | libjxl's thresholds are for the maximum norm, and this is a mean of three norms  |
-
-[BT.2124](https://www.itu.int/rec/R-REC-BT.2124) scales the ΔE ITP of two colors so "that a
-value of 1 indicates the potential of a just noticeable colour difference". `iqa-cli` prints
-the mean over all pixels, which can be below 1 although part of the image differs visibly.
-
-[libjxl](https://github.com/libjxl/libjxl/blob/v0.8.2/lib/jxl/butteraugli/butteraugli.h#L72-L77)
-names a threshold below which two images look the same, and one above which a difference
-can be seen. They are for the largest local difference, which `iqa-cli` does not print.
+and [`ssimulacra2`](https://github.com/cloudinary/ssimulacra2/blob/81feacf6a5b0bbd7ec11b4a881a4615033ab0b10/README.md#usage),
+whose tests at 1:1 are from a normal viewing distance. No such description was found for the
+other metrics.
 
 ### What the files declare
 
@@ -383,20 +343,28 @@ different depths are each scaled to floating point as the reference tools do it.
 
 - **A file that declares no color is treated as sRGB**, and a note says so. EXR files are
   the exception, as the table says.
-- An ICC profile is used if it has a `cicp` tag, or a matrix and one curve that is
-  sRGB, linear, or a power law. Chromaticities that equal a standard set up to
-  rounding become that set.
-- A profile without that tag whose curve is that of BT.709 is an error. The curve of a profile
-  says how much light a display shows, but ΔE ITP, PU21, and CVVDP decode `Bt709` as a video
-  signal, with a power of 2.4. `--color bt709` or `bt2020`, whichever has the primaries of the
-  file, gives the right curve to all other metrics. For ΔE ITP, PU21, and CVVDP, state it only
-  if the samples are a video signal.
+- An ICC profile declares the color of its `cicp` tag. One without that tag declares the
+  color among sRGB, Display P3, Adobe RGB, and others with an sRGB, linear, or power-law curve
+  that gives the same light, up to the precision of 8-bit samples. The stored samples are
+  scored in that color.
+- **The samples of a file with any other ICC profile are converted**, and a note says so. That
+  includes profiles based on tables, and those with the curve of BT.709, which `iqa` would take
+  for a video signal. The result is floating-point samples with the primaries of BT.2020 and the
+  curve of sRGB, for the media-relative colorimetric intent. Colors that BT.2020 cannot hold are
+  an error and not clipped. Light up to 0.002 of full scale outside of it is kept, such as that of
+  the red of Display P3, but `ssimulacra2` and `butteraugli` give an error for the slightly
+  negative samples. An excess of up to 0.0001, which rounded numbers in profiles cause, is set to
+  0 or 1. To score the stored samples instead, state their color with `--color`.
+- Chromaticities that equal a standard set up to rounding become that set.
 - The BT.709 transfer function in the color encoding of a JXL file is an error too. It can
   stand for a video signal, but libjxl also writes it in place of such an ICC profile.
-- Any other profile, such as one based on tables, is an error, and so are code points
-  `iqa` does not have and damaged color data. State the color with `--color` then.
+- Code points that `iqa` does not have are an error, and so are an ICC profile that cannot be
+  read or does not fit the samples, and a damaged or misplaced color chunk of a PNG file. State
+  the color with `--color` then. Other damage, such as an incomplete ICC profile or stray bytes
+  between the segments in a JPEG file, is always an error. Other decoders may skip such bytes.
 - Two files that declare different colors are not compared. Convert one, or state the
-  color of both with `--color`.
+  color of both with `--color`. The exception is two files whose samples are both converted:
+  they then have the same color, and are compared even if their ICC profiles differ.
 - Images are turned as their file says. For JPEG, PNG, and TIFF files, where that is an
   orientation tag, a note says so: other tools may ignore the tag.
 - An HDR gain map is not applied. A note says that only the base image is scored.
@@ -425,15 +393,15 @@ different depths are each scaled to floating point as the reference tools do it.
   may be anything, such as infrared or a mask.
 - Of a TIFF file with several pages or an EXR file with several parts, only the first is
   scored, and a note says so.
-- TIFF files with floating-point samples, CMYK, or JPEG compression are refused, and so
-  are EXR files with deep data, subsampled channels, or HTJ2K compression.
-- Animated AVIF and JPEG XL files are refused, and so are still JPEG XL files that consist of
-  several frames, such as layers. That includes some files that hold a single image: encoders
-  may store repeated shapes, such as letters, or a smaller version as a frame of its own, and
-  the decoder does not tell these from layers. Decode such files to PNG first.
-- AVIF files that use a part of AV1 or HEIF that the decoder lacks, such as film grain, YCgCo
-  color, or overlays, are refused, and so are JPEG XL files with floating-point samples, more
-  than 16 bits, CMYK, or color multiplied by alpha.
+- TIFF files with floating-point samples or CMYK are refused, and so are EXR files with deep
+  data, subsampled channels, or HTJ2K compression.
+- Animated AVIF and JPEG XL files are refused. The layers of a still JPEG XL file are put
+  together as libjxl does, with one exception: a layer that multiplies what is below it, with
+  the option to clamp, comes out wrong where what is below exceeds full scale. `iqa-cli` cannot
+  detect this.
+- AVIF files that use a part of AV1 or HEIF that the decoder lacks, such as film grain or YCgCo
+  color, are refused, and so are JPEG XL files with floating-point samples, more than 16 bits,
+  CMYK, or color multiplied by alpha.
 - A lossy JPEG XL file whose color is an ICC profile that has no JPEG XL encoding is refused,
   as the decoder would convert it to sRGB.
 - AVIF color that is marked as multiplied by alpha is divided by it. Color greater than
@@ -446,12 +414,11 @@ different depths are each scaled to floating point as the reference tools do it.
   if it uses libyuv, and `iqa-cli` interpolates as elsewhere. Lossy JPEG XL files with PQ
   differ the most in a dark channel of a saturated color, by 259 of 65,535 in
   one test file.
-- JPEG decoders may round samples and smooth subsampled color differently. Scores of
-  JPEG files can therefore differ from those of tools that use another decoder. Decode
-  to PNG first where that matters.
+- JPEG files decode to the samples that libjpeg-turbo gives by default. Other decoders may round
+  samples and smooth subsampled color differently, and so give other scores.
 
-The sizes of images are limited only by memory, except that an AVIF image can have up to
-2^28 pixels and 32,768 per side, and a JPEG XL image up to 2^28 samples. Each format is a
+An image can have up to 32,768 pixels per side and 2^28 (268 million) in all, and a JPEG XL image
+also up to 2^28 samples. Larger ones are an error. Each format is a
 Cargo feature: `png`, `jpeg`, and `pnm` are on by default, `tiff`, `exr`, `avif`, and `jxl`
 are not.
 
@@ -770,7 +737,8 @@ fn psnr_of_tiffs(reference: &[u8], distorted: &[u8]) -> Result<f64, Box<dyn std:
 - `ColorSpace::try_from(cicp)` converts the H.273 code points of a `Cicp`. Values that are
   unspecified, reserved, limited-range, or not RGB are an error. If the decoder converted
   YCbCr or limited-range samples to full-range RGB, set `matrix_coefficients` to 0 and
-  `full_range` to `true` first.
+  `full_range` to `true` first. Without the feature, `ColorSpace::from_cicp` takes the code
+  points for primaries and transfer function as numbers.
 - The feature names the major version of `gamut-core`, whose types are in the API. A later
   major will get a feature of its own.
 
