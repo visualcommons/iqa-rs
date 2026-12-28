@@ -178,8 +178,8 @@ const GOLDENS: &[(&str, f64)] = &[
 /// How far a score may be from its golden, over [`CASES`] and over [`COLOR_CASES`].
 /// The goldens come from an x86-64 CPU with fused multiply-add. On any CPU that has it,
 /// the scores are the tool's own to all 8 digits it prints. The largest difference is
-/// 4.1e-9, measured with GCC -O2 on aarch64 (NEON, emulated), and at -O3 with
-/// `-march=x86-64-v3` with GCC and Clang.
+/// 4.1e-9, measured with GCC and Clang, at -O2 on aarch64 (NEON, emulated) and at -O3 on
+/// x86-64 with `-march=x86-64-v3`, and with GCC at -O0 on x86-64 with AVX2 (emulated).
 ///
 /// This holds only because `build.rs` passes `-ffp-contract=off`. Without it, compilers
 /// may also fuse the multiplications and additions of code that does not use Highway,

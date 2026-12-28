@@ -548,7 +548,7 @@ How closely each metric is held to its reference, as the tests enforce it:
 | SSIMULACRA2 | 0.000001§                          | `ssimulacra2` 2.1, built from the vendored code | 8 and 16-bit, odd sizes        |
 | SSIMULACRA2 | 0.000001§                          | the same                                        | Other color spaces, alpha      |
 | Butteraugli | 0.000002§                          | libjxl v0.8.2 `butteraugli_main`                | 8 and 16-bit, odd sizes        |
-| Butteraugli | 0.00003§                           | the same, built with lcms2                      | Other color spaces, HDR, alpha |
+| Butteraugli | 0.000003§                          | the same, built with lcms2                      | Other color spaces, HDR, alpha |
 | DSSIM       | none, bit for bit                  | `(1 - SSIM) / 2` of `iqa::ssim`                 | 8 and 16-bit                   |
 | PSNR        | 0.000000001 dB                     | `10·log10(MAX²/MSE)`                            | 8 to 16-bit, float             |
 | PSNR-HVS-M  | 0.0000000001 dB                    | `psnrhvsm.m`                                    | 8 and 16-bit, odd sizes        |
