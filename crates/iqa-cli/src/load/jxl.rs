@@ -200,7 +200,12 @@ fn color(profile: &JxlColorProfile, gray: bool) -> Declared {
 
 fn transfer(function: &JxlTransferFunction) -> Result<TransferFunction> {
     Ok(match function {
-        JxlTransferFunction::BT709 => TransferFunction::Bt709,
+        // A video signal, which displays decode with a power of 2.4, or an ICC profile with this
+        // curve, which gives the light itself: libjxl stores this name in place of such a profile.
+        JxlTransferFunction::BT709 => bail!(
+            "its BT.709 transfer function can stand for a video signal or for the curve of an ICC \
+             profile, which differ for delta-e-itp, pu21-psnr, pu21-ssim, and cvvdp"
+        ),
         JxlTransferFunction::Linear => TransferFunction::Linear,
         JxlTransferFunction::SRGB => TransferFunction::Srgb,
         JxlTransferFunction::PQ => TransferFunction::Pq,
@@ -502,7 +507,6 @@ pub(super) mod tests {
         };
         use JxlTransferFunction as T;
         for (stored, expected) in [
-            (T::BT709, TransferFunction::Bt709),
             (T::Linear, TransferFunction::Linear),
             (T::SRGB, TransferFunction::Srgb),
             (T::PQ, TransferFunction::Pq),
@@ -518,6 +522,21 @@ pub(super) mod tests {
             panic!("DCI is not supported");
         };
         assert!(reason.contains("DCI"), "{reason}");
+        // It may have been an ICC profile, whose curve is not that of a video signal.
+        let gray = JxlColorEncoding::GrayscaleColorSpace {
+            white_point: JxlWhitePoint::D65,
+            transfer_function: T::BT709,
+            rendering_intent: RenderingIntent::Relative,
+        };
+        for declared in [
+            rgb(JxlPrimaries::SRGB, T::BT709),
+            color(&JxlColorProfile::Simple(gray), true),
+        ] {
+            let Declared::Unusable(reason) = declared else {
+                panic!("the BT.709 transfer function is ambiguous");
+            };
+            assert!(reason.contains("BT.709 transfer function"), "{reason}");
+        }
         // Numbers in place of a name, which are rounded.
         let chromaticities = JxlPrimaries::Chromaticities {
             rx: 0.64001,

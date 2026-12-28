@@ -355,9 +355,13 @@ mod profile {
             .find(|&candidate| curves.iter().all(|curve| follows(curve, candidate)))
             .context("the curves of the ICC profile are not a transfer function iqa knows")?;
         // The curve of a profile gives the light that is shown. `Bt709` is a video signal:
-        // cameras encode it with this curve, but displays decode it with a power of 2.4.
+        // cameras encode it with this curve, but displays decode it with a power of 2.4. The
+        // metrics that measure the light of a display do so too; the others use this curve.
         if found == TransferFunction::Bt709 {
-            bail!("the ICC profile has the BT.709 curve, which iqa would decode as a power of 2.4");
+            bail!(
+                "the ICC profile has the BT.709 curve, which iqa would decode as a power of 2.4 \
+                 for delta-e-itp, pu21-psnr, pu21-ssim, and cvvdp"
+            );
         }
         Ok(found)
     }
