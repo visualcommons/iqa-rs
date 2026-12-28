@@ -7,6 +7,11 @@ on:
     branches: [master]
   # release-plz.yml calls this workflow and publishes only if it succeeds.
   workflow_call:
+    inputs:
+      release:
+        description: Whether this commit would be released, so that `Human audits` must pass
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -91,6 +96,31 @@ jobs:
         run: cargo test -p iqa-cli --features tiff,exr,avif,jxl
       - name: Documentation of iqa-cli without warnings or broken links
         run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items -p iqa-cli --features psnr-hvs-m,iw-ssim,tiff,exr,avif,jxl
+
+  # Lists code in the scopes of .countersign/config.toml that changed since it was last signed. It
+  # must pass when release-plz.yml is about to publish a version, so nothing ships before every
+  # change is signed or waived. It must pass on the release PR too, to say so before the merge.
+  # Everywhere else it only reports, so it never holds a merge.
+  audits:
+    name: Human audits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # what was signed before, to compare with
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install: false
+      - name: Check
+        env:
+          STRICT: ${{ inputs.release || startsWith(github.head_ref, 'release-plz-') }}
+        run: |
+          if [ "$STRICT" = true ]; then
+            ./scripts/countersign.sh check
+          else
+            ./scripts/countersign.sh check --report
+          fi
 
   # Each metric, and the `gamut-core` conversions, enabled alone. Add every new
   # metric feature here.

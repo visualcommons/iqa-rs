@@ -52,9 +52,13 @@ jobs:
   # cannot be triggered by the CI workflow finishing.
   ci:
     name: CI
+    needs: plan
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
+    with:
+      # Audited code must be signed or waived before a version is published.
+      release: ${{ needs.plan.outputs.build == 'true' }}
 
   # Decide whether this commit gets the archives of iqa-cli. Each package has a release
   # of its own, and the archives go to that of iqa-cli.

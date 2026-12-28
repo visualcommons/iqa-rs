@@ -81,11 +81,18 @@ To cut a release:
 2. release-plz maintains an open **release PR** that bumps the version in
    `Cargo.toml`, updates `CHANGELOG.md`, and refreshes `Cargo.lock`. Review it as
    you would any other PR.
-3. **Merge the release PR.** The release workflow then runs the full CI suite on
-   the merged commit and builds the [`iqa-cli` archives](README.md#prebuilt-binaries).
+3. If `Human audits` fails on the release PR, audited code changed since it was last
+   signed. A person listed in `.countersign/signers` runs `just countersign` on an
+   up-to-date `master`, and signs each waiting file after reading it, or waives it. This
+   needs [mise](https://mise.jdx.dev), on Linux. Commit `.countersign/` and land it on
+   `master`, not on the branch of the release PR: release-plz maintains that branch
+   itself, and updates it after the push to `master`. `just check-audits` lists what is
+   still waiting.
+4. **Merge the release PR.** The release workflow then runs the full CI suite on
+   the merged commit, including `Human audits`, and builds the [`iqa-cli` archives](README.md#prebuilt-binaries).
    Once all of that succeeds, release-plz publishes both crates to crates.io, and
    gives each a git tag (`iqa-vX.Y.Z` and `iqa-cli-vX.Y.Z`) and a GitHub release.
-4. The workflow signs a build provenance attestation for the archives and attaches
+5. The workflow signs a build provenance attestation for the archives and attaches
    them to the `iqa-cli` release.
 
 If any CI job or archive fails, is cancelled, or never gets a runner, the release job is
