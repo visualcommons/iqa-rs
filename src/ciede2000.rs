@@ -45,18 +45,11 @@ struct Lab {
     b: f64,
 }
 
-/// Adjusted hue angle in degrees, mapped to `[0, 360)` (eq. 7), and 0 for a
-/// neutral color.
+/// Adjusted hue angle in degrees, mapped to `[0, 360)` (eq. 7). The paper sets that of a
+/// neutral color to 0, but its chroma of 0 cancels any value.
 fn hue_deg(a_prime: f64, b: f64) -> f64 {
-    if a_prime == 0.0 && b == 0.0 {
-        0.0
-    } else {
-        let mut h = b.atan2(a_prime).to_degrees();
-        if h < 0.0 {
-            h += 360.0;
-        }
-        h
-    }
+    let h = b.atan2(a_prime).to_degrees();
+    if h < 0.0 { h + 360.0 } else { h }
 }
 
 /// ΔE₀₀ of two colors, with `kL = kC = kH = 1`. Swapping them does not change a single
