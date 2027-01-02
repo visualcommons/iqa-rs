@@ -65,7 +65,6 @@ jobs:
           RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --no-deps --document-private-items --no-default-features --features full,psnr-hvs-m,iw-ssim,vendored-lcms2,gamut-core-4
       - name: Test (default features, vendored lcms2 backend)
         run: cargo test
-      # Also compiles the examples in README.md and MIGRATION.md, which need these features.
       - name: Test (system lcms2 backend)
         run: cargo test --no-default-features --features full,psnr-hvs-m,iw-ssim,system-lcms2,gamut-core-4
       # Both backends enabled: the system one must win, so the vendored archive

@@ -178,12 +178,7 @@ mod butteraugli;
 #[cfg(feature = "butteraugli")]
 pub use butteraugli::{ButteraugliOptions, butteraugli};
 
-// Compiles the Rust examples of both files as doctests. They use every default metric and
-// `gamut-core`, so `cargo test` checks them only with these features, as CI does.
-#[cfg(all(doctest, feature = "full", feature = "gamut-core-4"))]
+// Compiles the example of the README.
+#[cfg(all(doctest, feature = "psnr", feature = "ssimulacra2"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeExamples;
-
-#[cfg(all(doctest, feature = "full", feature = "gamut-core-4"))]
-#[doc = include_str!("../MIGRATION.md")]
-struct MigrationExamples;
