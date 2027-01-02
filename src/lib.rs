@@ -107,6 +107,8 @@ mod format;
 #[cfg(feature = "gamut-core-4")]
 mod gamut;
 mod image;
+#[cfg(any(feature = "ssimulacra2", feature = "butteraugli"))]
+mod native;
 
 pub use color::{ColorSpace, Primaries, SignalRange, TransferFunction};
 pub use error::{Error, Result};

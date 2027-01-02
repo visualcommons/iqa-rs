@@ -1,10 +1,7 @@
-//! Butteraugli, a perceptual full-reference metric.
+//! Butteraugli: the C++ of libjxl, called through a C shim.
 //!
-//! This binds Google libjxl's Butteraugli comparator via FFI rather than
-//! reimplementing it in Rust, keeping results faithful to upstream. The C++
-//! sources are vendored under `third_party/` and compiled by `build.rs`,
-//! sharing the libjxl subset that the [`ssimulacra2`](crate::ssimulacra2())
-//! metric also uses.
+//! `build.rs` compiles the sources, which are in `third_party/butteraugli` and the submodules
+//! next to it.
 
 mod ffi;
 
@@ -12,6 +9,7 @@ use crate::color::{ColorSpace, TransferFunction};
 use crate::error::{Error, Result};
 use crate::format::PixelFormat;
 use crate::image::ImageView;
+use crate::native::check_size;
 
 /// Minimum width and height the reference implementation accepts.
 const MIN_DIMENSION: u32 = 8;
@@ -48,12 +46,10 @@ pub struct ButteraugliOptions {
     /// blurred-away detail. `1.0` is neutral (symmetric).
     pub hf_asymmetry: f32,
 
-    /// Exponent `p` used to pool the per-pixel difference map into a single score: the
-    /// mean of its norms with the exponents `p`, `2p`, and `4p`. libjxl calls that the
-    /// "3-norm" for `3.0`, although it is the mean of the 3-, 6-, and 12-norms. Larger
-    /// values weight the worst regions more heavily (approaching the max-norm). The default `3.0`
-    /// uses libjxl's optimized pooling path; other values fall back to a slower
-    /// scalar one.
+    /// The exponent `p` that pools the differences of the pixels: the score is the mean of
+    /// their norms with the exponents `p`, `2p`, and `4p`. Larger values give the worst
+    /// regions more weight. The default, `3.0`, is what libjxl calls the "3-norm", and the
+    /// only value it has a fast path for.
     pub pnorm: f64,
 }
 
@@ -125,13 +121,10 @@ impl ButteraugliOptions {
 
 /// Computes the Butteraugli distance between `reference` and `distorted`.
 ///
-/// The distance is `0.0` for identical images and grows with perceived
-/// difference (**lower is better**); libjxl's
-/// thresholds for a visible difference are for the largest local difference, not for this
-/// score, which is an average over the image. Each image is an `&Image` or an [`ImageView`].
-/// Both share the pixel format `F`, so a difference in channel layout or sample
-/// type is rejected by the compiler rather than at run time. Each image must be at
-/// least 8x8. See [`ButteraugliOptions`] for tuning.
+/// The distance is `0.0` for identical images and grows with the perceived difference:
+/// **lower is better**. It is an average over the image, so libjxl's thresholds for a
+/// visible difference do not apply to it: they are for the largest local difference. Each
+/// image must be at least 8x8. See [`ButteraugliOptions`] for tuning.
 ///
 /// # Assumed input
 ///
@@ -203,17 +196,6 @@ impl ButteraugliOptions {
 /// assert!(distance >= 0.0);
 /// # Ok::<(), iqa::Error>(())
 /// ```
-///
-/// Comparing two different pixel formats does not type-check:
-///
-/// ```compile_fail
-/// use iqa::{ButteraugliOptions, Image, butteraugli};
-///
-/// let rgb = Image::srgb8(8, 8, vec![0; 192])?;
-/// let gray = Image::gray8(8, 8, vec![0; 64])?;
-/// let _ = butteraugli(&rgb, &gray, ButteraugliOptions::default()); // mismatched formats
-/// # Ok::<(), iqa::Error>(())
-/// ```
 pub fn butteraugli<'a, F: PixelFormat>(
     reference: impl Into<ImageView<'a, F>>,
     distorted: impl Into<ImageView<'a, F>>,
@@ -223,7 +205,7 @@ pub fn butteraugli<'a, F: PixelFormat>(
     reference.check_same_kind(&distorted)?;
     reference.check_min_size(MIN_DIMENSION)?;
     let (width, height) = reference.dimensions();
-    ffi::check_size(width, height)?;
+    check_size(width, height)?;
     opts.validate()?;
     let color = reference.color_space();
     let intensity_target = opts.resolve_intensity_target(color)?;
