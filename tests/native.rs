@@ -146,6 +146,24 @@ fn refusing_a_color_prints_nothing() {
     assert!(stderr.is_empty(), "{stderr}");
 }
 
+/// Alpha is skipped where every pixel is opaque. One that is not, in either image, counts.
+#[test]
+fn one_transparent_pixel_is_seen() {
+    let white = Content::solid(16, 16, [255; 3]);
+    for &metric in METRICS {
+        for at in [0, 100, 255] {
+            let mut hole = white.clone();
+            hole.pixels[at][3] = 0;
+            let [a, b] = [&white, &hole].map(|x| x.image::<Rgba8>(ColorSpace::SRGB));
+            let perfect = metric.promise().perfect;
+            for (x, y) in [(&a, &b), (&b, &a)] {
+                let score = metric.score(x, y).unwrap();
+                assert!(metric.is_better(perfect, score), "{metric:?}: pixel {at}");
+            }
+        }
+    }
+}
+
 /// Rows are padded to whole SIMD vectors, which the metrics may read. Freed memory with
 /// other contents must not reach the score, with or without a conversion and blending.
 #[test]
