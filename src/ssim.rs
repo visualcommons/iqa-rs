@@ -390,9 +390,8 @@ impl SsimRows {
     fn combine(&mut self, start: usize) {
         let end = (start + BLOCK).min(self.values.len());
         let n = end - start;
-        // The oldest row is the one that the next push replaces.
-        let oldest = self.pushed % WINDOW;
-        let rows = (0..WINDOW).map(|j| &self.rows[(oldest + j) % WINDOW]);
+        // From the oldest, which is the one that the next push replaces.
+        let rows = (0..WINDOW).map(|j| &self.rows[(self.pushed + j) % WINDOW]);
         let rows = self.window.into_iter().zip(rows);
 
         let (mut mu_a, mut mu_b) = ([0.0; BLOCK], [0.0; BLOCK]);
