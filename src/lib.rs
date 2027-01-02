@@ -55,43 +55,27 @@
 //! # Ok::<(), iqa::Error>(())
 //! ```
 //!
+//! Images of different formats do not compile:
+//!
+#![cfg_attr(feature = "psnr", doc = "```compile_fail,E0308")]
+#![cfg_attr(not(feature = "psnr"), doc = "```ignore")]
+//! use iqa::{Image, PsnrOptions, psnr};
+//!
+//! let rgb = Image::srgb8(1, 1, vec![0; 3])?;
+//! let gray = Image::gray8(1, 1, vec![0])?;
+//! psnr(&rgb, &gray, PsnrOptions::default())?;
+//! # Ok::<(), iqa::Error>(())
+//! ```
+//!
 //! # Features
 //!
-//! Each metric is gated behind a Cargo feature:
+//! Each metric is behind a Cargo feature, and all but two are on by default: `psnr`, `ssim`,
+//! `dssim`, `ms-ssim`, `ciede2000`, `delta-e-itp`, `pu21`, `cvvdp`, `ssimulacra2`, and
+//! `butteraugli`. The last two compile C++ from the submodules of `third_party/`, which
+//! takes a C++ toolchain.
 //!
-//! - `psnr` *(default)* — peak signal-to-noise ratio, a native implementation.
-//! - `ssim` *(default)* — structural similarity index (SSIM), a native
-//!   implementation.
-//! - `dssim` *(default)* — structural dissimilarity, `(1 - SSIM) / 2`, a native
-//!   implementation layered on `ssim` (which it enables).
-//! - `ms-ssim` *(default)* — multi-scale SSIM (MS-SSIM), a native implementation
-//!   that evaluates `ssim` over an image pyramid (and so enables `ssim`).
-//! - `iw-ssim` *(opt-in)* — information content weighted SSIM (IW-SSIM, Wang &
-//!   Li 2011), a native Laplacian-pyramid extension of MS-SSIM that pools
-//!   `ssim`'s contrast-structure maps by a Gaussian-Scale-Mixture information
-//!   weight (and so enables `ssim`). Part of it is a port of code that its authors
-//!   publish without a license, so neither `default` nor `full` enables it. See
-//!   `THIRD-PARTY-NOTICES.md`.
-//! - `psnr-hvs-m` *(opt-in)* — PSNR-HVS-M (Ponomarenko et al. 2007), a native
-//!   DCT-domain PSNR with a contrast-sensitivity function and contrast masking.
-//!   It is a port of code that may not be used, rewritten, or adapted as the basis
-//!   of a commercial product without its authors' permission, so neither `default`
-//!   nor `full` enables it. See `THIRD-PARTY-NOTICES.md`.
-//! - `ciede2000` *(default)* — CIEDE2000 (ΔE₀₀), a native implementation of the
-//!   CIE's perceptual color difference in CIELAB (D65), mean-pooled.
-//! - `delta-e-itp` *(default)* — ΔE ITP (ITU-R BT.2124), a native implementation of
-//!   the ITU's color difference for HDR and SDR television, mean-pooled.
-//! - `pu21` *(default)* — PU21-PSNR and PU21-SSIM (Mantiuk & Azimi 2021), native
-//!   implementations of PSNR and SSIM for HDR and SDR, computed on light in a
-//!   perceptually uniform encoding (and so enables `ssim`).
-//! - `cvvdp` *(default)* — CVVDP (ColorVideoVDP, Mantiuk et al. 2024) for still images,
-//!   a native implementation. It predicts the visible difference on a given display,
-//!   for HDR and SDR, in just-objectionable differences (JOD).
-//! - `ssimulacra2` *(default)* — SSIMULACRA2, bound via FFI to the vendored
-//!   C++ reference. Enabling it requires the `third_party/` git submodules and
-//!   a C++ toolchain; see the project README.
-//! - `butteraugli` *(default)* — Butteraugli, bound via FFI to libjxl's
-//!   vendored C++. Shares the same native build as `ssimulacra2`.
+//! `iw-ssim` and `psnr-hvs-m` are ports of code without a license that permits every use, so
+//! neither `default` nor `full` has them. `THIRD-PARTY-NOTICES.md` has their terms.
 //!
 //! One more feature is not a metric:
 //!
