@@ -4,7 +4,7 @@
 //! difference predictor for image, video and display distortions"*, ACM Transactions on
 //! Graphics 43(4), 2024, for still images. It follows their code, [`gfxdisp/ColorVideoVDP`]
 //! 0.5.8, whose calibrated parameters it carries over. `THIRD-PARTY-NOTICES.md` has the
-//! license, and `tests/cvvdp_reference.rs` compares the scores with those of that code.
+//! license, and `tests/cvvdp.rs` compares the scores with those of that code.
 //!
 //! For each image, and then for the pair:
 //!
@@ -121,10 +121,6 @@ impl CvvdpOptions {
 /// The metric compares contrast, which is relative to the luminance around it in the same
 /// image. If a whole image becomes brighter or darker and its contrast stays the same, the
 /// score hardly changes: two images of a single gray each score 10.
-///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
 ///
 /// # Assumed input
 ///

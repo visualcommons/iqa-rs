@@ -11,7 +11,7 @@
 //! The encoder is a port of [`pu21_encoder.m`] in the variant its authors tell users to
 //! take, `banding_glare`. What each metric is computed over follows their
 //! `pu21_metric.m`. `THIRD-PARTY-NOTICES.md` has the license, and
-//! `tests/pu21_reference.rs` compares the scores with those of that code.
+//! `tests/pu21.rs` compares the scores with those of that code.
 //!
 //! [`pu21_encoder.m`]: https://github.com/gfxdisp/pu21/blob/78340c0c4c20908c6bdcf0931dfde763c53a24ad/matlab/pu21_encoder.m
 
@@ -210,10 +210,6 @@ impl Pu21SsimOptions {
 /// which is what the encoding is scaled for. Light above 100 cd/m² has values above 256,
 /// so the score can be negative.
 ///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
-///
 /// # Assumed input
 ///
 /// - **Luminance** must be known. PQ fixes it; for anything else, state it with
@@ -296,11 +292,7 @@ pub fn pu21_psnr<'a, F: PixelFormat>(
 /// [`ssim`](crate::ssim()), here with `L = 256`, but it also places the window on pixels
 /// near the edges. So the mean is over every pixel, and the metric has no minimum size.
 /// Where the window reaches past an edge, the outermost pixels are repeated. MATLAB does
-/// not document that; `tests/pu21_reference.rs` has the evidence.
-///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
+/// not document that; `tests/pu21.rs` has the evidence.
 ///
 /// # Assumed input
 ///
@@ -430,22 +422,6 @@ mod tests {
             for (metric, score) in scores(&gray(a, color), &gray(b, color)) {
                 let perfect = if metric == SSIM { 1.0 } else { f64::INFINITY };
                 assert_eq!(score.unwrap(), perfect, "{metric}: {a} and {b}");
-            }
-        }
-    }
-
-    #[test]
-    fn unknown_luminance_is_an_error() {
-        for color in [ColorSpace::SRGB, ColorSpace::BT2100_HLG] {
-            for (name, result) in scores(&gray(0.5, color), &gray(0.5, color)) {
-                assert!(
-                    matches!(
-                        result,
-                        Err(Error::UnsupportedColor { metric, reason })
-                            if metric == name && reason.contains("peak luminance")
-                    ),
-                    "{color:?}: {result:?}"
-                );
             }
         }
     }

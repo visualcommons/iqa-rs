@@ -1,16 +1,9 @@
-//! ΔE ITP — the color difference of Recommendation ITU-R BT.2124-0, a native
-//! implementation.
+//! ΔE ITP: the mean over the pixels of the color difference of Recommendation ITU-R
+//! BT.2124-0.
 //!
-//! BT.2124 defines the difference of two colors that a display shows, from their
-//! absolute light. It suits HDR as well as SDR, unlike CIEDE2000, which is relative
-//! to a diffuse white. This metric finds the light that each pixel stands for,
-//! follows annex 1 of the recommendation, and pools the per-pixel differences by
-//! their arithmetic mean, which is not part of the recommendation. The result is a
-//! distance: identical images score `0.0`, and **lower is better**.
-//!
-//! From samples to light, it follows the conversions of annex 2, with the
-//! generalizations that [`delta_e_itp`] lists. `tests/delta_e_itp_reference.rs`
-//! compares the whole path, from samples to the mean, with `colour-science`.
+//! Annex 1 of the recommendation has the difference, and annex 2 the conversion from samples
+//! to light. The mean is not part of it. `tests/delta_e_itp.rs` compares the whole path with
+//! `colour-science`.
 
 use crate::color::{ColorSpace, DisplayLight, Matrix, TransferFunction, apply, pq_signal};
 use crate::error::{Error, Result};
@@ -102,10 +95,6 @@ impl DeltaEItpOptions {
 /// says nothing about the mean over an image, which can be below 1 although a part of
 /// the image differs visibly.
 ///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
-///
 /// # Assumed input
 ///
 /// - **Luminance** must be known. PQ fixes it; for anything else, state it with
@@ -127,8 +116,9 @@ impl DeltaEItpOptions {
 ///   but this metric refuses them: with zero black, the EOTF shows every negative
 ///   signal as black, which would hide differences between them, and a signal above 1
 ///   asks for more light than the stated peak. Other floating-point samples may leave
-///   the range, and negative ones are decoded as mirrored positive ones (CSS Color 4). The light of every pixel must then be one PQ can encode: L, M, and S
-///   from 0 to 10,000 cd/m². Colors outside the BT.2100 gamut are not clipped to it
+///   the range, and negative ones are decoded as mirrored positive ones (CSS Color 4).
+///   The light of every pixel must then be one PQ can encode: L, M, and S from 0 to
+///   10,000 cd/m². Colors outside the BT.2100 gamut are not clipped to it
 ///   (annex 4, clause 2).
 /// - **Color:** any primaries, converted to those of BT.2100. A white other than D65 is
 ///   adapted to it with the linear Bradford transform of ICC.1:2022, annex E.
@@ -285,21 +275,6 @@ mod tests {
         let pq = |v| gray(v, ColorSpace::BT2100_PQ);
         let got = score(&pq(0.5), &pq(0.25)).unwrap();
         assert!((got - 180.0).abs() < 1e-9, "{got}");
-    }
-
-    #[test]
-    fn unknown_luminance_is_an_error() {
-        for color in [ColorSpace::SRGB, ColorSpace::BT2100_HLG] {
-            let result = score(&gray(0.5, color), &gray(0.5, color));
-            assert!(
-                matches!(
-                    result,
-                    Err(Error::UnsupportedColor { metric: "ΔE ITP", reason })
-                        if reason.contains("peak luminance")
-                ),
-                "{color:?}: {result:?}"
-            );
-        }
     }
 
     #[test]

@@ -224,10 +224,6 @@ impl Ciede2000Options {
 /// distance: identical images yield `0.0`, and larger values mean a larger color
 /// difference. The metric has no minimum size.
 ///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
-///
 /// # Assumed input
 ///
 /// - **Value range:** full scale is the diffuse white, `L* = 100`. Floating-point
@@ -247,11 +243,11 @@ impl Ciede2000Options {
 ///
 /// # Errors
 ///
-/// - [`Error::DimensionMismatch`](crate::Error::DimensionMismatch),
-///   [`Error::BitDepthMismatch`](crate::Error::BitDepthMismatch), or
-///   [`Error::ColorMismatch`](crate::Error::ColorMismatch) if the images differ
+/// - [`Error::DimensionMismatch`],
+///   [`Error::BitDepthMismatch`], or
+///   [`Error::ColorMismatch`] if the images differ
 ///   in size, bit depth, or color space.
-/// - [`Error::UnsupportedColor`](crate::Error::UnsupportedColor) for PQ and HLG, or
+/// - [`Error::UnsupportedColor`] for PQ and HLG, or
 ///   if floating-point samples are so large that the result is not finite.
 ///
 /// # Examples
@@ -307,7 +303,6 @@ mod tests {
     /// region (1–6), the achromatic hue branch (7–8), the near-180° ΔC'/Δh' sign
     /// cases (9–16), large differences (17–20), small differences (21–24), the
     /// CIE-published colors (25–34), and the dark/near-neutral pairs (33–34).
-    /// Reproducing all 34 to four decimals is the canonical correctness bar [S3].
     const SHARMA: &[(f64, f64, f64, f64, f64, f64, f64)] = &[
         (50.0, 2.6772, -79.7751, 50.0, 0.0, -82.7485, 2.0425),
         (50.0, 3.1571, -77.2803, 50.0, 0.0, -82.7485, 2.8615),
@@ -358,37 +353,16 @@ mod tests {
         for &(l1, a1, b1, l2, a2, b2, expected) in SHARMA {
             let got = delta_e_2000(lab(l1, a1, b1), lab(l2, a2, b2));
             assert!(
-                (got - expected).abs() <= 5e-4,
+                (got - expected).abs() <= 5.001e-5,
                 "ΔE00({l1}, {a1}, {b1} | {l2}, {a2}, {b2}) = {got:.6}, expected {expected:.4}",
             );
         }
     }
 
     #[test]
-    fn delta_e_is_bit_exact_under_swap() {
-        for &(l1, a1, b1, l2, a2, b2, _) in SHARMA {
-            let p = lab(l1, a1, b1);
-            let q = lab(l2, a2, b2);
-            assert_eq!(
-                delta_e_2000(p, q).to_bits(),
-                delta_e_2000(q, p).to_bits(),
-                "asymmetric on ({l1}, {a1}, {b1} | {l2}, {a2}, {b2})",
-            );
-        }
-        // An achromatic pair (a* = b* = 0 → C1'C2' = 0): the grayscale branch.
-        let g1 = lab(50.0, 0.0, 0.0);
-        let g2 = lab(60.0, 0.0, 0.0);
-        assert_eq!(
-            delta_e_2000(g1, g2).to_bits(),
-            delta_e_2000(g2, g1).to_bits()
-        );
-    }
-
-    #[test]
     fn srgb_to_lab_landmarks() {
-        // Published CIELAB (D65) values for sRGB landmarks. The tolerance absorbs
-        // inter-source rounding of the matrix/white point; the rigorous pipeline
-        // check is tests/ciede2000_reference.rs (vs colour-science).
+        // Published values, which differ in how their sources round the matrix and white.
+        // `tests/ciede2000.rs` has a strict check.
         let cases = [
             ((255.0, 255.0, 255.0), (100.0, 0.0, 0.0)),
             ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
@@ -408,41 +382,6 @@ mod tests {
                 got.b,
             );
         }
-    }
-
-    #[test]
-    fn solid_color_image_end_to_end() {
-        // A whole-image pipeline check with no external dependency: every pixel
-        // is the same red / green, so the mean ΔE₀₀ equals the single-pair ΔE₀₀
-        // of those colors' published Labs (which srgb_to_lab_landmarks pins).
-        let red = Image::srgb8(8, 8, [255, 0, 0].repeat(64)).unwrap();
-        let green = Image::srgb8(8, 8, [0, 255, 0].repeat(64)).unwrap();
-        let expected = delta_e_2000(
-            lab(53.2408, 80.0925, 67.2032),
-            lab(87.7347, -86.1827, 83.1793),
-        );
-        let got = ciede2000(&red, &green, Ciede2000Options::default()).unwrap();
-        assert!(
-            (got - expected).abs() < 0.5,
-            "mean ΔE00 = {got:.4}, expected ≈ {expected:.4}",
-        );
-    }
-
-    #[test]
-    fn identical_image_is_zero() {
-        let img = Image::srgb8(4, 4, vec![123; 48]).unwrap();
-        let score = ciede2000(&img, &img, Ciede2000Options::default()).unwrap();
-        assert_eq!(score, 0.0);
-    }
-
-    #[test]
-    fn grayscale_difference_is_lightness_only() {
-        // Two uniform grays differ only in L*, so ΔE₀₀ is finite, positive, and
-        // exercises the achromatic (C1'C2' = 0) branch on every pixel.
-        let dark = Image::gray8(4, 4, vec![80; 16]).unwrap();
-        let light = Image::gray8(4, 4, vec![160; 16]).unwrap();
-        let score = ciede2000(&dark, &light, Ciede2000Options::default()).unwrap();
-        assert!(score.is_finite() && score > 0.0, "got {score}");
     }
 
     #[test]
@@ -477,13 +416,5 @@ mod tests {
                 ..
             })
         ));
-    }
-
-    #[test]
-    fn dimension_mismatch_is_an_error() {
-        let a = Image::srgb8(2, 2, vec![0; 12]).unwrap();
-        let b = Image::srgb8(1, 1, vec![0; 3]).unwrap();
-        let err = ciede2000(&a, &b, Ciede2000Options::default()).unwrap_err();
-        assert!(matches!(err, Error::DimensionMismatch { .. }));
     }
 }

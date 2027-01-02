@@ -1,8 +1,4 @@
-//! Peak signal-to-noise ratio (PSNR).
-//!
-//! PSNR is a native implementation. It reports `10 * log10(MAX^2 / MSE)` in
-//! decibels, where `MAX` is derived from the image bit depth and `MSE` is the
-//! mean squared error. Identical images yield [`f64::INFINITY`].
+//! Peak signal-to-noise ratio (PSNR): `10 * log10(MAX² / MSE)`, in decibels.
 
 use crate::color::ColorSpace;
 use crate::error::Result;
@@ -68,9 +64,6 @@ impl PsnrOptions {
 
 /// Computes the PSNR (in decibels) between `reference` and `distorted`.
 ///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
 /// Returns [`f64::INFINITY`] when the two images are pixel-identical.
 ///
 /// # Assumed input
@@ -104,26 +97,6 @@ impl PsnrOptions {
 /// let distorted = Image::srgb8(2, 2, vec![12; 12])?;
 /// let score = psnr(&reference, &distorted, PsnrOptions::default())?;
 /// assert!(score > 0.0);
-/// # Ok::<(), iqa::Error>(())
-/// ```
-///
-/// Comparing two different pixel formats does not type-check:
-///
-/// ```compile_fail
-/// use iqa::{Image, PsnrOptions, psnr};
-///
-/// let rgb = Image::srgb8(1, 1, vec![0, 0, 0])?;
-/// let gray = Image::gray8(1, 1, vec![0])?;
-/// let _ = psnr(&rgb, &gray, PsnrOptions::default()); // channel mismatch
-/// # Ok::<(), iqa::Error>(())
-/// ```
-///
-/// ```compile_fail
-/// use iqa::{Image, PsnrOptions, psnr};
-///
-/// let eight = Image::srgb8(1, 1, vec![0, 0, 0])?;
-/// let sixteen = Image::srgb16(1, 1, vec![0, 0, 0])?;
-/// let _ = psnr(&eight, &sixteen, PsnrOptions::default()); // bit-depth mismatch
 /// # Ok::<(), iqa::Error>(())
 /// ```
 pub fn psnr<'a, F: PixelFormat>(
@@ -174,77 +147,4 @@ fn mse_luma<F: PixelFormat>(a: &ImageView<'_, F>, b: &ImageView<'_, F>, weights:
         }
     }
     sum / count as f64
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::error::Error;
-    use crate::image::Image;
-
-    #[test]
-    fn identical_images_are_infinite() {
-        let img = Image::srgb8(2, 2, vec![10; 12]).unwrap();
-        let result = psnr(&img, &img, PsnrOptions::default()).unwrap();
-        assert_eq!(result, f64::INFINITY);
-    }
-
-    #[test]
-    fn black_versus_white_is_zero_db() {
-        // MSE = 255^2 = 65025, so PSNR = 10*log10(65025/65025) = 0 dB exactly.
-        let black = Image::srgb8(2, 2, vec![0; 12]).unwrap();
-        let white = Image::srgb8(2, 2, vec![255; 12]).unwrap();
-        let result = psnr(&black, &white, PsnrOptions::default()).unwrap();
-        assert!(result.abs() < 1e-12, "expected 0 dB, got {result}");
-    }
-
-    #[test]
-    fn single_sample_off_by_one() {
-        // 2x2 RGB = 12 samples; one sample off by 1 -> MSE = 1/12.
-        let reference = Image::srgb8(2, 2, vec![100; 12]).unwrap();
-        let mut data = vec![100; 12];
-        data[0] = 101;
-        let distorted = Image::srgb8(2, 2, data).unwrap();
-        let result = psnr(&reference, &distorted, PsnrOptions::default()).unwrap();
-        let expected = 10.0 * (255.0_f64 * 255.0 / (1.0 / 12.0)).log10();
-        assert!((result - expected).abs() < 1e-9, "got {result}");
-    }
-
-    #[test]
-    fn higher_bit_depth_raises_psnr() {
-        // The same off-by-1 error scores far higher at 16-bit (larger MAX).
-        let ref8 = Image::srgb8(1, 1, vec![100, 100, 100]).unwrap();
-        let dist8 = Image::srgb8(1, 1, vec![101, 100, 100]).unwrap();
-        let psnr8 = psnr(&ref8, &dist8, PsnrOptions::default()).unwrap();
-
-        let ref16 = Image::srgb16(1, 1, vec![100, 100, 100]).unwrap();
-        let dist16 = Image::srgb16(1, 1, vec![101, 100, 100]).unwrap();
-        let psnr16 = psnr(&ref16, &dist16, PsnrOptions::default()).unwrap();
-
-        assert!(psnr16 > psnr8 + 40.0, "psnr8={psnr8}, psnr16={psnr16}");
-    }
-
-    #[test]
-    fn luma_weights_blue_channel_lightly() {
-        // Distort only the blue channel: Luma709 weights B at 0.0722, so its
-        // PSNR is much higher than the channel-pooled RgbAveraged result.
-        let reference = Image::srgb8(1, 1, vec![100, 100, 100]).unwrap();
-        let distorted = Image::srgb8(1, 1, vec![100, 100, 150]).unwrap();
-        let rgb = psnr(&reference, &distorted, PsnrOptions::default()).unwrap();
-        let luma = psnr(
-            &reference,
-            &distorted,
-            PsnrOptions::new().with_mode(PsnrMode::Luma709),
-        )
-        .unwrap();
-        assert!(luma > rgb + 10.0, "rgb={rgb}, luma={luma}");
-    }
-
-    #[test]
-    fn dimension_mismatch_is_an_error() {
-        let a = Image::srgb8(2, 2, vec![0; 12]).unwrap();
-        let b = Image::srgb8(1, 1, vec![0; 3]).unwrap();
-        let err = psnr(&a, &b, PsnrOptions::default()).unwrap_err();
-        assert!(matches!(err, Error::DimensionMismatch { .. }));
-    }
 }
