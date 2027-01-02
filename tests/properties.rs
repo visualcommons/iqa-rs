@@ -3,6 +3,19 @@
 //! [`scores`] draws the size, the content, the color, and the pixel format, and shrinks a
 //! failure to a small one. `PROPTEST_CASES=10000 cargo test --test properties` looks longer.
 
+// Without a metric there is nothing to check. The others enable `ssim`.
+#![cfg(any(
+    feature = "psnr",
+    feature = "ssim",
+    feature = "iw-ssim",
+    feature = "psnr-hvs-m",
+    feature = "ciede2000",
+    feature = "delta-e-itp",
+    feature = "cvvdp",
+    feature = "ssimulacra2",
+    feature = "butteraugli",
+))]
+
 mod common;
 
 use common::{Content, FromU8, Metric, adobe_rgb, lit, prophoto_rgb, random_pair};

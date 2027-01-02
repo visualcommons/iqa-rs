@@ -1,6 +1,9 @@
 //! The metrics that work on windows keep a few rows, so their memory does not grow with the
 //! height, and PU21-PSNR needs none.
 
+// The metrics below enable it.
+#![cfg(feature = "ssim")]
+
 mod common;
 #[path = "../benches/peak_heap/mod.rs"]
 mod peak_heap;
@@ -9,7 +12,6 @@ use common::{Content, Metric, lit};
 use iqa::{ColorSpace, Gray8};
 use peak_heap::peak_heap;
 
-#[allow(dead_code)]
 fn bytes(metric: Metric, height: u32) -> usize {
     let base = Content::gradient(192, height);
     let [a, b] = [&base, &base.with_noise(1, 20.0)]
@@ -22,7 +24,6 @@ fn bytes(metric: Metric, height: u32) -> usize {
 #[test]
 fn memory_does_not_grow_with_the_height() {
     let metrics: &[Metric] = &[
-        #[cfg(feature = "ssim")]
         Metric::Ssim(iqa::SsimMode::RgbAveraged),
         #[cfg(feature = "ms-ssim")]
         Metric::MsSsim(iqa::SsimMode::RgbAveraged),
