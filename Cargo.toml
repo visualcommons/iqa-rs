@@ -3,11 +3,9 @@ members = ["crates/iqa-cli"]
 resolver = "2"
 
 [workspace.package]
-# Single version shared by the `iqa` library and the `iqa-cli` binary; release-plz
-# bumps both crates together (see release-plz.toml).
+# The version of both crates, which release-plz bumps.
 version = "1.2.1"
-# Minimum supported Rust version, declared once for every crate. The MSRV job in
-# .github/workflows/ci.yml reads this line and tests the workspace on it.
+# The MSRV job in .github/workflows/ci.yml reads this line.
 rust-version = "1.92"
 
 [package]
@@ -15,9 +13,8 @@ name = "iqa"
 version.workspace = true
 edition = "2024"
 description = "A single, ergonomic API over the patchwork of visual quality assessment metrics in the Rust ecosystem."
-# Does not cover third-party code. That includes the opt-in features `psnr-hvs-m`,
-# whose license restricts commercial use, and `iw-ssim`, whose original has none. Tools that read only this field cannot
-# tell, so the README and THIRD-PARTY-NOTICES.md have to say it.
+# Does not cover third-party code, such as the features `psnr-hvs-m` and `iw-ssim`. See
+# THIRD-PARTY-NOTICES.md.
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/visualcommons/iqa-rs"
 keywords = ["iqa", "image-quality", "ssim", "psnr", "metrics"]
@@ -26,16 +23,10 @@ readme = "README.md"
 documentation = "https://docs.rs/iqa"
 rust-version.workspace = true
 build = "build.rs"
-# Build-uniqueness key for the shared native archive (libjxl subset + Highway +
-# lcms2) that `ssimulacra2` and `butteraugli` both link.
+# The C++ of `ssimulacra2` and `butteraugli`.
 links = "iqa_native"
-# The vendored submodules ship far more than build.rs compiles (tests, docs, IDE
-# projects, autotools, scatterplot images). Unpruned, the package is 22.8 MiB /
-# 10.0 MiB compressed — just over crates.io's 10 MiB limit, so publishing 413s.
-# Drop everything that isn't a source/header the native build actually consumes:
-# lcms2 needs only `include/` + `src/`, highway only `hwy/`, ssimulacra2 only
-# `src/`. The verify build (default features) compiles all of it, so an
-# over-exclusion fails `cargo package` rather than shipping a broken crate.
+# What the native build does not need. With it, the package exceeds the 10 MiB that
+# crates.io accepts. `cargo package` fails if this leaves out too much.
 exclude = [
     "third_party/lcms2/testbed",
     "third_party/lcms2/plugins",
@@ -49,70 +40,39 @@ exclude = [
     "third_party/highway/docs",
     "third_party/highway/debian",
     "third_party/ssimulacra2/*.svg",
-    # Reference papers (e.g. references/IWSSIM.pdf) are repo documentation, not
-    # part of the crate; keep the multi-MB binaries out of the published package.
     "references/*.pdf",
 ]
 
 [features]
-# Every metric under a permissive license is enabled by default for convenience.
-# Depend on iqa with `default-features = false` and opt into exactly the metrics
-# you need to keep the build pure-Rust (see the README).
 default = ["full", "vendored-lcms2"]
 full = ["psnr", "ssim", "dssim", "ms-ssim", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli"]
 psnr = []
 ssim = []
-# PSNR-HVS-M (Ponomarenko et al. 2007): DCT-domain PSNR with a contrast-
-# sensitivity function and between-coefficient contrast masking. Pure Rust.
-# Not in `default` or `full`: it is a port of code that may not be the basis of a
-# commercial product without its authors' permission (see THIRD-PARTY-NOTICES.md).
-# No other feature may enable it.
-psnr-hvs-m = []
-# CIEDE2000 (Sharma et al. 2005): mean perceptual color difference (ΔE₀₀) over
-# sRGB→CIELAB (D65). Pure Rust.
 ciede2000 = []
-# ΔE ITP (ITU-R BT.2124-0): mean color difference from absolute display light, for
-# HDR and SDR. Pure Rust.
 delta-e-itp = []
-# PU21-PSNR and PU21-SSIM (Mantiuk & Azimi 2021): PSNR and SSIM of absolute display
-# light in a perceptually uniform encoding, for HDR and SDR. Pure Rust; SSIM is that of
-# `ssim`, which it therefore enables.
 pu21 = ["ssim"]
-# CVVDP (ColorVideoVDP, Mantiuk et al. 2024) for still images: visible differences on a
-# given display, in JOD, for HDR and SDR. Pure Rust.
 cvvdp = []
-# Structural dissimilarity, `(1 - SSIM) / 2`. Pure Rust; a thin transform over
-# `ssim`, which it therefore enables.
 dssim = ["ssim"]
-# Multi-scale SSIM (Wang/Simoncelli/Bovik 2003). Pure Rust; evaluates `ssim`'s
-# per-window machinery over an image pyramid, so it enables `ssim`.
 ms-ssim = ["ssim"]
-# Information content weighted SSIM (Wang & Li 2011). Pure Rust; a Laplacian-
-# pyramid extension of MS-SSIM that pools `ssim`'s contrast-structure maps by a
-# Gaussian-Scale-Mixture information weight, so it enables `ssim`.
-# Not in `default` or `full`: part of it is a port of code that its authors publish
-# without a license (see THIRD-PARTY-NOTICES.md). No other feature may enable it.
-iw-ssim = ["ssim"]
 ssimulacra2 = ["dep:cc"]
-# Butteraugli, also bound to vendored libjxl C++; shares the native build (and
-# therefore the lcms2 backend) with `ssimulacra2`.
 butteraugli = ["dep:cc"]
-# lcms2 backend for the C++ metrics' color management; they need at least one.
-# `vendored-lcms2` builds the library from the `third_party/lcms2` submodule
-# (default, no system dependency); `system-lcms2` links a system lcms2 via
-# pkg-config instead, and wins when both are enabled.
+
+# Ports of code whose licenses do not permit every use (see THIRD-PARTY-NOTICES.md). No
+# other feature may enable them, `full` included.
+psnr-hvs-m = []
+iw-ssim = ["ssim"]
+
+# The lcms2 of the C++ metrics, which need one of these: that of `third_party/lcms2`, or the
+# one pkg-config finds, which wins if both are enabled.
 vendored-lcms2 = []
 system-lcms2 = ["dep:pkg-config"]
+
 # Conversions from the types of `gamut-core` 4.x. The major version is in the name
 # because these types are in the public API: a later major gets a feature of its own.
 gamut-core-4 = ["dep:gamut-core"]
 
 [workspace.dependencies]
-# Single source of truth for the `iqa` dependency requirement that `iqa-cli`
-# publishes against. Keep this version in step with `workspace.package.version`
-# above so a release only touches this file (`iqa-cli` inherits via
-# `iqa = { workspace = true }`). The `path` resolves to the root `iqa` crate for
-# local/workspace builds; the `version` is what crates.io publishes against.
+# What `iqa-cli` depends on. Keep the version that of `workspace.package`.
 iqa = { path = ".", version = "1.2.1" }
 
 [dependencies]
@@ -141,20 +101,10 @@ harness = false
 required-features = ["ssim", "ms-ssim", "iw-ssim"]
 
 [package.metadata.docs.rs]
-# Document every metric (including the C++ ones and the opt-in `psnr-hvs-m`) on
-# docs.rs, and the conversions from `gamut-core`. `all-features` would select the system lcms2; name the metric set
-# explicitly and pin the vendored backend so docs.rs needs no system library (the
-# vendored C++ ships in the published crate).
+# Everything but `system-lcms2`, which `all-features` would select.
 features = ["psnr", "ssim", "dssim", "ms-ssim", "iw-ssim", "psnr-hvs-m", "ciede2000", "delta-e-itp", "pu21", "cvvdp", "ssimulacra2", "butteraugli", "vendored-lcms2", "gamut-core-4"]
 
-# Line tables only for workspace crates and no debug info for Rust dependencies,
-# so Rust debug info does not pile up in `target/` under fast iteration. (The
-# vendored C++ that build.rs compiles still gets cc's full `-g`, because cargo
-# only tells it whether debug info is on.) Workspace backtraces keep file:line;
-# dependency frames keep symbol names but lose file:line. `cargo test` inherits
-# both settings. For full debug info, use `CARGO_PROFILE_DEV_DEBUG=2`
-# (workspace) and `cargo --config 'profile.dev.package."*".debug=2' ...`
-# (dependencies).
+# Keeps `target/` small, and the lines in backtraces.
 [profile.dev]
 debug = "line-tables-only"
 
