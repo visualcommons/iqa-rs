@@ -200,7 +200,7 @@ fn iwssim_of_signal<F: PixelFormat>(
             BandPool::new(pyr_ref.band(s), pyr_ref.parent(s), model, c1, c2)
         })
         .collect();
-    let mut residual = ResidualPool::new(pyr_ref.band(nsc - 1), c1, c2);
+    let mut residual = ResidualPool::new(&pyr_ref.residual, c1, c2);
     for y in 0..height {
         read_row(&reference, y, &mut row);
         pyr_ref.push(&row);
@@ -209,7 +209,7 @@ fn iwssim_of_signal<F: PixelFormat>(
         for (s, pool) in pools.iter_mut().enumerate() {
             pool.advance(pyr_ref.band(s), pyr_dist.band(s), pyr_ref.parent(s));
         }
-        residual.advance(pyr_ref.band(nsc - 1), pyr_dist.band(nsc - 1));
+        residual.advance(&pyr_ref.residual, &pyr_dist.residual);
     }
 
     let means = pools.iter().map(|pool| pool.mean.get());
