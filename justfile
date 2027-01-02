@@ -20,7 +20,7 @@ lint:
 lint-fix:
     cargo clippy --fix --features psnr-hvs-m,iw-ssim --allow-dirty --allow-staged
 
-# Run the test suite. The examples in README.md and MIGRATION.md need `gamut-core-4`.
+# Run the test suite
 test:
     cargo test --features psnr-hvs-m,iw-ssim,gamut-core-4
 
