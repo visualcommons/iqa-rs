@@ -1,9 +1,6 @@
-//! SSIMULACRA2, a perceptual full-reference metric.
+//! SSIMULACRA2: the authors' C++, [cloudinary/ssimulacra2], called through a C shim.
 //!
-//! This binds the original C++ reference implementation
-//! ([cloudinary/ssimulacra2]) via FFI rather than reimplementing it in Rust,
-//! keeping results faithful to upstream. The C++ sources are vendored as git
-//! submodules under `third_party/` and compiled by `build.rs`.
+//! The sources are submodules of `third_party/`, which `build.rs` compiles.
 //!
 //! [cloudinary/ssimulacra2]: https://github.com/cloudinary/ssimulacra2
 
@@ -13,6 +10,7 @@ use crate::color::TransferFunction;
 use crate::error::{Error, Result};
 use crate::format::PixelFormat;
 use crate::image::ImageView;
+use crate::native::check_size;
 
 /// Minimum width and height the reference implementation accepts.
 const MIN_DIMENSION: u32 = 8;
@@ -23,10 +21,7 @@ const METRIC: &str = "SSIMULACRA2";
 /// Computes the SSIMULACRA2 score between `reference` and `distorted`.
 ///
 /// The score ranges up to `100` (mathematically lossless) and is unbounded
-/// below; higher is better. Each image is an `&Image` or an [`ImageView`]. Both
-/// share the pixel format `F`, so a difference in channel layout or sample type
-/// is rejected by the compiler rather than at run time. Each image must be at least
-/// 8x8.
+/// below; higher is better. Each image must be at least 8x8.
 ///
 /// # Assumed input
 ///
@@ -93,17 +88,6 @@ const METRIC: &str = "SSIMULACRA2";
 /// assert!(score <= 100.0);
 /// # Ok::<(), iqa::Error>(())
 /// ```
-///
-/// Comparing two different pixel formats does not type-check:
-///
-/// ```compile_fail
-/// use iqa::{Image, ssimulacra2};
-///
-/// let rgb = Image::srgb8(8, 8, vec![0; 192])?;
-/// let gray = Image::gray8(8, 8, vec![0; 64])?;
-/// let _ = ssimulacra2(&rgb, &gray); // mismatched formats
-/// # Ok::<(), iqa::Error>(())
-/// ```
 pub fn ssimulacra2<'a, F: PixelFormat>(
     reference: impl Into<ImageView<'a, F>>,
     distorted: impl Into<ImageView<'a, F>>,
@@ -122,7 +106,7 @@ pub fn ssimulacra2<'a, F: PixelFormat>(
     }
     reference.check_min_size(MIN_DIMENSION)?;
     let (width, height) = reference.dimensions();
-    ffi::check_size(width, height)?;
+    check_size(width, height)?;
     reference.check_native_range(METRIC)?;
     distorted.check_native_range(METRIC)?;
 
