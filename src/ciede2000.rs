@@ -1,46 +1,20 @@
-//! CIEDE2000 (ΔE₀₀) color difference — a native implementation.
+//! CIEDE2000 (ΔE₀₀): the mean over the pixels of the CIE's color difference.
 //!
-//! CIEDE2000 is the CIE's perceptual color-difference formula (Sharma, Wu &
-//! Dalal 2005; CIE 142-2001). It is defined on pairs of CIELAB colors. This
-//! metric converts each pixel to CIELAB under the D65 white point, computes the
-//! per-pixel ΔE₀₀ with the reference parametric factors `kL = kC = kH = 1`, and
-//! pools the per-pixel differences by their arithmetic mean. The result is a distance: identical images score `0.0` and
-//! larger values mean a larger color difference, so **lower is better**.
-//!
-//! Grayscale input is treated as a neutral color (`a* = b* = 0`), so its score
-//! reduces to a lightness difference.
-//!
-//! The formula and every edge case (the achromatic hue branch, the hue-angle
-//! and mean-hue wraps, the signed hue difference, and the blue-region rotation
-//! term) follow `references/CIEDE2000.md`. The implementation is verified two
-//! ways: the Sharma–Wu–Dalal supplemental test set is reproduced to four
-//! decimals by the inline tests, and the full pipeline from pixels is
-//! cross-validated against the `colour-science` reference in
-//! `tests/ciede2000_reference.rs`.
+//! "Eq." in this file is an equation of Sharma, Wu & Dalal, *"The CIEDE2000
+//! Color-Difference Formula: Implementation Notes, Supplementary Test Data, and
+//! Mathematical Observations"*, Color Research & Application 30(1), 2005:
+//! <https://hajim.rochester.edu/ece/sites/gsharma/ciede2000/ciede2000noteCRNA.pdf>.
 
 use crate::color::{ColorSpace, Curve, Matrix, Primaries, apply};
 use crate::error::{Error, Result};
 use crate::format::PixelFormat;
 use crate::image::ImageView;
 
-// --- CIEDE2000 constants (references/CIEDE2000.md §0, §1, §4) ---------------
-
-/// Lightness parametric factor under CIE reference viewing conditions.
-const K_L: f64 = 1.0;
-/// Chroma parametric factor under CIE reference viewing conditions.
-const K_C: f64 = 1.0;
-/// Hue parametric factor under CIE reference viewing conditions.
-const K_H: f64 = 1.0;
-
-/// `25_f64.powi(7)`, the constant inside `G` (§1.3) and `R_C` (§4.3). `25^7` is
-/// `6_103_515_625`, exactly representable in `f64`. Spelled as a literal because
-/// `powi` is not a `const fn`.
+/// `25^7`, in eq. 4 and 17.
 const POW25_7: f64 = 6_103_515_625.0;
 
 /// The metric's name in errors.
 const METRIC: &str = "CIEDE2000";
-
-// --- linear sRGB → CIE XYZ and CIELAB (D65) ---------------------------------
 
 /// Linear sRGB (D65) → CIE XYZ. Rows yield `X, Y, Z` from `(R, G, B)`; the
 /// high-precision sRGB matrix (its row sums are the D65 white below). Other
@@ -58,9 +32,9 @@ const SRGB_WHITE: [f64; 3] = [0.950_47, 1.0, 1.088_83];
 const LAB_DELTA: f64 = 6.0 / 29.0;
 /// `δ³`: below this `t`, `f(t)` uses its linear branch.
 const LAB_T_THRESHOLD: f64 = LAB_DELTA * LAB_DELTA * LAB_DELTA;
-/// `1 / (3 δ²)`: slope of the linear branch (equals the spec's rounded `7.787`).
+/// `1 / (3 δ²)`: slope of the linear branch.
 const LAB_LINEAR_SLOPE: f64 = 1.0 / (3.0 * LAB_DELTA * LAB_DELTA);
-/// `4/29`: intercept of the linear branch (equals the spec's `16/116`).
+/// `4/29`: intercept of the linear branch.
 const LAB_LINEAR_OFFSET: f64 = 4.0 / 29.0;
 
 /// A CIELAB triple `(L*, a*, b*)` under some white point.
@@ -71,9 +45,8 @@ struct Lab {
     b: f64,
 }
 
-/// Adjusted hue angle in degrees, mapped to `[0, 360)` (§1.6). The hue is
-/// **defined to be 0** when `a' = b' = 0` (edge case 1), since `atan2(0, 0)` is
-/// implementation-defined.
+/// Adjusted hue angle in degrees, mapped to `[0, 360)` (eq. 7), and 0 for a
+/// neutral color.
 fn hue_deg(a_prime: f64, b: f64) -> f64 {
     if a_prime == 0.0 && b == 0.0 {
         0.0
@@ -86,14 +59,8 @@ fn hue_deg(a_prime: f64, b: f64) -> f64 {
     }
 }
 
-/// CIEDE2000 color difference ΔE₀₀ between two CIELAB samples
-/// (`kL = kC = kH = 1`).
-///
-/// The combination in §5 is written so the result is **bit-identical under
-/// input swap**: the lightness/chroma/hue terms are squared (never `abs`-ed) so
-/// their sign drops out, the rotation term is a single three-factor product so
-/// the two sign flips cancel exactly, and every mean-derived weight is itself
-/// swap-invariant. The property suite checks this with a `to_bits()` comparison.
+/// ΔE₀₀ of two colors, with `kL = kC = kH = 1`. Swapping them does not change a single
+/// bit.
 fn delta_e_2000(lab1: Lab, lab2: Lab) -> f64 {
     let Lab {
         l: l1,
@@ -106,7 +73,7 @@ fn delta_e_2000(lab1: Lab, lab2: Lab) -> f64 {
         b: b2,
     } = lab2;
 
-    // §1 — adjusted chroma C'_i and adjusted hue h'_i.
+    // Eq. 2 to 7: adjusted chroma C' and hue h'.
     let c1_ab = (a1 * a1 + b1 * b1).sqrt();
     let c2_ab = (a2 * a2 + b2 * b2).sqrt();
     let c_bar_ab = (c1_ab + c2_ab) / 2.0;
@@ -120,10 +87,10 @@ fn delta_e_2000(lab1: Lab, lab2: Lab) -> f64 {
     let h1p = hue_deg(a1p, b1);
     let h2p = hue_deg(a2p, b2);
 
-    // §2 — signed differences ΔL', ΔC', Δh', ΔH'.
+    // Eq. 8 to 11: signed differences ΔL', ΔC', Δh', ΔH'.
     let delta_l = l2 - l1;
     let delta_c = c2p - c1p;
-    let c1c2 = c1p * c2p; // achromatic guard: zero when either sample is neutral.
+    let c1c2 = c1p * c2p; // Zero if either color is neutral.
 
     let dh = h2p - h1p;
     let delta_h_small = if c1c2 == 0.0 {
@@ -137,14 +104,14 @@ fn delta_e_2000(lab1: Lab, lab2: Lab) -> f64 {
     };
     let delta_h_big = 2.0 * c1c2.sqrt() * (delta_h_small / 2.0).to_radians().sin();
 
-    // §3 — means L̄', C̄', h̄'.
+    // Eq. 12 to 14: means L̄', C̄', h̄'.
     let l_bar = (l1 + l2) / 2.0;
     let c_bar = (c1p + c2p) / 2.0;
 
     let h_sum = h1p + h2p;
     let h_diff_abs = (h1p - h2p).abs();
     let h_bar = if c1c2 == 0.0 {
-        h_sum // achromatic: pass the meaningful hue through (not s/2).
+        h_sum // The hue of the color that has one, not half of it.
     } else if h_diff_abs <= 180.0 {
         h_sum / 2.0
     } else if h_sum < 360.0 {
@@ -153,7 +120,7 @@ fn delta_e_2000(lab1: Lab, lab2: Lab) -> f64 {
         (h_sum - 360.0) / 2.0
     };
 
-    // §4 — weighting functions (every trig argument is in degrees).
+    // Eq. 15 to 21: weights.
     let t = 1.0 - 0.17 * (h_bar - 30.0).to_radians().cos()
         + 0.24 * (2.0 * h_bar).to_radians().cos()
         + 0.32 * (3.0 * h_bar + 6.0).to_radians().cos()
@@ -167,10 +134,10 @@ fn delta_e_2000(lab1: Lab, lab2: Lab) -> f64 {
     let s_h = 1.0 + 0.015 * c_bar * t;
     let r_t = -((2.0 * delta_theta).to_radians().sin()) * r_c;
 
-    // §5 — ΔE₀₀.
-    let term_l = delta_l / (K_L * s_l);
-    let term_c = delta_c / (K_C * s_c);
-    let term_h = delta_h_big / (K_H * s_h);
+    // Eq. 22.
+    let term_l = delta_l / s_l;
+    let term_c = delta_c / s_c;
+    let term_h = delta_h_big / s_h;
     (term_l * term_l + term_c * term_c + term_h * term_h + r_t * term_c * term_h).sqrt()
 }
 
