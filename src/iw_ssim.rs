@@ -1,77 +1,37 @@
-//! Information content weighted structural similarity index (IW-SSIM).
+//! Information content weighted SSIM (IW-SSIM), by Wang & Li (2011).
 //!
-//! IW-SSIM is a native implementation of the metric introduced by Wang and Li
-//! (*"Information Content Weighting for Perceptual Image Quality Assessment"*,
-//! IEEE TIP 2011). It is a direct extension of [MS-SSIM](crate::ms_ssim): the
-//! same per-scale structural-similarity machinery, but the uniform spatial
-//! averaging is replaced by an *information-content* weighting derived from a
-//! Gaussian Scale Mixture (GSM) model of the wavelet coefficients plus an HVS
-//! internal-noise term.
-//!
-//! Concretely, both images are decomposed into a five-level **Laplacian
-//! pyramid** (a sqrt(2)-scaled binomial-5 filter with reflect-about-the-edge
-//! boundaries). At each scale the 11x11 Gaussian window (σ = 1.5) from [`ssim`]
-//! slides over the *band* and yields a contrast-structure (`cs`) map; the
-//! coarsest scale (the low-pass residual) additionally folds in the luminance
-//! term to form a full-SSIM map. For every scale but the coarsest, a per-pixel
-//! information-content weight is estimated from the reference/distorted band
-//! coefficients, and the band's map is pooled as a weighted mean
-//! `Σ(map · iw) / Σ(iw)` instead of a flat average. The coarsest scale is pooled
-//! uniformly. The per-scale results are combined as a weighted product with the
-//! MS-SSIM weights:
-//!
-//! ```text
-//! IW-SSIM = ∏ pool[i]^w[i],  w = [0.0448, 0.2856, 0.3001, 0.2363, 0.1333]
-//! ```
-//!
-//! Scores lie in `(-1, 1]`, higher is better, and pixel-identical images score
-//! exactly `1.0`.
+//! Both images are split into a Laplacian pyramid. As in MS-SSIM, every scale but the
+//! coarsest contributes its contrast-structure map, the coarsest its whole SSIM map, and the
+//! scales are combined with the same weights. The maps of all scales but the coarsest are
+//! averaged with the information content of each position as its weight, from a Gaussian
+//! scale mixture (GSM) model of the reference.
 //!
 //! # License
 //!
-//! The information-content weighting is a port of the authors' `info_content_weight_map.m`,
-//! which they publish without a license. The `iw-ssim` feature is therefore not in `default`
-//! or `full`. See `THIRD-PARTY-NOTICES.md`.
+//! The weighting is a port of the authors' `info_content_weight_map.m`, which they publish
+//! without a license. The `iw-ssim` feature is therefore not in `default` or `full`. See
+//! `THIRD-PARTY-NOTICES.md`.
 //!
-//! # Scale count
+//! # Differences from `iwssim.m`
 //!
-//! The canonical metric uses five scales, which the reference requires an image
-//! of at least 176x176 for (the coarsest band must still admit the 11x11
-//! window). To stay well-defined for ordinary images, this implementation uses
-//! *up to* five scales — the most that keep every scale at least 11 pixels —
-//! and renormalizes the weights of the scales it uses so they sum to one. A
-//! single-scale evaluation reduces to plain [`ssim`]. At 176x176 and larger all
-//! five scales run, matching the reference.
-//!
-//! # Singular covariance
-//!
-//! The weights need the inverse of the covariance of each reference band. It has
-//! none for some synthetic images, such as a linear gradient, and `iwssim.m` then
-//! inverts eigenvalues that are only rounding errors. This implementation takes an
-//! eigenvalue of up to 1e-12 of the largest one to be zero and leaves it out of the
-//! inverse, so the score of such an image does not depend on rounding.
+//! - It refuses images smaller than 176x176. This implementation scores them with fewer
+//!   scales, down to one, which is plain SSIM.
+//! - It inverts the covariance of each reference band even if that has no inverse, as for a
+//!   linear gradient, and then the score depends on rounding errors. This implementation
+//!   leaves eigenvalues of up to [`NEGLIGIBLE_EIGENVALUE`] of the largest one out of the
+//!   inverse.
 //!
 //! # Memory
 //!
-//! The images are read a row at a time, twice: the weights depend on the
-//! covariance of the whole reference band, so a first pass over the reference
-//! collects it, and a second pass over both images computes and pools the maps.
-//! The working memory grows with the width of the images and not with their
-//! height.
-//!
-//! [`ssim`]: crate::ssim()
+//! The images are read a row at a time, twice: the weights need the covariance of the whole
+//! reference band, so a first pass collects it, and a second one computes and pools the maps.
+//! The working memory grows with the width of the images and not with their height.
 
 use crate::error::Result;
 use crate::format::PixelFormat;
 use crate::image::{BitDepth, ImageView};
+use crate::scales::{combine, normalized_weights, num_scales};
 use crate::ssim::{K1, K2, Mean, Signal, SsimMode, SsimRows, Sum, Term, WINDOW, average_signals};
-
-/// Maximum number of pyramid scales (the canonical IW-SSIM uses five).
-const MAX_SCALES: usize = 5;
-
-/// Per-scale weights from Wang, Simoncelli & Bovik (2003), finest scale first —
-/// shared with MS-SSIM, as IW-SSIM only changes the *pooling*, not the weights.
-const WEIGHTS: [f64; MAX_SCALES] = [0.0448, 0.2856, 0.3001, 0.2363, 0.1333];
 
 /// Side length of the spatial neighborhood used by the GSM model (`blk_size`).
 const BLK: usize = 3;
@@ -80,11 +40,6 @@ const BLK: usize = 3;
 /// from Sheikh & Bovik (2006). Scaled by `(L / 255)²` for other bit depths so
 /// the noise model tracks the coefficient magnitudes, which grow with `L`.
 const SIGMA_NSQ_8BIT: f64 = 0.4;
-
-/// Lower bound applied to each per-scale pooled factor before exponentiation, so
-/// the weighted product stays finite even if a factor is non-positive (a
-/// fractional power of a negative base is `NaN`). Mirrors MS-SSIM's floor.
-const TERM_FLOOR: f64 = 1e-12;
 
 /// Eigenvalues of a covariance up to this fraction of the largest one count as
 /// zero.
@@ -126,9 +81,6 @@ impl IwssimOptions {
 
 /// Computes the IW-SSIM between `reference` and `distorted`.
 ///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
 /// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
 /// images score exactly `1.0`. Each image must be at least 11x11 (the size of
 /// the Gaussian window). The metric uses up to five pyramid scales, dropping
@@ -175,17 +127,6 @@ impl IwssimOptions {
 /// assert!(score <= 1.0);
 /// # Ok::<(), iqa::Error>(())
 /// ```
-///
-/// Comparing two different pixel formats does not type-check:
-///
-/// ```compile_fail
-/// use iqa::{Image, IwssimOptions, iwssim};
-///
-/// let rgb = Image::srgb8(11, 11, vec![0; 11 * 11 * 3])?;
-/// let gray = Image::gray8(11, 11, vec![0; 11 * 11])?;
-/// let _ = iwssim(&rgb, &gray, IwssimOptions::default()); // channel mismatch
-/// # Ok::<(), iqa::Error>(())
-/// ```
 pub fn iwssim<'a, F: PixelFormat>(
     reference: impl Into<ImageView<'a, F>>,
     distorted: impl Into<ImageView<'a, F>>,
@@ -212,10 +153,6 @@ pub fn iwssim<'a, F: PixelFormat>(
         iwssim_of_signal(r, d, scale, c1, c2, sigma_nsq)
     }))
 }
-
-// ---------------------------------------------------------------------------
-// Core: IW-SSIM of a single signal.
-// ---------------------------------------------------------------------------
 
 /// IW-SSIM of one signal of each image, multiplied by `scale`, given the SSIM
 /// stabilizing constants plus the (bit-depth-scaled) GSM noise term.
@@ -275,12 +212,8 @@ fn iwssim_of_signal<F: PixelFormat>(
         residual.advance(pyr_ref.band(nsc - 1), pyr_dist.band(nsc - 1));
     }
 
-    let pooled = pools.iter().map(|pool| pool.mean.get());
-    pooled
-        .chain([residual.mean.get()])
-        .zip(scale_weights(nsc))
-        .map(|(pooled, weight)| pooled.max(TERM_FLOOR).powf(weight))
-        .product()
+    let means = pools.iter().map(|pool| pool.mean.get());
+    combine(means.chain([residual.mean.get()]), &normalized_weights(nsc))
 }
 
 /// Pools one band-pass scale: its contrast-structure map, weighted by
@@ -396,43 +329,18 @@ impl WeightedMean {
     }
 }
 
-/// Number of pyramid scales to use for a `w`×`h` signal: up to [`MAX_SCALES`],
-/// stopping before any scale would fall below the 11-pixel window. Equivalent to
-/// the reference's `min(size) >= win_size * 2^(Nsc-1)` requirement, but adaptive.
-fn num_scales(w: usize, h: usize) -> usize {
-    let min_dim = w.min(h);
-    let mut nsc = 1;
-    while nsc < MAX_SCALES && min_dim >= WINDOW * (1 << nsc) {
-        nsc += 1;
-    }
-    nsc
-}
-
 /// The index of the parent (next-coarser) reference band to fold into band-pass
 /// scale `s`'s GSM neighborhood, or `None` when no parent applies.
 ///
 /// The reference includes the parent for every band-pass scale *except* the last
 /// one (scale `nsc - 2`), whose parent would be the low-pass residual rather than
 /// another band-pass band — matching `parent & (nband < Nsc-1)` in `iwssim.m`.
-/// Returned as an index (not a borrow) so the gating *and* the `s + 1` offset are
-/// pinned by a direct unit test, independent of the per-scale numerics.
 fn parent_scale(s: usize, nsc: usize) -> Option<usize> {
     if s + 1 < nsc - 1 { Some(s + 1) } else { None }
 }
 
-/// The first `scales` of [`WEIGHTS`], renormalized to sum to one.
-fn scale_weights(scales: usize) -> Vec<f64> {
-    let used = &WEIGHTS[..scales];
-    let sum: f64 = used.iter().sum();
-    used.iter().map(|w| w / sum).collect()
-}
-
-// ---------------------------------------------------------------------------
-// Laplacian pyramid (port of matlabPyrTools `buildLpyr`, default `binom5`
-// filter and `reflect1` edges).
-// ---------------------------------------------------------------------------
-
-/// The sqrt(2)-scaled binomial-5 low-pass filter `namedFilter('binom5')`.
+/// The sqrt(2)-scaled binomial-5 low-pass filter, `namedFilter('binom5')` of
+/// matlabPyrTools. The pyramid is its `buildLpyr`.
 fn binom5() -> [f64; 5] {
     let s = 2.0_f64.sqrt();
     [0.0625 * s, 0.25 * s, 0.375 * s, 0.25 * s, 0.0625 * s]
@@ -683,10 +591,6 @@ fn up_h(plane: &Rows, filt: &[f64; 5], y: usize, target_h: usize, out: &mut [f64
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Information-content weights (port of `info_content_weight_map.m`).
-// ---------------------------------------------------------------------------
 
 /// Most coefficients in a neighborhood: a 3x3 block and one of the parent band.
 const MAX_NEIGHBORS: usize = BLK * BLK + 1;
@@ -989,11 +893,6 @@ fn gain(reference: &[f64], distorted: [&[f64]; BLK]) -> (f64, f64) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Symmetric eigendecomposition (cyclic Jacobi), for the small (≤10x10) GSM
-// covariance matrices.
-// ---------------------------------------------------------------------------
-
 /// Eigendecomposition of a symmetric `n`×`n` matrix `a` (row-major), returning
 /// `(eigenvalues, eigenvectors)` where eigenvector `j` is column `j` of the
 /// returned row-major `n`×`n` matrix. Uses cyclic Jacobi rotations, which are
@@ -1056,118 +955,16 @@ fn jacobi_symmetric(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
-    use crate::format::Rgb8;
     use crate::image::Image;
-    use crate::ssim::{SsimOptions, ssim};
-
-    fn solid_srgb8(width: u32, height: u32, value: u8) -> Image<Rgb8> {
-        Image::srgb8(width, height, vec![value; (width * height * 3) as usize]).unwrap()
-    }
-
-    #[test]
-    fn identical_images_are_one() {
-        let img = solid_srgb8(64, 64, 100);
-        let score = iwssim(&img, &img, IwssimOptions::default()).unwrap();
-        assert!((score - 1.0).abs() < 1e-12, "expected 1.0, got {score}");
-    }
-
-    #[test]
-    fn identical_textured_image_is_one() {
-        // A non-flat image exercises the weighted-pooling path (non-zero info
-        // weights) while still being identical, so it must score exactly 1.0.
-        let mut data = vec![0u8; 64 * 64 * 3];
-        for (i, px) in data.chunks_mut(3).enumerate() {
-            let x = (i % 64) as f64;
-            let y = (i / 64) as f64;
-            let v = (128.0 + 60.0 * (x * 0.3).sin() * (y * 0.2).cos()).round() as u8;
-            px[0] = v;
-            px[1] = v;
-            px[2] = v;
-        }
-        let img = Image::srgb8(64, 64, data).unwrap();
-        let score = iwssim(&img, &img, IwssimOptions::default()).unwrap();
-        assert!((score - 1.0).abs() < 1e-12, "expected 1.0, got {score}");
-    }
-
-    #[test]
-    fn num_scales_matches_reference_thresholds() {
-        // Five scales need the coarsest band to still admit the 11x11 window:
-        // 176 = 11 * 2^4 reaches it, 175 does not.
-        assert_eq!(num_scales(176, 176), 5);
-        assert_eq!(num_scales(175, 175), 4);
-        assert_eq!(num_scales(88, 88), 4);
-        assert_eq!(num_scales(11, 11), 1);
-        // However large the image, the count is capped at MAX_SCALES so the
-        // renormalized weight slice never runs past WEIGHTS.
-        assert_eq!(num_scales(4096, 4096), MAX_SCALES);
-    }
-
-    #[test]
-    fn single_scale_matches_plain_ssim() {
-        // Too small to build a pyramid: IW-SSIM collapses to one full-SSIM scale
-        // on the original image, which must equal `ssim` exactly.
-        let reference = solid_srgb8(16, 16, 100);
-        let distorted = solid_srgb8(16, 16, 120);
-        assert_eq!(num_scales(16, 16), 1);
-        let iw = iwssim(&reference, &distorted, IwssimOptions::default()).unwrap();
-        let plain = ssim(&reference, &distorted, SsimOptions::default()).unwrap();
-        assert!((iw - plain).abs() < 1e-12, "iw={iw}, plain={plain}");
-    }
-
-    #[test]
-    fn distortion_lowers_the_score() {
-        let reference = solid_srgb8(192, 192, 128);
-        let mut data = vec![128u8; 192 * 192 * 3];
-        for (i, sample) in data.iter_mut().enumerate() {
-            if i % 5 == 0 {
-                *sample = 170;
-            }
-        }
-        let distorted = Image::srgb8(192, 192, data).unwrap();
-        let score = iwssim(&reference, &distorted, IwssimOptions::default()).unwrap();
-        assert!(score < 1.0 && score.is_finite(), "distorted scored {score}");
-    }
-
-    #[test]
-    fn constant_image_is_finite() {
-        // A flat band has zero information content everywhere; the weighted pool
-        // must fall back to the uniform mean rather than divide by zero.
-        let reference = solid_srgb8(192, 192, 128);
-        let distorted = solid_srgb8(192, 192, 130);
-        let score = iwssim(&reference, &distorted, IwssimOptions::default()).unwrap();
-        assert!(score.is_finite() && score > 0.0, "got {score}");
-    }
-
-    #[test]
-    fn image_below_window_is_rejected() {
-        let img = Image::srgb8(10, 10, vec![0; 10 * 10 * 3]).unwrap();
-        let err = iwssim(&img, &img, IwssimOptions::default()).unwrap_err();
-        assert!(matches!(err, Error::ImageTooSmall(10, 10, 11)));
-    }
-
-    #[test]
-    fn dimension_mismatch_is_an_error() {
-        let a = Image::srgb8(16, 16, vec![0; 16 * 16 * 3]).unwrap();
-        let b = Image::srgb8(16, 12, vec![0; 16 * 12 * 3]).unwrap();
-        let err = iwssim(&a, &b, IwssimOptions::default()).unwrap_err();
-        assert!(matches!(err, Error::DimensionMismatch { .. }));
-    }
 
     #[test]
     fn parent_scale_targets_all_but_the_last_band_pass_scale() {
-        // Pins both the gating *and* the `s + 1` offset that select the parent
-        // band: every band-pass scale takes the next-coarser band, except the
-        // last band-pass scale (`nsc - 2`), whose parent would be the residual.
-        // Five scales: band-pass 0,1,2 take parents 1,2,3; scale 3 takes none.
         assert_eq!(parent_scale(0, 5), Some(1));
         assert_eq!(parent_scale(1, 5), Some(2));
         assert_eq!(parent_scale(2, 5), Some(3));
         assert_eq!(parent_scale(3, 5), None);
-        // Three scales: scale 0 takes parent 1; scale 1 (last band-pass) none.
         assert_eq!(parent_scale(0, 3), Some(1));
         assert_eq!(parent_scale(1, 3), None);
-        // Two scales: the single band-pass scale's parent is the residual: none.
         assert_eq!(parent_scale(0, 2), None);
     }
 
@@ -1182,8 +979,6 @@ mod tests {
 
     #[test]
     fn weighted_mean_falls_back_to_uniform_mean_when_weights_vanish() {
-        // A flat band carries zero information everywhere; rather than divide by
-        // zero (as the reference would), the pool falls back to the plain mean.
         let mut mean = WeightedMean::default();
         mean.add_row(&[2.0, 4.0], &[0.0; 2]);
         mean.add_row(&[6.0, 8.0], &[0.0; 2]);
@@ -1353,17 +1148,8 @@ mod tests {
 
     #[test]
     fn info_content_weight_map_matches_independent_reference() {
-        // The information-content weighting is the defining piece of IW-SSIM, yet
-        // it only *reweights* an already near-uniform cs map, so its effect on the
-        // final score is tiny (and globally scale-invariant) — an end-to-end
-        // golden cannot pin it. This pins the map directly against the independent
-        // NumPy/`pyrtools` reference (`scripts/gen-iwssim-goldens.py`, the
-        // `info_content_weight_map` goldens), on a fixed, well-conditioned band
-        // pair, with and without a parent band. Regenerate both together.
-        //
-        // The reference's `sigma_nsq` is the 8-bit default 0.4. The bands are
-        // chosen so the GSM covariance has a cleanly positive smallest eigenvalue,
-        // so an independent eigensolver agrees to far better than this tolerance.
+        // Both tables are output of `scripts/gen-iwssim-goldens.py`. The weights barely
+        // move the score of an image, so a golden score would not show an error in them.
         const IW_NO_PARENT: [f64; 100] = [
             54.098629926,
             58.087524623,

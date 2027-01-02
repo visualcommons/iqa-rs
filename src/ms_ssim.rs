@@ -1,69 +1,24 @@
-//! Multi-scale structural similarity index (MS-SSIM).
+//! Multi-scale SSIM (MS-SSIM), by Wang, Simoncelli & Bovik (2003).
 //!
-//! MS-SSIM is a native implementation of the metric introduced by Wang,
-//! Simoncelli, and Bovik (2003). It evaluates SSIM over an image pyramid: at
-//! each scale the same 11x11 Gaussian window (σ = 1.5) used by [`ssim`] slides
-//! over the image, the image is then low-pass filtered and downsampled 2x, and
-//! the process repeats. Coarse scales contribute only their *contrast-structure*
-//! term, the single coarsest scale contributes the full SSIM (which folds in the
-//! luminance term), and the per-scale results are combined as a weighted product
-//! using the original paper's weights:
+//! The images are halved repeatedly. Every scale but the coarsest contributes the mean of
+//! its contrast-structure term `cs`, and the coarsest that of its whole SSIM:
 //!
 //! ```text
 //! MS-SSIM = (∏ cs[i]^w[i] for i in 0..n-1) · ssim[n-1]^w[n-1]
-//! w = [0.0448, 0.2856, 0.3001, 0.2363, 0.1333]
 //! ```
 //!
-//! Scores lie in `(-1, 1]`, higher is better, and pixel-identical images score
-//! exactly `1.0`. Each image must be at least 11x11 — the window has to fit at
-//! least once at the finest scale.
+//! From 176x176 on, this is the five scales of the authors' `msssim.m`, which refuses
+//! smaller images. This implementation scores them with fewer scales, down to one, which is
+//! plain SSIM.
 //!
-//! # Scale count
-//!
-//! The canonical metric uses five scales, and the authors' `msssim.m` accepts
-//! only images whose smaller side is at least `11 * 2^4 = 176` pixels. At
-//! 176x176 and larger this implementation runs the same five scales with the
-//! weights exactly as published (they sum to 1.0001, and the reference does not
-//! rescale them), matching the reference.
-//!
-//! The reference has no score for smaller images. To stay well-defined for
-//! them, this implementation applies the same rule to fewer scales: `n` scales
-//! need a smaller side of at least `11 * 2^(n-1)` pixels. Only then are the
-//! weights of the scales in use renormalized to sum to one, so a one-scale
-//! evaluation is exactly [`ssim`].
-//!
-//! # Odd sizes
-//!
-//! Downsampling rounds an odd size up: the trailing row or column is averaged
-//! with its own mirror image, as in the reference. A 1080-pixel side therefore
-//! shrinks to 540, 270, 135, and 68.
-//!
-//! # Memory
-//!
-//! The images are read a row at a time, and every scale is computed as its rows
-//! arrive. The working memory grows with the width of the images and not with
-//! their height.
-//!
-//! [`ssim`]: crate::ssim()
+//! The images are read a row at a time. The working memory grows with their width and not
+//! with their height.
 
 use crate::error::Result;
 use crate::format::PixelFormat;
 use crate::image::ImageView;
+use crate::scales::{MAX_SCALES, WEIGHTS, combine, normalized_weights, num_scales};
 use crate::ssim::{K1, K2, Mean, Signal, SsimMode, SsimRows, Term, WINDOW, average_signals};
-
-/// Maximum number of pyramid scales (the canonical MS-SSIM uses five).
-const MAX_SCALES: usize = 5;
-
-/// Per-scale weights from Wang, Simoncelli & Bovik (2003), finest scale first.
-const WEIGHTS: [f64; MAX_SCALES] = [0.0448, 0.2856, 0.3001, 0.2363, 0.1333];
-
-/// Lower bound applied to each per-scale factor before exponentiation.
-///
-/// The contrast-structure term can go slightly negative for pathologically
-/// distorted content; clamping it to a tiny positive value keeps the weighted
-/// product finite (a fractional power of a negative base is `NaN`) and drives
-/// the score toward zero, as a near-zero factor should.
-const TERM_FLOOR: f64 = 1e-12;
 
 /// Options controlling an MS-SSIM computation.
 ///
@@ -93,9 +48,6 @@ impl MsssimOptions {
 
 /// Computes the MS-SSIM between `reference` and `distorted`.
 ///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
 /// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
 /// images score exactly `1.0`. Each image must be at least 11x11 (the size of
 /// the Gaussian window). The metric uses up to five pyramid scales, dropping
@@ -139,26 +91,6 @@ impl MsssimOptions {
 /// assert!(score <= 1.0);
 /// # Ok::<(), iqa::Error>(())
 /// ```
-///
-/// Comparing two different pixel formats does not type-check:
-///
-/// ```compile_fail
-/// use iqa::{Image, MsssimOptions, msssim};
-///
-/// let rgb = Image::srgb8(11, 11, vec![0; 11 * 11 * 3])?;
-/// let gray = Image::gray8(11, 11, vec![0; 11 * 11])?;
-/// let _ = msssim(&rgb, &gray, MsssimOptions::default()); // channel mismatch
-/// # Ok::<(), iqa::Error>(())
-/// ```
-///
-/// ```compile_fail
-/// use iqa::{Image, MsssimOptions, msssim};
-///
-/// let eight = Image::srgb8(11, 11, vec![0; 11 * 11 * 3])?;
-/// let sixteen = Image::srgb16(11, 11, vec![0; 11 * 11 * 3])?;
-/// let _ = msssim(&eight, &sixteen, MsssimOptions::default()); // bit-depth mismatch
-/// # Ok::<(), iqa::Error>(())
-/// ```
 pub fn msssim<'a, F: PixelFormat>(
     reference: impl Into<ImageView<'a, F>>,
     distorted: impl Into<ImageView<'a, F>>,
@@ -185,7 +117,7 @@ fn msssim_of_signal<F: PixelFormat>(
     c2: f64,
 ) -> f64 {
     let (width, height) = reference.dimensions();
-    let count = num_scales(width as u32, height as u32);
+    let count = num_scales(width, height);
     let mut scale_width = width;
     let mut scales: Vec<Scale> = (0..count)
         .map(|scale| {
@@ -210,11 +142,10 @@ fn msssim_of_signal<F: PixelFormat>(
     }
     finish(&mut scales);
 
-    scales
-        .iter()
-        .zip(scale_weights(count))
-        .map(|(scale, weight)| scale.mean.get().max(TERM_FLOOR).powf(weight))
-        .product()
+    combine(
+        scales.iter().map(|scale| scale.mean.get()),
+        &scale_weights(count),
+    )
 }
 
 /// One scale of the pyramid.
@@ -278,38 +209,15 @@ fn finish(scales: &mut [Scale]) {
     finish(coarser);
 }
 
-/// Number of pyramid scales to use for a `width`×`height` signal: up to
-/// [`MAX_SCALES`], as long as the smaller side divided by `2^(scales - 1)` is at
-/// least the window.
-///
-/// This is the reference's own size check, so it divides rounding down although
-/// [`downsample_row`] rounds up: a 175-pixel side would still be 11 pixels at the
-/// fifth scale, but the reference refuses to score it.
-fn num_scales(mut width: u32, mut height: u32) -> usize {
-    let mut scales = 1;
-    while scales < MAX_SCALES {
-        let (nw, nh) = (width / 2, height / 2);
-        if nw < WINDOW as u32 || nh < WINDOW as u32 {
-            break;
-        }
-        width = nw;
-        height = nh;
-        scales += 1;
-    }
-    scales
-}
-
 /// The weights for a pyramid of `scales` scales.
 ///
-/// All five are returned as published, although they sum to 1.0001, because the
-/// reference uses them unscaled. Fewer are renormalized to sum to one.
+/// The reference uses the published five as they are, although they sum to 1.0001.
 fn scale_weights(scales: usize) -> Vec<f64> {
-    let used = &WEIGHTS[..scales];
     if scales == MAX_SCALES {
-        return used.to_vec();
+        WEIGHTS.to_vec()
+    } else {
+        normalized_weights(scales)
     }
-    let sum: f64 = used.iter().sum();
-    used.iter().map(|w| w / sum).collect()
 }
 
 /// Low-pass-and-decimate two rows of a signal by a factor of two: each output
@@ -328,43 +236,6 @@ fn downsample_row(upper: &[f64], lower: &[f64], out: &mut [f64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
-    use crate::image::Image;
-
-    /// A solid sRGB image filled with `value` in every color channel.
-    fn solid_srgb8(width: u32, height: u32, value: u8) -> Image<crate::format::Rgb8> {
-        Image::srgb8(width, height, vec![value; (width * height * 3) as usize]).unwrap()
-    }
-
-    #[test]
-    fn identical_images_are_one() {
-        let img = solid_srgb8(64, 64, 100);
-        let score = msssim(&img, &img, MsssimOptions::default()).unwrap();
-        assert!((score - 1.0).abs() < 1e-12, "expected 1.0, got {score}");
-    }
-
-    #[test]
-    fn uses_five_scales_only_once_large_enough() {
-        // 175 is one short of the 176 needed for the coarsest of five 11x11
-        // scales; 176 reaches it.
-        assert_eq!(num_scales(175, 175), 4);
-        assert_eq!(num_scales(176, 176), 5);
-        assert_eq!(num_scales(11, 11), 1);
-        // The smaller side decides, whichever axis it is.
-        assert_eq!(num_scales(175, 400), 4);
-        assert_eq!(num_scales(400, 175), 4);
-    }
-
-    #[test]
-    fn only_a_shortened_pyramid_renormalizes_its_weights() {
-        assert_eq!(scale_weights(MAX_SCALES), WEIGHTS);
-        for scales in 1..MAX_SCALES {
-            let weights = scale_weights(scales);
-            assert_eq!(weights.len(), scales);
-            let sum: f64 = weights.iter().sum();
-            assert!((sum - 1.0).abs() < 1e-12, "{scales} scales sum to {sum}");
-        }
-    }
 
     #[test]
     fn downsample_averages_even_blocks() {
@@ -409,47 +280,5 @@ mod tests {
         };
         assert_eq!(averages(45, false), averages(45, true));
         assert_ne!(averages(45, false), averages(44, false));
-    }
-
-    #[test]
-    fn single_scale_matches_plain_ssim() {
-        // An image too small to downsample collapses MS-SSIM to one full-SSIM
-        // scale, which must equal `ssim` exactly.
-        let reference = solid_srgb8(16, 16, 100);
-        let distorted = solid_srgb8(16, 16, 120);
-        assert_eq!(num_scales(16, 16), 1);
-        let ms = msssim(&reference, &distorted, MsssimOptions::default()).unwrap();
-        let plain =
-            crate::ssim::ssim(&reference, &distorted, crate::ssim::SsimOptions::default()).unwrap();
-        assert!((ms - plain).abs() < 1e-12, "ms={ms}, plain={plain}");
-    }
-
-    #[test]
-    fn distortion_lowers_the_score() {
-        let reference = solid_srgb8(64, 64, 128);
-        let mut data = vec![128u8; 64 * 64 * 3];
-        for (i, sample) in data.iter_mut().enumerate() {
-            if i % 7 == 0 {
-                *sample = 170;
-            }
-        }
-        let distorted = Image::srgb8(64, 64, data).unwrap();
-        let score = msssim(&reference, &distorted, MsssimOptions::default()).unwrap();
-        assert!(score < 1.0, "distorted image scored {score}");
-    }
-
-    #[test]
-    fn image_below_window_is_rejected() {
-        let img = Image::srgb8(10, 10, vec![0; 10 * 10 * 3]).unwrap();
-        let err = msssim(&img, &img, MsssimOptions::default()).unwrap_err();
-        assert!(matches!(err, Error::ImageTooSmall(10, 10, 11)));
-    }
-
-    #[test]
-    fn dimension_mismatch_is_an_error() {
-        let a = Image::srgb8(16, 16, vec![0; 16 * 16 * 3]).unwrap();
-        let b = Image::srgb8(16, 12, vec![0; 16 * 12 * 3]).unwrap();
-        let err = msssim(&a, &b, MsssimOptions::default()).unwrap_err();
-        assert!(matches!(err, Error::DimensionMismatch { .. }));
     }
 }

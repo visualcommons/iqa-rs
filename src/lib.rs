@@ -109,6 +109,8 @@ mod gamut;
 mod image;
 #[cfg(any(feature = "ssimulacra2", feature = "butteraugli"))]
 mod native;
+#[cfg(any(feature = "ms-ssim", feature = "iw-ssim"))]
+mod scales;
 
 pub use color::{ColorSpace, Primaries, SignalRange, TransferFunction};
 pub use error::{Error, Result};
