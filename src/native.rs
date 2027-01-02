@@ -17,24 +17,26 @@ const MAX_DIMENSION: u32 = u32::MAX / 3;
 const MAX_ROW_PADDING: u128 = 1024;
 
 /// Rejects dimensions whose buffers cannot be addressed, before anything is
-/// allocated for them.
-///
-/// This covers the packed buffers of [`Samples`] and every plane libjxl derives from
-/// them. It does not promise that the memory is available.
+/// allocated for them. It does not promise that the memory is available.
 pub(crate) fn check_size(width: u32, height: u32) -> Result<()> {
+    if width > MAX_DIMENSION
+        || height > MAX_DIMENSION
+        || largest_buffer(width, height) > isize::MAX as u128
+    {
+        return Err(Error::ImageTooLarge(width, height));
+    }
+    Ok(())
+}
+
+/// Bytes of the largest of the packed buffers of [`Samples`] and the planes that libjxl
+/// derives from them.
+fn largest_buffer(width: u32, height: u32) -> u128 {
     let (w, h) = (u128::from(width), u128::from(height));
     let sample = size_of::<f32>() as u128;
     let packed = w * h * 3 * sample;
     let plane = (w * sample + MAX_ROW_PADDING) * h;
     let transposed = (h * sample + MAX_ROW_PADDING) * w;
-
-    if width > MAX_DIMENSION
-        || height > MAX_DIMENSION
-        || packed.max(plane).max(transposed) > isize::MAX as u128
-    {
-        return Err(Error::ImageTooLarge(width, height));
-    }
-    Ok(())
+    packed.max(plane).max(transposed)
 }
 
 /// Two images as a shim takes them: `width * height` pixels of packed RGB each, and as many
@@ -93,6 +95,13 @@ pub(crate) fn score_or_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn padding_makes_planes_the_largest_buffers_of_narrow_images() {
+        assert_eq!(largest_buffer(8192, 8192), 8192 * 8192 * 3 * 4);
+        assert_eq!(largest_buffer(8, 65_536), (8 * 4 + 1024) * 65_536);
+        assert_eq!(largest_buffer(65_536, 8), (8 * 4 + 1024) * 65_536);
+    }
 
     #[test]
     fn sizes_are_refused_only_past_what_libjxl_can_address() {
