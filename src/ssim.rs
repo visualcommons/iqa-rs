@@ -239,7 +239,7 @@ fn gaussian_window() -> [f64; WINDOW] {
     let center = (WINDOW as f64 - 1.0) / 2.0;
     let weights: [f64; WINDOW] = std::array::from_fn(|i| {
         let d = i as f64 - center;
-        (-(d * d) / (2.0 * SIGMA * SIGMA)).exp()
+        (-(d * d) / (2.0 * SIGMA.powi(2))).exp()
     });
     let sum: f64 = weights.iter().sum();
     weights.map(|w| w / sum)
