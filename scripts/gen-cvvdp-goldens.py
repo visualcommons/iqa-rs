@@ -23,7 +23,7 @@
 #
 # Writes the PPM fixtures in tests/fixtures/cvvdp and scores them with the AUTHORS'
 # code, ColorVideoVDP 0.5.8 (https://github.com/gfxdisp/ColorVideoVDP), on the CPU.
-# Paste the tables into tests/cvvdp_reference.rs.
+# Paste the tables into tests/cvvdp.rs.
 #
 #   uv run scripts/gen-cvvdp-goldens.py
 #
@@ -251,7 +251,7 @@ P3 = "Display P3 Apple"
 BT2020 = "BT.2020-linear"
 
 # (case, fixture, display, peak that linear samples are relative to, bits), where 0 bits
-# means float. The same cases as in tests/cvvdp_reference.rs.
+# means float. The same cases as in tests/cvvdp.rs.
 CASES = [
     ("4k_8_bit", "full", named("standard_4k"), 1, 8),
     ("4k_float", "full", named("standard_4k"), 1, 0),

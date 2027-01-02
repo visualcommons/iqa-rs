@@ -21,17 +21,13 @@
 # has to agree — it prints the same goldens.
 #
 # It reads the committed grayscale PGM fixtures and prints the Rust `GOLDENS`
-# table to paste into tests/iw_ssim_reference.rs. The fixtures are the single
+# table to paste into tests/iw_ssim.rs. The fixtures are the single
 # source of truth: this script and the Rust test read the identical .pgm files.
 # It also prints the `info_content_weight_map` goldens for the src/iw_ssim.rs
 # unit test, which pins the GSM information weighting directly (the end-to-end
 # score barely depends on it, so it cannot be pinned through the score alone).
 #
 #   uv run scripts/gen-iwssim-goldens.py
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features iw-ssim --test iw_ssim_reference \
-#       write_iw_ssim_fixtures -- --ignored
 
 import os
 import sys
@@ -58,7 +54,7 @@ FIXTURE_DIR = os.path.join(
 )
 
 # (case label, reference fixture, distorted fixture) — keep in lockstep with the
-# CASES table in tests/iw_ssim_reference.rs.
+# files that `fixture` in tests/common/mod.rs reads.
 CASES = [
     ("gradient_lo", "gradient_ref.pgm", "gradient_lo.pgm"),
     ("gradient_hi", "gradient_ref.pgm", "gradient_hi.pgm"),

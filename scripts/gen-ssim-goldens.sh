@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
 #
 # gen-ssim-goldens.sh — regenerate the reference values that
-# tests/ssim_reference.rs checks `iqa::ssim` against, by running the AUTHORS'
+# tests/ssim.rs checks `iqa::ssim` against, by running the AUTHORS'
 # implementation: Wang, Bovik, Sheikh & Simoncelli's `ssim_index.m`
 # (https://ece.uwaterloo.ca/~z70wang/research/ssim/). Octave's `imread` and the
 # Rust test read the same committed grayscale PGM fixtures, so the comparison is
 # on identical pixels.
 #
 #   scripts/gen-ssim-goldens.sh
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features ssim --test ssim_reference \
-#       write_ssim_fixtures -- --ignored
 #
 # The committed goldens are pinned from its output. CI compares them again every month,
 # with `scripts/check-goldens.py`.

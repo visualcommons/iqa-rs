@@ -124,11 +124,9 @@ cc = { version = "1", optional = true }
 pkg-config = { version = "0.3", optional = true }
 
 [dev-dependencies]
-# Used by examples to decode PNG/JPEG files into iqa inputs, and by
-# tests/butteraugli_reference.rs to read the committed PPM fixtures (the same
-# files libjxl's `butteraugli_main` scores, so the cross-validation feeds both
-# sides identical pixels).
+# Reads the images of the example and the fixtures of the tests.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "pnm"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 # The codec whose images tests/gamut.rs converts.
 gamut-tiff = "2.0"
 

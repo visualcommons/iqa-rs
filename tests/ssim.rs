@@ -1,197 +1,148 @@
-//! SSIM-specific black-box tests.
+//! SSIM against the authors' code, and its colors and sizes against a second implementation.
 //!
-//! The universal property battery lives in `tests/properties.rs`; this file
-//! pins behaviour particular to SSIM — its perfect score of `1.0`, a
-//! closed-form value for uniform inputs, the difference between its two modes,
-//! and the 11x11 minimum. The whole file compiles to nothing unless the `ssim`
-//! feature is enabled.
+//! `scripts/gen-ssim-goldens.sh` prints [`GOLDENS`].
 #![cfg(feature = "ssim")]
 
 mod common;
-#[path = "../benches/peak_heap/mod.rs"]
-mod peak_heap;
 
-use common::*;
-use iqa::{Error, SsimMode, SsimOptions, ssim};
-use peak_heap::peak_heap;
+use common::{
+    COLOR_CASES, Content, Metric, Rgb16Pair, check_goldens, fixture, luma_weights, random_pair,
+    score_fixture,
+};
+use iqa::{ColorSpace, Gray8, SsimMode};
+use proptest::prelude::*;
 
-const RGB_AVERAGED: SsimOptions = SsimOptions::new().with_mode(SsimMode::RgbAveraged);
-const LUMA709: SsimOptions = SsimOptions::new().with_mode(SsimMode::Luma709);
-
-fn assert_close(actual: f64, expected: f64, context: &str) {
-    assert!(
-        (actual - expected).abs() <= 1e-9,
-        "{context}: got {actual}, expected {expected}",
-    );
-}
+/// Mean SSIM of gray images, from Wang et al.'s `ssim_index.m`.
+const GOLDENS: &[(&str, f64)] = &[
+    ("gradient_lo", 0.8490591575),
+    ("gradient_hi", 0.3361896697),
+    ("texture_dist", 0.9392534915),
+    ("odd_rect", 0.8442171608),
+    ("sixteen_bit", 0.8443735343),
+    ("photo_stream", 0.9949152333),
+    ("photo_fruit", 0.9734797942),
+    ("photo_flower", 0.9805620241),
+    ("photo_stone", 0.8542045972),
+];
 
 #[test]
-fn identical_images_score_one() {
-    // One case per pixel format, in both modes: identical inputs score 1.0.
-    let rgb8 = Rgb8::base(16, 16);
-    let rgb16 = Rgb16::base(16, 16);
-    let gray8 = Gray8::base(16, 16);
-    let gray16 = Gray16::base(16, 16);
-    let rgba8 = Rgba8::base(16, 16);
-    let rgba16 = Rgba16::base(16, 16);
-    for opts in [RGB_AVERAGED, LUMA709] {
-        assert_eq!(ssim(&rgb8, &rgb8, opts).unwrap(), 1.0, "srgb8");
-        assert_eq!(ssim(&rgb16, &rgb16, opts).unwrap(), 1.0, "srgb16");
-        assert_eq!(ssim(&gray8, &gray8, opts).unwrap(), 1.0, "gray8");
-        assert_eq!(ssim(&gray16, &gray16, opts).unwrap(), 1.0, "gray16");
-        assert_eq!(ssim(&rgba8, &rgba8, opts).unwrap(), 1.0, "rgba8");
-        assert_eq!(ssim(&rgba16, &rgba16, opts).unwrap(), 1.0, "rgba16");
+fn matches_the_authors_code() {
+    check_goldens(GOLDENS.iter().copied(), 1e-10, |case| {
+        let pair = fixture("ssim", case, "pgm");
+        score_fixture(Metric::Ssim(SsimMode::Luma709), pair, ColorSpace::SRGB)
+    });
+}
+
+// The constants of the paper.
+const WINDOW: usize = 11;
+const SIGMA: f64 = 1.5;
+const K1: f64 = 0.01;
+const K2: f64 = 0.03;
+
+/// Normalized 11×11 Gaussian window, derived from `σ = 1.5`.
+fn gaussian() -> [[f64; WINDOW]; WINDOW] {
+    let center = (WINDOW as f64 - 1.0) / 2.0;
+    let mut w = [[0.0f64; WINDOW]; WINDOW];
+    let mut sum = 0.0;
+    for (j, row) in w.iter_mut().enumerate() {
+        for (i, cell) in row.iter_mut().enumerate() {
+            let dx = i as f64 - center;
+            let dy = j as f64 - center;
+            *cell = (-(dx * dx + dy * dy) / (2.0 * SIGMA * SIGMA)).exp();
+            sum += *cell;
+        }
+    }
+    for row in &mut w {
+        for cell in row {
+            *cell /= sum;
+        }
+    }
+    w
+}
+
+/// Mean SSIM over every fully covered window of two single-channel planes,
+/// computed from the textbook definition. `l` is the dynamic range.
+fn mean_ssim(width: usize, height: usize, a: &[f64], b: &[f64], l: f64) -> f64 {
+    let w = gaussian();
+    let c1 = (K1 * l).powi(2);
+    let c2 = (K2 * l).powi(2);
+    let mut total = 0.0;
+    let mut count = 0usize;
+    for y0 in 0..=(height - WINDOW) {
+        for x0 in 0..=(width - WINDOW) {
+            let mut mu_a = 0.0;
+            let mut mu_b = 0.0;
+            for (j, row) in w.iter().enumerate() {
+                for (i, &wij) in row.iter().enumerate() {
+                    let idx = (y0 + j) * width + (x0 + i);
+                    mu_a += wij * a[idx];
+                    mu_b += wij * b[idx];
+                }
+            }
+            let mut var_a = 0.0;
+            let mut var_b = 0.0;
+            let mut cov = 0.0;
+            for (j, row) in w.iter().enumerate() {
+                for (i, &wij) in row.iter().enumerate() {
+                    let idx = (y0 + j) * width + (x0 + i);
+                    let da = a[idx] - mu_a;
+                    let db = b[idx] - mu_b;
+                    var_a += wij * da * da;
+                    var_b += wij * db * db;
+                    cov += wij * da * db;
+                }
+            }
+            let s = ((2.0 * mu_a * mu_b + c1) * (2.0 * cov + c2))
+                / ((mu_a * mu_a + mu_b * mu_b + c1) * (var_a + var_b + c2));
+            total += s;
+            count += 1;
+        }
+    }
+    total / count as f64
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 32, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn every_size_depth_and_color_matches_the_definition(
+        [a, b] in random_pair(WINDOW as u32),
+        case in prop::sample::select(&COLOR_CASES),
+    ) {
+        let samples = [&a, &b].map(|content| {
+            let rgb = content.pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]);
+            // The low byte holds detail too.
+            rgb.map(|s| u16::from(s) * 251).collect()
+        });
+        let pair = Rgb16Pair { size: (a.width, a.height), samples };
+        let signal = pair.signal(case);
+        let reference = |weights: [f64; 3]| {
+            let [x, y] = signal.each_ref().map(|signal| {
+                let mix = |p: &[f64; 3]| (0..3).map(|c| weights[c] * p[c]).sum();
+                signal.iter().map(mix).collect::<Vec<f64>>()
+            });
+            mean_ssim(a.width as usize, a.height as usize, &x, &y, 1.0)
+        };
+
+        let score = pair.score_color_case(Metric::Ssim(SsimMode::Luma), case);
+        let luma = reference(luma_weights(case));
+        prop_assert!((score - luma).abs() < 1e-9, "luma: {} {}", score, luma);
+
+        let score = pair.score_color_case(Metric::Ssim(SsimMode::RgbAveraged), case);
+        let channels = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(reference);
+        let mean = channels.iter().sum::<f64>() / 3.0;
+        prop_assert!((score - mean).abs() < 1e-9, "channels: {} {}", score, mean);
     }
 }
 
+/// Every window has the same value here, so plain addition would round the same way each
+/// time and be off by 1.5e-11.
 #[test]
-fn uniform_inputs_match_the_closed_form() {
-    // With both images uniform the variance and covariance terms vanish at
-    // every window, so SSIM reduces to (2ab + C1) / (a² + b² + C1). This pins
-    // the formula and the C1 constant exactly, independent of the Gaussian
-    // window. At 8-bit, C1 = (0.01 * 255)² = 6.5025.
-    let reference = srgb8(16, 16, |_, _, _| 100);
-    let distorted = srgb8(16, 16, |_, _, _| 120);
-    let c1 = (0.01 * 255.0_f64).powi(2);
-    let expected = (2.0 * 100.0 * 120.0 + c1) / (100.0 * 100.0 + 120.0 * 120.0 + c1);
-    assert_close(
-        ssim(&reference, &distorted, RGB_AVERAGED).unwrap(),
-        expected,
-        "uniform 100 vs 120",
-    );
-}
-
-#[test]
-fn large_uniform_inputs_match_the_closed_form() {
-    // Every position has the same value, so plain addition rounds the same way
-    // time after time: it would be off by 1.5e-11 here, and by more on larger
-    // images.
-    let reference = gray8(1024, 768, |_, _| 200);
-    let distorted = gray8(1024, 768, |_, _| 210);
-    let c1 = (0.01 * 255.0_f64).powi(2);
+fn rounding_does_not_add_up_over_a_large_image() {
+    let [a, b] = [200, 210].map(|level| Content::solid(1024, 768, [level; 3]));
+    let [a, b] = [a, b].map(|content| content.image::<Gray8>(ColorSpace::SRGB));
+    let score = Metric::Ssim(SsimMode::RgbAveraged).score(&a, &b).unwrap();
+    let c1 = (K1 * 255.0).powi(2);
     let expected = (2.0 * 200.0 * 210.0 + c1) / (200.0 * 200.0 + 210.0 * 210.0 + c1);
-    let score = ssim(&reference, &distorted, RGB_AVERAGED).unwrap();
-    assert!(
-        (score - expected).abs() < 1e-13,
-        "got {score}, expected {expected}"
-    );
-}
-
-#[test]
-fn argument_order_does_not_matter() {
-    // SSIM is symmetric in its two inputs, down to the last bit.
-    let a = Rgb8::base(20, 20);
-    let b = Rgb8::distort(&a, 18.0);
-    for opts in [RGB_AVERAGED, LUMA709] {
-        let forward = ssim(&a, &b, opts).unwrap();
-        let backward = ssim(&b, &a, opts).unwrap();
-        assert_eq!(
-            forward.to_bits(),
-            backward.to_bits(),
-            "asymmetric: {opts:?}"
-        );
-    }
-}
-
-#[test]
-fn quality_decreases_with_distortion() {
-    let base = Rgb8::base(32, 32);
-    let scores: Vec<f64> = [0.0, 8.0, 24.0, 60.0]
-        .iter()
-        .map(|&amp| ssim(&base, &Rgb8::distort(&base, amp), RGB_AVERAGED).unwrap())
-        .collect();
-    assert_close(scores[0], 1.0, "zero distortion");
-    for pair in scores.windows(2) {
-        assert!(
-            pair[1] <= pair[0],
-            "score increased with distortion: {scores:?}"
-        );
-    }
-    assert!(scores[1] > scores[3], "light should beat heavy: {scores:?}");
-}
-
-#[test]
-fn luma_mode_is_lenient_on_blue() {
-    // Distorting only blue barely moves Rec.709 luma (weight 0.0722), so the
-    // luma score stays closer to 1.0 than the channel-averaged score, where
-    // blue counts for a full third.
-    let reference = srgb8(16, 16, |_, _, _| 128);
-    let distorted = srgb8(16, 16, |_, _, c| if c == 2 { 200 } else { 128 });
-    let rgb = ssim(&reference, &distorted, RGB_AVERAGED).unwrap();
-    let luma = ssim(&reference, &distorted, LUMA709).unwrap();
-    assert!(luma > rgb, "rgb={rgb}, luma={luma}");
-}
-
-#[test]
-fn grayscale_modes_agree() {
-    // For a single-channel image, channel-averaging and Rec.709 luma both
-    // reduce to the one gray channel, so the two modes are bit-identical.
-    let reference = Gray8::base(16, 16);
-    let distorted = Gray8::distort(&reference, 20.0);
-    let rgb = ssim(&reference, &distorted, RGB_AVERAGED).unwrap();
-    let luma = ssim(&reference, &distorted, LUMA709).unwrap();
-    assert_eq!(rgb.to_bits(), luma.to_bits(), "gray modes differ");
-    assert!(rgb < 1.0, "distorted grayscale scored {rgb}");
-}
-
-#[test]
-fn alpha_channel_is_ignored() {
-    let base = Rgba8::base(16, 16);
-    let variant = Rgba8::alpha_variant(&base).expect("rgba8 has alpha");
-    for opts in [RGB_AVERAGED, LUMA709] {
-        assert_close(
-            ssim(&base, &variant, opts).unwrap(),
-            1.0,
-            "alpha changed score",
-        );
-    }
-}
-
-#[test]
-fn scores_never_exceed_one() {
-    let base = Rgb8::base(24, 24);
-    for amplitude in [5.0, 25.0, 70.0] {
-        let score = ssim(&base, &Rgb8::distort(&base, amplitude), RGB_AVERAGED).unwrap();
-        assert!(
-            score <= 1.0 + 1e-9 && score.is_finite(),
-            "amplitude {amplitude}: score {score} is out of range",
-        );
-    }
-}
-
-#[test]
-fn images_below_11x11_are_rejected() {
-    // Below the window in either axis: nowhere for an 11x11 window to sit.
-    for (w, h) in [(10, 10), (11, 10), (10, 11)] {
-        let tiny = srgb8(w, h, |_, _, _| 0);
-        assert!(
-            matches!(ssim(&tiny, &tiny, RGB_AVERAGED), Err(Error::ImageTooSmall(tw, th, 11)) if tw == w && th == h),
-            "{w}x{h} should be rejected",
-        );
-    }
-}
-
-#[test]
-fn dimension_mismatch_is_an_error() {
-    let a = srgb8(16, 16, |_, _, _| 0);
-    let b = srgb8(16, 12, |_, _, _| 0);
-    assert!(matches!(
-        ssim(&a, &b, RGB_AVERAGED),
-        Err(Error::DimensionMismatch { .. }),
-    ));
-}
-
-#[test]
-fn memory_does_not_grow_with_the_height() {
-    let peak = |width, height| {
-        let base = Gray8::base(width, height);
-        let distorted = Gray8::distort(&base, 20.0);
-        let (score, bytes) = peak_heap(|| ssim(&base, &distorted, RGB_AVERAGED));
-        score.unwrap();
-        bytes
-    };
-    let (low, high) = (peak(192, 192), peak(192, 960));
-    assert_eq!(low, high);
-    // The figure is not zero because nothing was counted: a row has 192 samples.
-    assert!(low > 192 * size_of::<f64>(), "{low} bytes");
+    assert!((score - expected).abs() < 1e-13, "{score}, not {expected}");
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # gen-msssim-goldens.sh — regenerate the reference values that
-# tests/ms_ssim_reference.rs checks `iqa::msssim` against, by running the
+# tests/ms_ssim.rs checks `iqa::msssim` against, by running the
 # ORIGINAL reference implementation: Wang/Simoncelli/Bovik's `msssim.m`
 # (https://ece.uwaterloo.ca/~z70wang/research/ssim/, msssim.zip — contains
 # `msssim.m` and `ssim_index_new.m`). That is the canonical five-scale MS-SSIM;
@@ -11,10 +11,6 @@
 # Octave's `imread` and the Rust test both read).
 #
 #   scripts/gen-msssim-goldens.sh
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features ms-ssim --test ms_ssim_reference \
-#       write_ms_ssim_fixtures -- --ignored
 #
 # The committed goldens are pinned from its output. CI compares them again every month,
 # with `scripts/check-goldens.py`.

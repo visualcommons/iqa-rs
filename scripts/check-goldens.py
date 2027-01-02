@@ -5,7 +5,7 @@
     scripts/check-goldens.py ssim cvvdp # some of them
     scripts/check-goldens.py --no-octave # what needs no Octave
 
-The generators print the tables of tests/*_reference.rs. This script runs them and fails if
+The generators print the tables of tests/*.rs. This script runs them and fails if
 
 - a score differs from the committed one by more than one unit in its last printed digit
   (CVVDP's single-precision scores may also move to the next single-precision number),
@@ -100,7 +100,7 @@ def fixtures_changed():
 
 def check(metric, no_octave):
     test, generators = METRICS[metric]
-    committed = tables((ROOT / f"tests/{test}_reference.rs").read_text())
+    committed = tables((ROOT / f"tests/{test}.rs").read_text())
     failed = not committed
     missing, skipped = set(committed), False
     for generator in generators:

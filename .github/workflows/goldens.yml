@@ -11,7 +11,7 @@ on:
       - .github/workflows/goldens.yml
       - scripts/*goldens*
       - tests/fixtures/**
-      - tests/*_reference.rs
+      - tests/*.rs
       - third_party/**
 
 permissions:

@@ -1,4 +1,4 @@
-% gen-pu21-goldens.m - score the fixtures of tests/pu21_reference.rs with the authors'
+% gen-pu21-goldens.m - score the fixtures of tests/pu21.rs with the authors'
 % PU21 code. Run it through scripts/gen-pu21-goldens.sh, which fetches that code.
 %
 % What is whose:
@@ -16,7 +16,7 @@ pkg load image; % Also makes this a script file, not a function file.
 %
 % The SSIM is that of its authors' `ssim_index.m`, which drops the pixels near the edges.
 % MATLAB returns a value for every pixel, so the planes are first extended by the reach of
-% the window. Its documentation does not say with what. tests/pu21_reference.rs has the
+% the window. Its documentation does not say with what. tests/pu21.rs has the
 % evidence for repeating the outermost pixels.
 function score = ssim(a, ref, name, range)
   assert(strcmp(name, 'DynamicRange'));
@@ -92,7 +92,7 @@ p3 = [0.228974564070 0.691738521837 0.079286914094];
 prophoto = [0.288071128229 0.711843217810 0.000085653961];
 
 % {case, fixture, bits (32 = float), light, luminance weights, gray}, as `cases` in
-% tests/pu21_reference.rs.
+% tests/pu21.rs.
 gog = @(v) pu21_display_model_gog(100, Inf, 2.2).forward(v);
 cases = {
   'linear_4000_float',    'full',  32, @(v) 4000 * v,       bt709,    false;

@@ -18,13 +18,9 @@
 # prints the same goldens.
 #
 # It reads the committed grayscale PGM fixtures and prints the Rust `GOLDENS`
-# table to paste into tests/psnr_hvs_m_reference.rs.
+# table to paste into tests/psnr_hvs_m.rs.
 #
 #   uv run scripts/gen-psnrhvs-goldens.py
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features psnr-hvs-m --test psnr_hvs_m_reference \
-#       write_psnr_hvs_m_fixtures -- --ignored
 
 import os
 import sys
