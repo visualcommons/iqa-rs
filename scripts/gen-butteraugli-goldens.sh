@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
 # gen-butteraugli-goldens.sh — regenerate the reference values that
-# tests/butteraugli_reference.rs checks `iqa::butteraugli` against.
+# tests/butteraugli.rs checks `iqa::butteraugli` against.
 #
 # It builds libjxl's own `butteraugli_main` from the SAME version vendored under
 # third_party/ (v0.8.2), runs it over the committed fixtures, and prints the
-# Rust `GOLDENS` table to paste into tests/butteraugli_reference.rs. The fixtures
+# Rust `GOLDENS` table to paste into tests/butteraugli.rs. The fixtures
 # are the single source of truth: this tool and the Rust test read the identical
 # files, so the comparison isolates exactly what our FFI wrapper adds
 # (color tagging, normalization, planar packing, parameter wiring).
@@ -21,11 +21,7 @@
 # moves the cases in other colors by up to 0.0011; the sRGB ones stay the same.
 #
 # CI runs it every month, with `scripts/check-goldens.py`. Run it by hand after changing
-# the fixtures
-# (regenerate those first with the ignored writer test:
-#   cargo test --features butteraugli --test butteraugli_reference \
-#       write_butteraugli_fixtures -- --ignored
-# ) or to re-verify the goldens against upstream.
+# the fixtures.
 #
 # Run this on a CPU with fused multiply-add: one without it shifts the values by up to
 # 0.00003, more than the test allows on other CPUs.
@@ -55,9 +51,8 @@ BUILD="$SRC/build-lcms2"
 BIN="$BUILD/tools/butteraugli_main"
 
 # (case label, reference fixture, distorted fixture, then optionally the color
-# space and the intensity target) — keep in lockstep with CASES and color_cases()
-# in tests/butteraugli_reference.rs. Butteraugli is asymmetric, so the reference
-# must come first.
+# space and the intensity target). `fixture` in tests/common/mod.rs reads the same files.
+# Butteraugli is asymmetric, so the reference must come first.
 CASES=(
   "gradient_lo gradient_ref.ppm gradient_lo.ppm"
   "gradient_hi gradient_ref.ppm gradient_hi.ppm"

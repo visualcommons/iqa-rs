@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
 #
-# gen-pu21-goldens.sh — regenerate the reference values that tests/pu21_reference.rs
+# gen-pu21-goldens.sh — regenerate the reference values that tests/pu21.rs
 # checks `iqa::pu21_psnr` and `iqa::pu21_ssim` against, by running the AUTHORS' code:
 # Mantiuk & Azimi's `pu21_metric.m` (https://github.com/gfxdisp/pu21). Octave and the
 # Rust test read the same committed PPM fixtures.
 #
 #   scripts/gen-pu21-goldens.sh
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features pu21 --test pu21_reference \
-#       write_pu21_fixtures -- --ignored
 #
 # Two things differ from running it in MATLAB. One line of `pu21_metric.m`, the
 # declaration of an option, is shortened below to syntax that Octave has. And `ssim`, a

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # gen-iwssim-goldens.sh — regenerate the reference values that
-# tests/iw_ssim_reference.rs checks `iqa::iwssim` against, by running the
+# tests/iw_ssim.rs checks `iqa::iwssim` against, by running the
 # ORIGINAL reference implementation: Wang & Li's `iwssim.m`
 # (https://ece.uwaterloo.ca/~z70wang/research/iwssim/, iwssim_iwpsnr.zip —
 # contains `iwssim.m`, `scale_quality_maps.m`, `info_content_weight_map.m`, and
@@ -13,10 +13,6 @@
 # which Octave's `imread` and the Rust test both read).
 #
 #   scripts/gen-iwssim-goldens.sh
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features iw-ssim --test iw_ssim_reference \
-#       write_iw_ssim_fixtures -- --ignored
 #
 # The committed goldens are pinned from its output. CI compares them again every month,
 # with `scripts/check-goldens.py`.

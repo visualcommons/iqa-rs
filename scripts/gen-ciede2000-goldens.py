@@ -32,17 +32,13 @@
 # the white to D65 with its Bradford transform, and decodes the samples.
 #
 # Reads the committed binary (P6) PPM fixtures; the Rust test reads the identical
-# files. Paste the tables into tests/ciede2000_reference.rs.
+# files. Paste the tables into tests/ciede2000.rs.
 #
 #   uv run scripts/gen-ciede2000-goldens.py
 #
 # uv installs the dependencies pinned in the header above. colour-science, the
 # reference itself, is not among them: the script downloads its wheel and checks
 # the SHA-256 on every run, because uv ignores a hash given in a script header.
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features ciede2000 --test ciede2000_reference \
-#       write_ciede2000_fixtures -- --ignored
 
 import atexit
 import hashlib
@@ -107,7 +103,7 @@ FIXTURE_DIR = os.path.join(
 )
 
 # (case label, reference fixture, distorted fixture) — keep in lockstep with the
-# CASES table in tests/ciede2000_reference.rs.
+# files that `fixture` in tests/common/mod.rs reads.
 CASES = [
     ("gradient_lo", "gradient_ref.ppm", "gradient_lo.ppm"),
     ("gradient_hi", "gradient_ref.ppm", "gradient_hi.ppm"),

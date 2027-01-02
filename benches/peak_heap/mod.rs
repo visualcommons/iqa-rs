@@ -1,7 +1,7 @@
 //! A global allocator that records how much heap memory a call needs.
 //!
-//! The benchmark reports the figure, and the tests of SSIM, MS-SSIM, and IW-SSIM
-//! check that it does not depend on the height of the images.
+//! The benchmark reports the figure, and `tests/memory.rs` checks
+//! that it does not depend on the height of the images.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

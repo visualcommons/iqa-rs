@@ -23,7 +23,7 @@
 # (BT.2100-3, note 5f). For peaks outside 400 to 2000 cd/m² this script passes the
 # gamma of the second one, worked out here.
 #
-# Paste the table into tests/delta_e_itp_reference.rs.
+# Paste the table into tests/delta_e_itp.rs.
 #
 #   uv run scripts/gen-delta-e-itp-goldens.py
 #
@@ -211,7 +211,7 @@ def hlg(signal, primaries, peak):
 srgb = relative(colour.models.eotf_sRGB)
 
 # (case, fixture, primaries, light, peak in cd/m², bits), where 0 bits means float.
-# The same cases as in tests/delta_e_itp_reference.rs.
+# The same cases as in tests/delta_e_itp.rs.
 CASES = [
     ("pq_10_bit", "full", BT2020, pq, 10_000, 10),
     ("pq_16_bit_p3", "full", P3, pq, 10_000, 16),

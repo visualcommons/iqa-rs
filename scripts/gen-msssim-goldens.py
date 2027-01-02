@@ -19,14 +19,10 @@
 # same goldens.
 #
 # It reads the committed grayscale PGM fixtures and prints the Rust `GOLDENS`
-# table to paste into tests/ms_ssim_reference.rs. The fixtures are the single
+# table to paste into tests/ms_ssim.rs. The fixtures are the single
 # source of truth: this script and the Rust test read the identical .pgm files.
 #
 #   uv run scripts/gen-msssim-goldens.py
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features ms-ssim --test ms_ssim_reference \
-#       write_ms_ssim_fixtures -- --ignored
 
 import os
 import sys
@@ -47,7 +43,7 @@ FIXTURE_DIR = os.path.join(
 )
 
 # (case label, reference fixture, distorted fixture) — keep in lockstep with the
-# CASES table in tests/ms_ssim_reference.rs.
+# files that `fixture` in tests/common/mod.rs reads.
 CASES = [
     ("gradient_lo", "gradient_ref.pgm", "gradient_lo.pgm"),
     ("gradient_hi", "gradient_ref.pgm", "gradient_hi.pgm"),

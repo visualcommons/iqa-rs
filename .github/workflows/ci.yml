@@ -214,7 +214,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     env:
       CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: qemu-aarch64
-      TEST: cargo test --no-default-features --features ssimulacra2,butteraugli,vendored-lcms2 --test ssimulacra2 --test ssimulacra2_reference --test butteraugli --test butteraugli_reference
+      TEST: cargo test --no-default-features --features ssimulacra2,butteraugli,vendored-lcms2 --test ssimulacra2 --test butteraugli --test native
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,7 +248,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - name: Test
-        run: cargo test --release --no-default-features --features ssimulacra2,butteraugli,vendored-lcms2 --test ssimulacra2_reference --test butteraugli_reference
+        run: cargo test --release --no-default-features --features ssimulacra2,butteraugli,vendored-lcms2 --test ssimulacra2 --test butteraugli
 
   wasm:
     name: Build (wasm32, pure Rust)

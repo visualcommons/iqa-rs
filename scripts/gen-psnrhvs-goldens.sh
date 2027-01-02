@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # gen-psnrhvs-goldens.sh — regenerate the reference values that
-# tests/psnr_hvs_m_reference.rs checks `iqa::psnr_hvs_m` against, by running the
+# tests/psnr_hvs_m.rs checks `iqa::psnr_hvs_m` against, by running the
 # ORIGINAL reference implementation: Nikolay Ponomarenko's `psnrhvsm.m`
 # (https://www.ponomarenko.info/psnrhvsm.m). That is the canonical definition of
 # PSNR-HVS-M; `iqa::psnr_hvs_m` is a direct port of it, so this matches our output
@@ -9,10 +9,6 @@
 # fixtures, which Octave's `imread` and the Rust test both read).
 #
 #   scripts/gen-psnrhvs-goldens.sh
-#
-# Regenerate the fixtures first if they changed:
-#   cargo test --features psnr-hvs-m --test psnr_hvs_m_reference \
-#       write_psnr_hvs_m_fixtures -- --ignored
 #
 # The committed goldens are pinned from its output. CI compares them again every month,
 # with `scripts/check-goldens.py`.

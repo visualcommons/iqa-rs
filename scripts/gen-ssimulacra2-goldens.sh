@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
 # gen-ssimulacra2-goldens.sh — regenerate the reference values that
-# tests/ssimulacra2_reference.rs checks `iqa::ssimulacra2` against.
+# tests/ssimulacra2.rs checks `iqa::ssimulacra2` against.
 #
 # It builds the `ssimulacra2` reference tool from the EXACT cloudinary source we
 # vendor (third_party/ssimulacra2/src — SSIMULACRA 2.1), runs it over the
 # committed fixtures, and prints the Rust `GOLDENS` table to paste into
-# tests/ssimulacra2_reference.rs. The fixtures are the single source of truth:
+# tests/ssimulacra2.rs. The fixtures are the single source of truth:
 # this tool and the Rust test read the identical files, so the comparison
 # isolates exactly what our FFI wrapper adds (color tagging, normalization, planar
 # packing, the SIMD row-padding fill).
@@ -24,10 +24,7 @@
 # identical). SSIMULACRA2 takes no tuning parameters.
 #
 # CI runs it every month, with `scripts/check-goldens.py`. Run it by hand after changing
-# the fixtures (regenerate those first with the ignored writer test:
-#   cargo test --features ssimulacra2 --test ssimulacra2_reference \
-#       write_ssimulacra2_fixtures -- --ignored
-# ) or to re-verify the goldens against upstream.
+# the fixtures.
 #
 # Build cache: $SSIMULACRA2_REF_DIR (default target/ssimulacra2-ref, gitignored),
 # one directory per submodule commit. Delete it to force a clean rebuild.
@@ -53,9 +50,8 @@ FIXTURES="$REPO_ROOT/tests/fixtures/ssimulacra2"
 REF_DIR="${SSIMULACRA2_REF_DIR:-$REPO_ROOT/target/ssimulacra2-ref}"
 
 # (case label, reference fixture, distorted fixture) — keep in lockstep with the
-# CASES and COLOR_CASES tables in tests/ssimulacra2_reference.rs. The PNG files
-# declare their own color. SSIMULACRA2 is asymmetric, so
-# the reference must come first.
+# files that `fixture` in tests/common/mod.rs reads. The PNG files declare their own
+# color. SSIMULACRA2 is asymmetric, so the reference must come first.
 CASES=(
   "gradient_lo   gradient_ref.ppm gradient_lo.ppm"
   "gradient_hi   gradient_ref.ppm gradient_hi.ppm"
@@ -176,8 +172,7 @@ for entry in "${CASES[@]}"; do
       echo "warning: $label is non-deterministic across runs (the reference does" >&2
       echo "         not initialize its SIMD row padding); dropping it." >&2
       echo "         Remove the \"$label\" case + fixtures from" >&2
-      echo "         tests/ssimulacra2_reference.rs; the in-crate odd-width tests" >&2
-      echo "         (tests/ssimulacra2.rs) still cover the padding fix." >&2
+      echo "         tests/ssimulacra2.rs; tests/native.rs still covers the padding." >&2
       continue
     fi
   fi
