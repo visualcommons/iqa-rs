@@ -1,26 +1,7 @@
 #!/usr/bin/env bash
 #
-# check-size.sh — measure iqa's compiled footprint per feature combination and
-# verify the C++ FFI dependency compiles away cleanly when its features are
-# disabled.
-#
-# For every unique feature-flag combination it builds the library and reports:
-#   * the size of the compiled `libiqa.rlib`
-#   * the total bytes of native `.a` archives the build script emits (the
-#     `cc`-compiled libiqa_native.a + libhwy.a + liblcms2.a — see build.rs)
-#
-# It then enforces two hard invariants for every *pure-Rust* combo (anything
-# without `ssimulacra2` or `butteraugli`):
-#   1. zero native `.a` bytes — the FFI must contribute no compiled code, and
-#   2. neither `cc` nor `pkg-config` appears in the build-dependency graph.
-# A violation exits non-zero so CI can gate on it.
-#
-# Finally it reports the published-crate size (`cargo package --list`) as an
-# informational signal for "is the library reasonably sized given its scope".
-#
-# Portability: sizes are measured with `wc -c` (POSIX, identical on macOS/BSD
-# and Linux/GNU) rather than `stat`, whose size flag differs between the two
-# (`stat -f%z` vs `stat -c%s`).
+# Prints the compiled size of `iqa` with several sets of features, and the size of its package.
+# Fails if a set of only pure-Rust metrics compiles any C++ or depends on `cc` or `pkg-config`.
 
 set -euo pipefail
 
@@ -43,8 +24,7 @@ COMBOS=(
   "full|--no-default-features --features full,vendored-lcms2|ffi"
 )
 
-# Total size in bytes of the given files. Missing paths contribute 0. Uses
-# `wc -c` for cross-platform consistency (see header note).
+# Total size in bytes of the given files. Missing paths contribute 0.
 bytes() {
   local total=0 n f
   for f in "$@"; do

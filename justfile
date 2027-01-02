@@ -44,54 +44,18 @@ coverage:
 size:
     ./scripts/check-size.sh
 
-# --- Mutation testing -------------------------------------------------------
-# Install once with `cargo install cargo-mutants`. A surviving (MISSED) mutant
-# is a hole in the suite; the bar is zero survivors except the documented
-# equivalents in `.cargo/mutants.toml`. Features are scoped per metric so each
-# run rebuilds only what its metric needs.
-
-# Mutation-test PSNR.
-mutants-psnr:
-    cargo mutants --no-default-features --features psnr -f src/psnr.rs
-
-# Mutation-test SSIM. `ms-ssim` and `iw-ssim` are enabled too: src/ssim.rs also
-# computes the contrast-structure (cs) term and the per-position cs/full maps,
-# which only MS-SSIM and IW-SSIM consume, so their tests are what pin those lines.
-mutants-ssim:
-    cargo mutants --no-default-features --features ssim,ms-ssim,iw-ssim -f src/ssim.rs
-
-# Mutation-test DSSIM (the transform itself; `dssim` pulls in `ssim`).
-mutants-dssim:
-    cargo mutants --no-default-features --features dssim -f src/dssim.rs
-
-# Mutation-test the image and color model every metric reads its input through,
-# including the Rec.709 luma weights and the channel selection. `ssim` is enabled
-# as the user of the minimum-size check, and `delta-e-itp` and `pu21` as those of
-# display light.
-mutants-model:
-    cargo mutants --no-default-features --features psnr,ssim,delta-e-itp,pu21 -f src/image.rs -f src/color.rs
+# Needs `cargo install cargo-mutants`. `just mutants iw-ssim` takes one metric; `model` is the
+# image and color types. A mutant that is missed is a hole in the tests. Skips the C++.
+# Break the code in every way cargo-mutants knows, and check that a test fails each time.
+mutants metric:
+    CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo mutants --no-default-features \
+        --features {{ if metric == "model" { "psnr,ssim,delta-e-itp,pu21" } else { metric + ",vendored-lcms2" } }} \
+        {{ if metric == "model" { "-f src/image.rs -f src/color.rs" } else { "-f 'src/" + replace(metric, "-", "_") + ".rs' -f 'src/" + replace(metric, "-", "_") + "/*.rs'" } }}
 
 # Needs uv, Octave, CMake, Ninja, and a C++ compiler. `just check-goldens ssim` checks one metric.
 # Run the reference programs again and compare their scores with the committed ones.
 check-goldens *args:
     ./scripts/check-goldens.py {{args}}
-
-# Mutation-test the model and all three previously-untested metrics.
-mutants: mutants-model mutants-psnr mutants-ssim mutants-dssim
-
-# Audit sweep over the already-"stable" metrics. Slow: the FFI metrics rebuild
-# vendored C/C++. cargo-mutants only mutates the Rust wrappers; the C++ cores
-# stay pinned by their golden reference tests.
-mutants-sweep:
-    cargo mutants --no-default-features --features ms-ssim -f src/ms_ssim.rs
-    cargo mutants --no-default-features --features iw-ssim -f src/iw_ssim.rs
-    cargo mutants --no-default-features --features psnr-hvs-m -f src/psnr_hvs_m.rs
-    cargo mutants --no-default-features --features ciede2000 -f src/ciede2000.rs
-    cargo mutants --no-default-features --features delta-e-itp -f src/delta_e_itp.rs
-    cargo mutants --no-default-features --features pu21 -f src/pu21.rs
-    cargo mutants --no-default-features --features cvvdp -f 'src/cvvdp/*.rs'
-    cargo mutants --no-default-features --features ssimulacra2,vendored-lcms2 -f src/ssimulacra2/mod.rs -f src/ssimulacra2/ffi.rs
-    cargo mutants --no-default-features --features butteraugli,vendored-lcms2 -f src/butteraugli/mod.rs -f src/butteraugli/ffi.rs
 
 # Read and sign audited code. Needs mise, on Linux.
 countersign *args:

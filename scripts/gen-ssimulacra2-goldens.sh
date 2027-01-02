@@ -1,46 +1,17 @@
 #!/usr/bin/env bash
 #
-# gen-ssimulacra2-goldens.sh — regenerate the reference values that
-# tests/ssimulacra2.rs checks `iqa::ssimulacra2` against.
+# Prints the table of tests/ssimulacra2.rs: the scores of the `ssimulacra2` tool, built from
+# third_party/ssimulacra2, for the committed fixtures. The tool of libjxl v0.8.2 is version
+# 2.0 of the metric, whose scores differ.
 #
-# It builds the `ssimulacra2` reference tool from the EXACT cloudinary source we
-# vendor (third_party/ssimulacra2/src — SSIMULACRA 2.1), runs it over the
-# committed fixtures, and prints the Rust `GOLDENS` table to paste into
-# tests/ssimulacra2.rs. The fixtures are the single source of truth:
-# this tool and the Rust test read the identical files, so the comparison
-# isolates exactly what our FFI wrapper adds (color tagging, normalization, planar
-# packing, the SIMD row-padding fill).
+# Run it on a CPU with fused multiply-add. One without shifts the scores by up to 0.01, more
+# than the test allows on other CPUs. Without -ffp-contract=off, they would depend on the
+# default target of the compiler.
 #
-# Why build the vendored submodule and not a libjxl release: SSIMULACRA2 changed
-# numerically between 2.0 and 2.1 (April 2023 — different XYB rescaling and
-# retuned weights). libjxl <= v0.8.2 ships 2.0, which does NOT match our vendored
-# 2.1 (gradient_lo scores 19.3 under 2.0 vs 53.8 under 2.1). Building the pinned
-# submodule source is the only oracle guaranteed to be the same algorithm version
-# our shim binds — and its `ssimulacra2_main.cc` loads images via its own
-# libjxl path (SetFromFile -> CodecInOut), independent of our shim's MakeBundle,
-# so it still cross-validates our wrapper rather than tautologically agreeing.
-#
-# `ssimulacra2 ref.ppm dist.ppm` prints one line: the score (-inf..100, 100 =
-# identical). SSIMULACRA2 takes no tuning parameters.
-#
-# CI runs it every month, with `scripts/check-goldens.py`. Run it by hand after changing
-# the fixtures.
-#
-# Build cache: $SSIMULACRA2_REF_DIR (default target/ssimulacra2-ref, gitignored),
-# one directory per submodule commit. Delete it to force a clean rebuild.
-#
-# System dependencies (the vendored src links them; only the PNM and PNG
-# decoders are exercised, but the tool links the full extras codec set):
+# The build is kept in $SSIMULACRA2_REF_DIR (default target/ssimulacra2-ref). It needs:
 #   macOS:  brew install cmake ninja highway little-cms2 jpeg-turbo libpng
 #   Debian: sudo apt install cmake ninja-build libhwy-dev liblcms2-dev \
 #                            libjpeg-dev libpng-dev
-# The goldens came out the same to 8 decimals with Highway 1.2 and lcms2 2.16 as
-# with Highway 1.4 and lcms2 2.19. Run this on a CPU with fused multiply-add: one
-# without it shifts them by up to 0.01, more than the test allows on other CPUs.
-#
-# -ffp-contract=off stops the compiler from merging a multiplication and an addition
-# into one instruction, which rounds once instead of twice. GCC does that wherever its
-# default target has the instruction, and the scores then depend on the machine.
 
 set -euo pipefail
 

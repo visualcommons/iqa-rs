@@ -1,37 +1,14 @@
 #!/usr/bin/env bash
 #
-# gen-iwssim-goldens.sh — regenerate the reference values that
-# tests/iw_ssim.rs checks `iqa::iwssim` against, by running the
-# ORIGINAL reference implementation: Wang & Li's `iwssim.m`
-# (https://ece.uwaterloo.ca/~z70wang/research/iwssim/, iwssim_iwpsnr.zip —
-# contains `iwssim.m`, `scale_quality_maps.m`, `info_content_weight_map.m`, and
-# `imenlarge2.m`) on top of Simoncelli's matlabPyrTools (for `buildLpyr` and
-# friends). `iqa::iwssim` reproduces that five-scale metric (the same
-# sqrt(2)-scaled binom5 Laplacian pyramid, the same GSM information weighting,
-# the same cs-then-full-SSIM combination), so this matches our output against the
-# source of truth on identical pixels (the committed grayscale PGM fixtures,
-# which Octave's `imread` and the Rust test both read).
+# Prints the table of tests/iw_ssim.rs: the scores of the authors' `iwssim.m`
+# (https://ece.uwaterloo.ca/~z70wang/research/iwssim/) for the committed fixtures. It runs
+# on matlabPyrTools, whose `.m` versions of its MEX functions are enough.
 #
-#   scripts/gen-iwssim-goldens.sh
-#
-# The committed goldens are pinned from its output. CI compares them again every month,
-# with `scripts/check-goldens.py`.
-# `scripts/gen-iwssim-goldens.py` is an independent NumPy/`pyrtools`
-# reimplementation kept as a no-Octave cross-check; both print the same goldens.
-#
-# Dependencies: `octave` with the `image` package (for `imread`/`imresize`) and
-# `git` (to fetch matlabPyrTools). On macOS:
+# Needs `octave` with the `image` package, for `imread` and `imresize`. On macOS:
 #   brew install octave && octave --eval "pkg install -forge image"
 #
-# No MEX compilation is required: matlabPyrTools ships pure-`.m` fallbacks
-# (`corrDn.m`/`upConv.m` via `rconv2`, plus `innerProd.m`) that implement the
-# exact reflect1 behavior the metric needs; Octave uses them automatically when
-# the compiled MEX is absent.
-#
-# `iwssim_iwpsnr.zip` and matlabPyrTools are fetched into $REF_DIR (default
-# target/ref-oracle, gitignored and excluded from the packaged crate). The
-# Waterloo code is academically licensed — research use only — so it is fetched
-# on demand and never committed or published.
+# Downloads go to $IQA_REF_ORACLE_DIR (default target/ref-oracle). The authors license
+# their code for research only, so it is never committed or published.
 
 set -euo pipefail
 

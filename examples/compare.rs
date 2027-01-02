@@ -1,18 +1,9 @@
-//! Compares two images with every metric `iqa` enables by default.
-//!
-//! Run it with two image files — PNG or JPEG, any size, color or grayscale:
+//! Decodes two PNG or JPEG files with the `image` crate, and scores them with every metric
+//! that is enabled.
 //!
 //! ```text
 //! cargo run --release --example compare -- reference.png distorted.jpg
 //! ```
-//!
-//! Add `--features psnr-hvs-m,iw-ssim` to include PSNR-HVS-M and IW-SSIM. They are not on by
-//! default because of the licensing of the code they are ported from.
-//!
-//! `iqa` deliberately does not decode image formats; that one job is left
-//! to the caller. This example shows the whole pipeline: the `image` crate
-//! decodes the files, and a few lines turn each decoded image into the
-//! `iqa::Image` type the metrics consume.
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -20,18 +11,7 @@ use std::path::Path;
 
 use iqa::{ColorSpace, Image, ImageView, PsnrMode, PsnrOptions, Rgb8};
 
-/// Decodes an image file and converts it into the `iqa` input type.
-///
-/// This is the one conversion step `iqa` leaves to the caller. The `image`
-/// crate decodes the file; `to_rgb8()` normalizes whatever it found —
-/// grayscale, RGBA, 16-bit, palette — into 8-bit RGB; and `into_raw()` yields
-/// exactly the tightly packed, row-major sample buffer `Image::srgb8` expects.
-///
-/// The result is an `Image<Rgb8>`: its channel layout and sample type are now
-/// fixed in its type, and `srgb8` declares its color to be sRGB. This example
-/// assumes that of every file; use `Image::new` to state another color. (For a
-/// 16-bit pipeline the same shape works with
-/// `image::DynamicImage::to_rgb16()` and `Image::srgb16`.)
+/// Reads a file as 8-bit RGB, and takes it to be sRGB. [`Image::new`] takes other colors.
 fn load(path: &Path) -> Result<Image<Rgb8>, Box<dyn Error>> {
     let decoded = image::open(path)?.to_rgb8();
     let (width, height) = decoded.dimensions();
@@ -53,14 +33,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     describe("distorted", &distorted_path, &distorted);
     println!();
 
-    // Every metric requires its two inputs to share one pixel format. Both
-    // images are `Image<Rgb8>`, so these calls type-check. Passing, say, an
-    // `Image<Gray8>` as one argument would not compile at all — a mismatch
-    // can never reach run time as a wrong score.
-    //
-    // Dimensions, significant bits, and color are only known at run time. A
-    // metric compares them first and reports a difference as an error, which
-    // `report` prints below.
     report(
         "PSNR (RGB-averaged)",
         iqa::psnr(&reference, &distorted, PsnrOptions::default()),

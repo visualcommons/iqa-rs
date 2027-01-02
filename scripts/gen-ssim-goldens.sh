@@ -1,24 +1,13 @@
 #!/usr/bin/env bash
 #
-# gen-ssim-goldens.sh — regenerate the reference values that
-# tests/ssim.rs checks `iqa::ssim` against, by running the AUTHORS'
-# implementation: Wang, Bovik, Sheikh & Simoncelli's `ssim_index.m`
-# (https://ece.uwaterloo.ca/~z70wang/research/ssim/). Octave's `imread` and the
-# Rust test read the same committed grayscale PGM fixtures, so the comparison is
-# on identical pixels.
+# Prints the table of tests/ssim.rs: the scores of the authors' `ssim_index.m`
+# (https://ece.uwaterloo.ca/~z70wang/research/ssim/) for the committed fixtures.
 #
-#   scripts/gen-ssim-goldens.sh
-#
-# The committed goldens are pinned from its output. CI compares them again every month,
-# with `scripts/check-goldens.py`.
-#
-# Dependencies: `octave` with the `image` package (for `imread`, `fspecial`). On
-# macOS:
+# Needs `octave` with the `image` package, for `imread` and `fspecial`. On macOS:
 #   brew install octave && octave --eval "pkg install -forge image"
 #
-# `ssim_index.m` is downloaded into $REF_DIR (default target/ref-oracle,
-# gitignored and excluded from the packaged crate). It is academically licensed —
-# research use only — so it is fetched on demand and never committed or published.
+# Downloads go to $IQA_REF_ORACLE_DIR (default target/ref-oracle). The authors license
+# their code for research only, so it is never committed or published.
 
 set -euo pipefail
 

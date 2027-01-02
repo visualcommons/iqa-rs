@@ -1,15 +1,6 @@
-# cargo-mutants configuration.
-#
-# Mutation testing is the completeness gate for iqa's metric test suites: if a
-# deliberately broken (mutated) copy of a metric still passes the tests, the
-# suite has a hole.
-#
-# Feature selection differs per metric, so that each run rebuilds only what its
-# metric needs. It is passed on the command line by the `mutants-*` recipes in
-# the justfile rather than pinned here.
+# For `just mutants`.
 
-# The suite builds vendored C/C++ for the FFI metrics, so give the auto-derived
-# per-mutant test timeout generous headroom to avoid false timeouts.
+# The C++ metrics take long to build.
 minimum_test_timeout = 60
 timeout_multiplier = 3.0
 

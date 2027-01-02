@@ -1,42 +1,17 @@
 #!/usr/bin/env bash
 #
-# gen-butteraugli-goldens.sh — regenerate the reference values that
-# tests/butteraugli.rs checks `iqa::butteraugli` against.
+# Prints the table of tests/butteraugli.rs: the "3-norm" that `butteraugli_main` of libjxl
+# v0.8.2, the version in third_party/, prints for the committed fixtures.
 #
-# It builds libjxl's own `butteraugli_main` from the SAME version vendored under
-# third_party/ (v0.8.2), runs it over the committed fixtures, and prints the
-# Rust `GOLDENS` table to paste into tests/butteraugli.rs. The fixtures
-# are the single source of truth: this tool and the Rust test read the identical
-# files, so the comparison isolates exactly what our FFI wrapper adds
-# (color tagging, normalization, planar packing, parameter wiring).
+# Run it on a CPU with fused multiply-add. One without shifts the scores by up to 0.00003,
+# more than the test allows on other CPUs.
 #
-# `butteraugli_main ref.ppm dist.ppm` prints two lines — the max-norm
-# ButteraugliDistance, then `3-norm: <value>` from ComputeDistanceP(.., 3.0).
-# Its defaults (intensity_target=80, hf_asymmetry=1.0, pnorm=3) are exactly
-# `ButteraugliOptions::default()` for SDR, so the `3-norm:` line is the value we
-# match. PQ and HLG cases pass the luminance their images state instead.
+# The build differs from libjxl's default in three ways:
+#   - lcms2 converts color, as in `iqa`. skcms moves scores by up to 0.0011.
+#   - -ffp-contract=off, or the scores depend on the default target of the compiler.
+#   - no PNG, JPEG, EXR, and GIF codecs, and no headers of a libjxl from Homebrew.
 #
-# The tool converts color with lcms2 here, as the vendored libjxl subset does, and
-# not with libjxl's default, skcms. skcms approximates the transfer functions, which
-# moves the cases in other colors by up to 0.0011; the sRGB ones stay the same.
-#
-# CI runs it every month, with `scripts/check-goldens.py`. Run it by hand after changing
-# the fixtures.
-#
-# Run this on a CPU with fused multiply-add: one without it shifts the values by up to
-# 0.00003, more than the test allows on other CPUs.
-#
-# -ffp-contract=off stops the compiler from merging a multiplication and an addition
-# into one instruction, which rounds once instead of twice. GCC does that wherever its
-# default target has the instruction, and the scores then depend on the machine.
-#
-# Build cache: $BUTTERAUGLI_REF_DIR (default target/butteraugli-ref, gitignored).
-# Delete it to force a clean rebuild.
-#
-# macOS note: the build passes -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew so a
-# newer Homebrew libjxl header can't shadow the in-tree v0.8.2 one, and disables
-# the optional image codecs (PNG/JPEG/EXR/GIF) so no system libpng/etc. is
-# needed — hence PPM fixtures, which libjxl decodes natively.
+# It is kept in $BUTTERAUGLI_REF_DIR (default target/butteraugli-ref).
 
 set -euo pipefail
 

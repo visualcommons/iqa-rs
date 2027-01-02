@@ -6,19 +6,8 @@
 # ]
 # ///
 #
-# gen-psnrhvs-goldens.py — a no-dependency cross-check of the PSNR-HVS-M goldens.
-#
-# The AUTHORITATIVE goldens come from `scripts/gen-psnrhvs-goldens.sh`, which runs
-# the original reference `psnrhvsm.m` (Ponomarenko et al. 2007) under Octave. This
-# script is an INDEPENDENT NumPy reimplementation of that same algorithm (its
-# CSFCof/MaskCof tables, its maskeff with the N-1 sample variance MATLAB's `var`
-# uses, its DC-exempt masking threshold, and the 255^2/MSE dB conversion), written
-# separately from both the Rust and the .m. It exists so the goldens can be
-# re-derived without Octave and so a third implementation has to agree — it
-# prints the same goldens.
-#
-# It reads the committed grayscale PGM fixtures and prints the Rust `GOLDENS`
-# table to paste into tests/psnr_hvs_m.rs.
+# A second implementation in NumPy, written from the reference and not from the Rust, which
+# prints the same table as `gen-psnrhvs-goldens.sh` without Octave.
 #
 #   uv run scripts/gen-psnrhvs-goldens.py
 
