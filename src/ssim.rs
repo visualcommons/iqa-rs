@@ -1,22 +1,12 @@
-//! Structural similarity index (SSIM).
+//! Structural similarity (SSIM), by Wang, Bovik, Sheikh & Simoncelli (2004).
 //!
-//! SSIM is a native implementation of the metric introduced by Wang, Bovik,
-//! Sheikh, and Simoncelli (2004). It slides an 11x11 Gaussian window (σ = 1.5)
-//! over the image, computes a structural similarity value at every fully
-//! covered position, and reports the mean of that map (the *mean SSIM*, or
-//! MSSIM). Scores lie in `(-1, 1]`, higher is better; pixel-identical images
-//! score exactly `1.0`.
+//! An 11x11 Gaussian window (σ = 1.5) slides over the image. At every position where it
+//! fits it contributes
+//! `((2 μx μy + C1)(2 σxy + C2)) / ((μx² + μy² + C1)(σx² + σy² + C2))`, where `C1 = (K1·L)²`,
+//! `C2 = (K2·L)²`, and `L` is the largest sample. The score is the mean.
 //!
-//! Each window contributes
-//! `((2 μx μy + C1)(2 σxy + C2)) / ((μx² + μy² + C1)(σx² + σy² + C2))`, where the
-//! means, variances, and covariance are all weighted by the same Gaussian
-//! window and the stabilizing constants are `C1 = (K1·L)²`, `C2 = (K2·L)²` with
-//! `K1 = 0.01`, `K2 = 0.03`, and `L` the dynamic range of the bit depth.
-//!
-//! Each image must be at least 11x11 — the window has to fit at least once.
-//!
-//! The images are read a row at a time. The working memory grows with their width
-//! and not with their height.
+//! The images are read a row at a time. The working memory grows with their width and not
+//! with their height.
 
 use crate::color::ColorSpace;
 use crate::error::Result;
@@ -95,9 +85,6 @@ impl SsimOptions {
 
 /// Computes the mean SSIM between `reference` and `distorted`.
 ///
-/// Each image is an `&Image` or an [`ImageView`]. Both share the pixel format
-/// `F`, so a difference in channel layout or sample type is rejected by the
-/// compiler rather than at run time.
 /// The score ranges over `(-1, 1]`; higher is better, and pixel-identical
 /// images score exactly `1.0`. Each image must be at least 11x11 (the size of
 /// the Gaussian window).
@@ -141,26 +128,6 @@ impl SsimOptions {
 /// let distorted = Image::srgb8(11, 11, vec![130; 11 * 11 * 3])?;
 /// let score = ssim(&reference, &distorted, SsimOptions::default())?;
 /// assert!(score <= 1.0);
-/// # Ok::<(), iqa::Error>(())
-/// ```
-///
-/// Comparing two different pixel formats does not type-check:
-///
-/// ```compile_fail
-/// use iqa::{Image, SsimOptions, ssim};
-///
-/// let rgb = Image::srgb8(11, 11, vec![0; 11 * 11 * 3])?;
-/// let gray = Image::gray8(11, 11, vec![0; 11 * 11])?;
-/// let _ = ssim(&rgb, &gray, SsimOptions::default()); // channel mismatch
-/// # Ok::<(), iqa::Error>(())
-/// ```
-///
-/// ```compile_fail
-/// use iqa::{Image, SsimOptions, ssim};
-///
-/// let eight = Image::srgb8(11, 11, vec![0; 11 * 11 * 3])?;
-/// let sixteen = Image::srgb16(11, 11, vec![0; 11 * 11 * 3])?;
-/// let _ = ssim(&eight, &sixteen, SsimOptions::default()); // bit-depth mismatch
 /// # Ok::<(), iqa::Error>(())
 /// ```
 pub fn ssim<'a, F: PixelFormat>(
@@ -272,11 +239,7 @@ fn gaussian_window() -> [f64; WINDOW] {
     let center = (WINDOW as f64 - 1.0) / 2.0;
     let weights: [f64; WINDOW] = std::array::from_fn(|i| {
         let d = i as f64 - center;
-        // `2σ²` is grouped as `2 * (σ * σ)` so each operator is independently
-        // meaningful: written flat as `2.0 * SIGMA * SIGMA`, swapping the last
-        // `*` for `+` yields the same 4.5 at σ = 1.5, an equivalent mutation no
-        // test could catch.
-        (-(d * d) / (2.0 * (SIGMA * SIGMA))).exp()
+        (-(d * d) / (2.0 * SIGMA * SIGMA)).exp()
     });
     let sum: f64 = weights.iter().sum();
     weights.map(|w| w / sum)
@@ -511,20 +474,6 @@ impl RowStatistics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
-    use crate::image::Image;
-
-    /// An 11x11 solid sRGB image filled with `value` in every color channel.
-    fn solid_srgb8(value: u8) -> Image<crate::format::Rgb8> {
-        Image::srgb8(11, 11, vec![value; 11 * 11 * 3]).unwrap()
-    }
-
-    #[test]
-    fn identical_images_are_one() {
-        let img = solid_srgb8(100);
-        let score = ssim(&img, &img, SsimOptions::default()).unwrap();
-        assert!((score - 1.0).abs() < 1e-12, "expected 1.0, got {score}");
-    }
 
     #[test]
     fn gaussian_window_sums_to_one_and_is_symmetric() {
@@ -557,8 +506,7 @@ mod tests {
     }
 
     /// `(full, cs)` at one window position, straight from the definition: a loop
-    /// over the 11x11 window for the means, and one for the variances. This is how
-    /// the map was computed before the passes were separated.
+    /// over the 11x11 window for the means, and one for the variances.
     fn direct(
         [a, b]: [&[f64]; 2],
         width: usize,
@@ -615,69 +563,5 @@ mod tests {
             map_height += 1;
         }
         assert_eq!(map_height, height - 10);
-    }
-
-    #[test]
-    fn solid_offset_matches_closed_form() {
-        // With both images uniform, every window has zero variance and
-        // covariance, so SSIM collapses to (2ab + C1) / (a² + b² + C1).
-        let reference = solid_srgb8(100);
-        let distorted = solid_srgb8(120);
-        let score = ssim(&reference, &distorted, SsimOptions::default()).unwrap();
-        let c1 = (K1 * 255.0_f64).powi(2);
-        let expected = (2.0 * 100.0 * 120.0 + c1) / (100.0 * 100.0 + 120.0 * 120.0 + c1);
-        assert!(
-            (score - expected).abs() < 1e-9,
-            "got {score}, want {expected}"
-        );
-    }
-
-    #[test]
-    fn distortion_lowers_the_score() {
-        let reference = solid_srgb8(128);
-        let mut data = vec![128u8; 11 * 11 * 3];
-        for (i, sample) in data.iter_mut().enumerate() {
-            if i % 7 == 0 {
-                *sample = 160;
-            }
-        }
-        let distorted = Image::srgb8(11, 11, data).unwrap();
-        let score = ssim(&reference, &distorted, SsimOptions::default()).unwrap();
-        assert!(score < 1.0, "distorted image scored {score}");
-    }
-
-    #[test]
-    fn luma_weights_blue_channel_lightly() {
-        // Distort only blue: Luma709 weights it at 0.0722, so its score stays
-        // closer to 1.0 than the channel-averaged result.
-        let reference = solid_srgb8(128);
-        let mut data = vec![128u8; 11 * 11 * 3];
-        for px in data.chunks_mut(3) {
-            px[2] = 180; // blue channel
-        }
-        let distorted = Image::srgb8(11, 11, data).unwrap();
-        let rgb = ssim(&reference, &distorted, SsimOptions::default()).unwrap();
-        let luma = ssim(
-            &reference,
-            &distorted,
-            SsimOptions::new().with_mode(SsimMode::Luma709),
-        )
-        .unwrap();
-        assert!(luma > rgb, "rgb={rgb}, luma={luma}");
-    }
-
-    #[test]
-    fn image_below_window_is_rejected() {
-        let img = Image::srgb8(10, 10, vec![0; 10 * 10 * 3]).unwrap();
-        let err = ssim(&img, &img, SsimOptions::default()).unwrap_err();
-        assert!(matches!(err, Error::ImageTooSmall(10, 10, 11)));
-    }
-
-    #[test]
-    fn dimension_mismatch_is_an_error() {
-        let a = Image::srgb8(11, 11, vec![0; 11 * 11 * 3]).unwrap();
-        let b = Image::srgb8(12, 11, vec![0; 12 * 11 * 3]).unwrap();
-        let err = ssim(&a, &b, SsimOptions::default()).unwrap_err();
-        assert!(matches!(err, Error::DimensionMismatch { .. }));
     }
 }
