@@ -9,6 +9,77 @@ from [Conventional Commits](https://www.conventionalcommits.org).
 
 ## [Unreleased]
 
+## [2.0.0](https://github.com/visualcommons/iqa-rs/compare/iqa-v1.2.1...iqa-v2.0.0) - 2027-01-02
+
+### Added
+
+- [**breaking**] take IW-SSIM out of the default features ([#116](https://github.com/visualcommons/iqa-rs/pull/116))
+- add CVVDP for still images ([#107](https://github.com/visualcommons/iqa-rs/pull/107))
+- add PU21-PSNR and PU21-SSIM for HDR ([#104](https://github.com/visualcommons/iqa-rs/pull/104))
+- add the ΔE ITP color difference for HDR ([#103](https://github.com/visualcommons/iqa-rs/pull/103))
+- convert images and color of gamut-core 4.x ([#102](https://github.com/visualcommons/iqa-rs/pull/102))
+- *(cli)* show published interpretations of scores ([#101](https://github.com/visualcommons/iqa-rs/pull/101))
+- *(cli)* read AVIF and JPEG XL files ([#97](https://github.com/visualcommons/iqa-rs/pull/97))
+- *(cli)* read TIFF and EXR files ([#95](https://github.com/visualcommons/iqa-rs/pull/95))
+- [**breaking**] score declared color and alpha with SSIMULACRA2 and Butteraugli ([#90](https://github.com/visualcommons/iqa-rs/pull/90))
+- score any declared depth and color with the native metrics ([#89](https://github.com/visualcommons/iqa-rs/pull/89))
+- [**breaking**] redesign the image model for depth, color and size ([#88](https://github.com/visualcommons/iqa-rs/pull/88))
+- *(cli)* add short flags and --decimals ([#86](https://github.com/visualcommons/iqa-rs/pull/86))
+
+### Fixed
+
+- *(iqa-cli)* refuse ICC profiles with the BT.709 curve ([#127](https://github.com/visualcommons/iqa-rs/pull/127))
+- compile the C++ metrics with -ffp-contract=off ([#126](https://github.com/visualcommons/iqa-rs/pull/126))
+- *(cli)* turn JPEG, PNG, and TIFF images as their orientation tag says ([#115](https://github.com/visualcommons/iqa-rs/pull/115))
+- *(iw-ssim)* count rounding-level eigenvalues as zero ([#113](https://github.com/visualcommons/iqa-rs/pull/113))
+- round SSIMULACRA2's opsin bias the same on every platform ([#114](https://github.com/visualcommons/iqa-rs/pull/114))
+- scale samples for the C++ metrics as libjxl's loader does ([#112](https://github.com/visualcommons/iqa-rs/pull/112))
+- [**breaking**] make psnr-hvs-m opt-in and disclose its license ([#94](https://github.com/visualcommons/iqa-rs/pull/94))
+- *(cli)* [**breaking**] honor bit depth, alpha and declared color ([#92](https://github.com/visualcommons/iqa-rs/pull/92))
+- keep the C++ metrics off SVE on aarch64 ([#87](https://github.com/visualcommons/iqa-rs/pull/87))
+- [**breaking**] contain C++ failures at the FFI boundary ([#84](https://github.com/visualcommons/iqa-rs/pull/84))
+- *(ms-ssim)* match msssim.m on odd sizes and five-scale weights ([#78](https://github.com/visualcommons/iqa-rs/pull/78))
+- *(build)* let system-lcms2 win when both lcms2 backends are enabled ([#75](https://github.com/visualcommons/iqa-rs/pull/75))
+
+### Other
+
+- check the exact buffer sizes behind the limit of the C++ metrics
+- mutate the model with every test that covers it
+- drop a hue guard and name the residual band of IW-SSIM
+- score a single transparent pixel with the C++ metrics
+- build without warnings when no metric is enabled
+- cut script and example comments to what a reader needs
+- *(ssim)* square sigma in one operation
+- cut the comments of the manifest
+- say once what holds for every metric
+- *(psnr-hvs-m)* read blocks straight from the image
+- *(ssim)* share the scales of MS-SSIM and IW-SSIM
+- *(ffi)* share the checks of both C++ metrics
+- check every metric with random images and its authors' scores
+- cut the README to what a user needs and drop the migration guide
+- *(ciede2000)* cite the equations of the paper instead of a copy of them
+- drop score changes nobody can reproduce from the migration guide ([#131](https://github.com/visualcommons/iqa-rs/pull/131))
+- *(iqa-cli)* [**breaking**] decode and read color with the gamut crates ([#128](https://github.com/visualcommons/iqa-rs/pull/128))
+- report audited code with countersign ([#130](https://github.com/visualcommons/iqa-rs/pull/130))
+- open release pull requests as a GitHub App ([#125](https://github.com/visualcommons/iqa-rs/pull/125))
+- score compressed photographs with every metric ([#120](https://github.com/visualcommons/iqa-rs/pull/120))
+- run the reference programs again and compare their scores ([#118](https://github.com/visualcommons/iqa-rs/pull/118))
+- remove claims without committed evidence, and add CONTRIBUTING.md ([#119](https://github.com/visualcommons/iqa-rs/pull/119))
+- say what each metric is for and on what evidence ([#117](https://github.com/visualcommons/iqa-rs/pull/117))
+- bump the actions group across 1 directory with 2 updates ([#79](https://github.com/visualcommons/iqa-rs/pull/79))
+- add the 2.0 migration guide and correct the README ([#111](https://github.com/visualcommons/iqa-rs/pull/111))
+- *(cvvdp)* record the HLG black-pixel divergence ([#110](https://github.com/visualcommons/iqa-rs/pull/110))
+- name the publishing run for re-attaching archives ([#109](https://github.com/visualcommons/iqa-rs/pull/109))
+- attach iqa-cli binaries to releases ([#105](https://github.com/visualcommons/iqa-rs/pull/105))
+- score large images quickly and in bounded memory ([#100](https://github.com/visualcommons/iqa-rs/pull/100))
+- say that scored extreme colors may also print to stderr ([#93](https://github.com/visualcommons/iqa-rs/pull/93))
+- *(deps)* update lcms2 to 2.20 and verify vendored sources ([#85](https://github.com/visualcommons/iqa-rs/pull/85))
+- tighten reference tests to the precision the README claims ([#81](https://github.com/visualcommons/iqa-rs/pull/81))
+- test every promised configuration and gate publishing on it ([#77](https://github.com/visualcommons/iqa-rs/pull/77))
+- pin the Rust toolchain to 1.101.0 ([#74](https://github.com/visualcommons/iqa-rs/pull/74))
+- *(profile)* keep line tables for the workspace and no debug info for dependencies
+- update repository URLs to visualcommons organization
+
 ### Changed scores
 
 - *(ms-ssim)* MS-SSIM now matches the authors' `msssim.m` on sizes that do not

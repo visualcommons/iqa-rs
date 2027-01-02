@@ -4,7 +4,7 @@ resolver = "2"
 
 [workspace.package]
 # The version of both crates, which release-plz bumps.
-version = "1.2.1"
+version = "2.0.0"
 # The MSRV job in .github/workflows/ci.yml reads this line.
 rust-version = "1.92"
 
@@ -73,7 +73,7 @@ gamut-core-4 = ["dep:gamut-core"]
 
 [workspace.dependencies]
 # What `iqa-cli` depends on. Keep the version that of `workspace.package`.
-iqa = { path = ".", version = "1.2.1" }
+iqa = { path = ".", version = "2.0.0" }
 
 [dependencies]
 thiserror = "2.0.18"
