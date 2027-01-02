@@ -1,30 +1,13 @@
 #!/usr/bin/env bash
 #
-# gen-msssim-goldens.sh — regenerate the reference values that
-# tests/ms_ssim.rs checks `iqa::msssim` against, by running the
-# ORIGINAL reference implementation: Wang/Simoncelli/Bovik's `msssim.m`
-# (https://ece.uwaterloo.ca/~z70wang/research/ssim/, msssim.zip — contains
-# `msssim.m` and `ssim_index_new.m`). That is the canonical five-scale MS-SSIM;
-# `iqa::msssim` reproduces it (the same 11x11 Gaussian, weights, and
-# cs-then-full-SSIM combination), so this matches our output against the source
-# of truth on identical pixels (the committed grayscale PGM fixtures, which
-# Octave's `imread` and the Rust test both read).
+# Prints the table of tests/ms_ssim.rs: the scores of the authors' `msssim.m`
+# (https://ece.uwaterloo.ca/~z70wang/research/ssim/) for the committed fixtures.
 #
-#   scripts/gen-msssim-goldens.sh
-#
-# The committed goldens are pinned from its output. CI compares them again every month,
-# with `scripts/check-goldens.py`.
-# `scripts/gen-msssim-goldens.py` is an independent NumPy reimplementation kept
-# as a no-Octave cross-check; both print the same goldens.
-#
-# Dependencies: `octave` with the `image` package (for `imread`, `fspecial`,
-# `imfilter`). On macOS:
+# Needs `octave` with the `image` package, for `imread`, `fspecial`, and `imfilter`. On macOS:
 #   brew install octave && octave --eval "pkg install -forge image"
 #
-# `msssim.m`/`ssim_index_new.m` are downloaded into $REF_DIR (default
-# target/ref-oracle, gitignored and excluded from the packaged crate). They are
-# academically licensed — research use only — so they are fetched on demand and
-# never committed or published.
+# Downloads go to $IQA_REF_ORACLE_DIR (default target/ref-oracle). The authors license
+# their code for research only, so it is never committed or published.
 
 set -euo pipefail
 

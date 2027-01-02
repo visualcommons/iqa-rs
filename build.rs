@@ -1,8 +1,4 @@
-//! Build script.
-//!
-//! With only the pure-Rust metrics (`psnr`, `ssim`) this does nothing: no C or
-//! C++ compiler is invoked. When `ssimulacra2` or `butteraugli` is enabled it
-//! compiles the vendored libjxl C++ subset they share (see `mod native`).
+//! Compiles the C++ of `ssimulacra2` and `butteraugli`. Without them it does nothing.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -11,13 +7,7 @@ fn main() {
     native::build();
 }
 
-/// Compiles the vendored C++ that `ssimulacra2` and `butteraugli` bind to.
-///
-/// Both metrics are bound via FFI to libjxl-derived C++ rather than
-/// reimplemented; they share the same libjxl subset, Highway, and lcms2, so
-/// those are compiled once here and the metric-specific sources are added per
-/// feature. This module is only compiled when at least one of the two features
-/// is enabled, so `cc` and `pkg-config` stay out of a pure-Rust build's graph.
+/// Both metrics share a subset of libjxl, Highway, and lcms2. Each adds its own sources.
 #[cfg(any(feature = "ssimulacra2", feature = "butteraugli"))]
 mod native {
     use std::path::{Path, PathBuf};

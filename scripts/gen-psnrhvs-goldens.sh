@@ -1,28 +1,14 @@
 #!/usr/bin/env bash
 #
-# gen-psnrhvs-goldens.sh — regenerate the reference values that
-# tests/psnr_hvs_m.rs checks `iqa::psnr_hvs_m` against, by running the
-# ORIGINAL reference implementation: Nikolay Ponomarenko's `psnrhvsm.m`
-# (https://www.ponomarenko.info/psnrhvsm.m). That is the canonical definition of
-# PSNR-HVS-M; `iqa::psnr_hvs_m` is a direct port of it, so this matches our output
-# against the source of truth on identical pixels (the committed grayscale PGM
-# fixtures, which Octave's `imread` and the Rust test both read).
+# Prints the table of tests/psnr_hvs_m.rs: the scores of the authors' `psnrhvsm.m`
+# (https://www.ponomarenko.info/psnrhvsm.m) for the committed fixtures. It needs `dct2`,
+# which Octave lacks and this script defines.
 #
-#   scripts/gen-psnrhvs-goldens.sh
-#
-# The committed goldens are pinned from its output. CI compares them again every month,
-# with `scripts/check-goldens.py`.
-# `scripts/gen-psnrhvs-goldens.py` is an independent NumPy reimplementation kept
-# as a no-Octave cross-check; both print the same goldens.
-#
-# Dependencies: `octave` with the `image` package (for `imread`). On macOS:
+# Needs `octave` with the `image` package, for `imread`. On macOS:
 #   brew install octave && octave --eval "pkg install -forge image"
 #
-# `psnrhvsm.m` is downloaded into $REF_DIR (default target/ref-oracle, gitignored
-# and excluded from the packaged crate). It is academically licensed — research
-# use only — so it is fetched on demand and never committed or published. The
-# only thing it needs that the image package doesn't ship is `dct2`, the standard
-# orthonormal 2-D DCT-II, which this script writes as a shim.
+# Downloads go to $IQA_REF_ORACLE_DIR (default target/ref-oracle). The authors license
+# their code for research only, so it is never committed or published.
 
 set -euo pipefail
 

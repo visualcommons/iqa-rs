@@ -7,25 +7,12 @@
 # ]
 # ///
 #
-# gen-iwssim-goldens.py — a no-Octave cross-check of the IW-SSIM goldens.
+# A second implementation in NumPy, written from the reference and not from the Rust, which
+# prints the same table as `gen-iwssim-goldens.sh` without Octave. Its Laplacian pyramid is
+# that of `pyrtools`, the Python version of matlabPyrTools.
 #
-# The AUTHORITATIVE goldens come from `scripts/gen-iwssim-goldens.sh`, which runs
-# the original reference `iwssim.m` (Wang & Li, "Information Content Weighting for
-# Perceptual Image Quality Assessment", IEEE TIP 2011) under Octave. This script
-# is an INDEPENDENT reimplementation of that same five-scale algorithm, written
-# from the reference sources rather than from the Rust: a different language, and
-# the Laplacian pyramid built by `pyrtools` — the Simoncelli lab's own Python
-# port of the matlabPyrTools `buildLpyr` the reference uses (numerically
-# identical: same sqrt(2)-scaled binom5 filter, same reflect1 edges). It exists
-# so the goldens can be re-derived without Octave and so a third implementation
-# has to agree — it prints the same goldens.
-#
-# It reads the committed grayscale PGM fixtures and prints the Rust `GOLDENS`
-# table to paste into tests/iw_ssim.rs. The fixtures are the single
-# source of truth: this script and the Rust test read the identical .pgm files.
-# It also prints the `info_content_weight_map` goldens for the src/iw_ssim.rs
-# unit test, which pins the GSM information weighting directly (the end-to-end
-# score barely depends on it, so it cannot be pinned through the score alone).
+# It also prints the weights that the unit test `info_content_weight_map_matches_...` in
+# src/iw_ssim.rs compares.
 #
 #   uv run scripts/gen-iwssim-goldens.py
 
