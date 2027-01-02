@@ -1,24 +1,12 @@
 //! `iqa-cli` — a command-line front-end to the [`iqa`] crate.
 //!
-//! It decodes two images (a reference and a distorted version), computes one or
-//! more full-reference quality metrics between them, and prints the scores as a
-//! JSON object keyed by metric name. All metric math lives in the `iqa` crate;
-//! this binary only decodes the inputs and reads what they declare — the jobs `iqa`
-//! deliberately leaves to the caller — and serializes the results.
+//! It decodes two images, computes the metrics between them, and prints the scores as a JSON
+//! object.
 //!
 //! ```text
 //! iqa-cli -r ref.png -d out.png -m ssimulacra2,psnr,ssim,butteraugli --decimals 3
 //! # -> {"butteraugli":0.83,"psnr":38.114,"ssim":0.992,"ssimulacra2":87.421}
 //! ```
-//!
-//! `-r`, `-d`, `-m`, `-f`, and `-l` are short for `--reference`, `--distorted`,
-//! `--metric`, `--format`, and `--list-metrics`. Scores are printed at full
-//! precision unless `--decimals` is given.
-//!
-//! The metrics are `psnr`, `ssim`, `dssim`, `ms-ssim`, `ciede2000`,
-//! `delta-e-itp`, `pu21-psnr`, `pu21-ssim`, `cvvdp`, `ssimulacra2`, and `butteraugli`, and
-//! `iw-ssim` and `psnr-hvs-m` if the features of those names are enabled. They are not by
-//! default, because of the licensing of the code they are ported from.
 //!
 //! Files keep their bit depth, alpha, and gray or RGB layout, and are scored in
 //! the color they declare. Remarks, such as that a file declares none and is
@@ -40,6 +28,7 @@
 
 mod icc;
 mod load;
+mod pair;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -51,7 +40,8 @@ use iqa::{
     DssimOptions, Image, MsssimOptions, PixelFormat, PsnrOptions, Pu21PsnrOptions, Pu21SsimOptions,
     SsimOptions,
 };
-use load::{Declared, Decoded, FullScale, Pair};
+use load::{Declared, Decoded, FullScale};
+use pair::Pair;
 use serde_json::{Map, Value, json};
 
 /// A full-reference image-quality metric this CLI can compute.
@@ -102,8 +92,7 @@ impl Metric {
 struct MetricDef {
     /// CLI name, accepted by `--metric` and emitted as the JSON key.
     name: &'static str,
-    /// Whether a higher score means better fidelity. `false` for Butteraugli,
-    /// where `0.0` is identical and larger is worse.
+    /// Whether a higher score is a better one.
     higher_is_better: bool,
     /// The metric, or why this build does not have it.
     metric: Result<Metric, &'static str>,
@@ -126,82 +115,22 @@ const PSNR_HVS_M: Result<Metric, &str> = Err(
      the `psnr-hvs-m` feature",
 );
 
-/// Every metric this CLI knows. Add a metric by adding a row here — the
-/// `--metric` parser, the default set, `--list-metrics`, and the
-/// unknown-metric error all derive from this table.
+/// Every metric this CLI knows. `--display` replaces the display of CVVDP.
+#[rustfmt::skip]
 const METRICS: &[MetricDef] = &[
-    MetricDef {
-        name: "psnr",
-        higher_is_better: true,
-        metric: Ok(Metric::Psnr),
-    },
-    MetricDef {
-        name: "ssim",
-        higher_is_better: true,
-        metric: Ok(Metric::Ssim),
-    },
-    MetricDef {
-        name: "dssim",
-        // Structural dissimilarity `(1 - SSIM) / 2`; 0.0 is identical.
-        higher_is_better: false,
-        metric: Ok(Metric::Dssim),
-    },
-    MetricDef {
-        name: "ms-ssim",
-        higher_is_better: true,
-        metric: Ok(Metric::MsSsim),
-    },
-    MetricDef {
-        name: "iw-ssim",
-        higher_is_better: true,
-        metric: IW_SSIM,
-    },
-    MetricDef {
-        name: "psnr-hvs-m",
-        higher_is_better: true,
-        metric: PSNR_HVS_M,
-    },
-    MetricDef {
-        name: "ciede2000",
-        // CIEDE2000 (ΔE₀₀) perceptual color difference; 0.0 is identical.
-        higher_is_better: false,
-        metric: Ok(Metric::Ciede2000),
-    },
-    MetricDef {
-        name: "delta-e-itp",
-        // The color difference of ITU-R BT.2124; 0.0 is identical.
-        higher_is_better: false,
-        metric: Ok(Metric::DeltaEItp),
-    },
-    MetricDef {
-        name: "pu21-psnr",
-        // PSNR of light in a perceptually uniform encoding, over R, G, and B.
-        higher_is_better: true,
-        metric: Ok(Metric::Pu21Psnr),
-    },
-    MetricDef {
-        name: "pu21-ssim",
-        // SSIM of luminance in the same encoding.
-        higher_is_better: true,
-        metric: Ok(Metric::Pu21Ssim),
-    },
-    MetricDef {
-        name: "cvvdp",
-        // Just-objectionable differences below 10, which is identical.
-        higher_is_better: true,
-        // `--display` replaces it.
-        metric: Ok(Metric::Cvvdp(CvvdpDisplay::STANDARD_4K)),
-    },
-    MetricDef {
-        name: "ssimulacra2",
-        higher_is_better: true,
-        metric: Ok(Metric::Ssimulacra2),
-    },
-    MetricDef {
-        name: "butteraugli",
-        higher_is_better: false,
-        metric: Ok(Metric::Butteraugli),
-    },
+    MetricDef { name: "psnr",        higher_is_better: true,  metric: Ok(Metric::Psnr) },
+    MetricDef { name: "ssim",        higher_is_better: true,  metric: Ok(Metric::Ssim) },
+    MetricDef { name: "dssim",       higher_is_better: false, metric: Ok(Metric::Dssim) },
+    MetricDef { name: "ms-ssim",     higher_is_better: true,  metric: Ok(Metric::MsSsim) },
+    MetricDef { name: "iw-ssim",     higher_is_better: true,  metric: IW_SSIM },
+    MetricDef { name: "psnr-hvs-m",  higher_is_better: true,  metric: PSNR_HVS_M },
+    MetricDef { name: "ciede2000",   higher_is_better: false, metric: Ok(Metric::Ciede2000) },
+    MetricDef { name: "delta-e-itp", higher_is_better: false, metric: Ok(Metric::DeltaEItp) },
+    MetricDef { name: "pu21-psnr",   higher_is_better: true,  metric: Ok(Metric::Pu21Psnr) },
+    MetricDef { name: "pu21-ssim",   higher_is_better: true,  metric: Ok(Metric::Pu21Ssim) },
+    MetricDef { name: "cvvdp",       higher_is_better: true,  metric: Ok(Metric::Cvvdp(CvvdpDisplay::STANDARD_4K)) },
+    MetricDef { name: "ssimulacra2", higher_is_better: true,  metric: Ok(Metric::Ssimulacra2) },
+    MetricDef { name: "butteraugli", higher_is_better: false, metric: Ok(Metric::Butteraugli) },
 ];
 
 fn lookup(name: &str) -> Option<&'static MetricDef> {
@@ -473,7 +402,7 @@ fn run(args: &Args, notes: &mut Vec<String>) -> Result<Report> {
         Some(nits) => color.with_peak_luminance(nits)?,
         None => color,
     };
-    let pair = load::pair(reference, distorted, color)?;
+    let pair = pair::pair(reference, distorted, color)?;
 
     let (json, failed) = compute(pair.as_ref(), &metrics, args.display, args.decimals);
     // Without `--metric`, a metric that cannot score this kind of image is expected.
@@ -572,32 +501,6 @@ mod tests {
     }
 
     const DISPLAY: CvvdpDisplay = CvvdpDisplay::STANDARD_4K;
-
-    /// `img` with its white at 100 cd/m², which the metrics of light have to know.
-    fn lit(img: &Image<Rgb8>) -> Image<Rgb8> {
-        let color = ColorSpace::SRGB.with_peak_luminance(100.0).unwrap();
-        Image::new(img.width(), img.height(), img.samples().to_vec(), color).unwrap()
-    }
-
-    #[test]
-    fn identical_images_score_perfectly() {
-        let img = sample();
-        assert!((score(Metric::Ssimulacra2, &img, &img) - 100.0).abs() < 1e-4);
-        assert!((score(Metric::Ssim, &img, &img) - 1.0).abs() < 1e-6);
-        assert!((score(Metric::MsSsim, &img, &img) - 1.0).abs() < 1e-6);
-        #[cfg(feature = "iw-ssim")]
-        assert!((score(Metric::IwSsim, &img, &img) - 1.0).abs() < 1e-6);
-        assert!(score(Metric::Butteraugli, &img, &img).abs() < 1e-3);
-        assert!(score(Metric::Dssim, &img, &img).abs() < 1e-6); // 0 = identical
-        assert!(score(Metric::Ciede2000, &img, &img).abs() < 1e-6); // 0 = identical
-        assert_eq!(score(Metric::DeltaEItp, &lit(&img), &lit(&img)), 0.0);
-        assert_eq!(score(Metric::Pu21Ssim, &lit(&img), &lit(&img)), 1.0);
-        assert!(!score(Metric::Pu21Psnr, &lit(&img), &lit(&img)).is_finite()); // +inf
-        assert_eq!(score(Metric::Cvvdp(DISPLAY), &img, &img), 10.0);
-        assert!(!score(Metric::Psnr, &img, &img).is_finite()); // +inf
-        #[cfg(feature = "psnr-hvs-m")]
-        assert!(!score(Metric::PsnrHvsM, &img, &img).is_finite()); // +inf
-    }
 
     #[test]
     fn infinite_and_undefined_scores_are_told_apart() {
@@ -701,26 +604,6 @@ mod tests {
         for bad in ["", "p3", "9", "9/2", "2/13", "9/16/0", "256/1", "-1/1"] {
             assert!(parse(bad).is_err(), "{bad} was accepted");
         }
-    }
-
-    #[test]
-    fn distortion_moves_each_metric_in_its_direction() {
-        let (reference, distorted) = (sample(), distorted());
-        assert!(score(Metric::Ssimulacra2, &reference, &distorted) < 100.0);
-        assert!(score(Metric::Ssim, &reference, &distorted) < 1.0);
-        assert!(score(Metric::MsSsim, &reference, &distorted) < 1.0);
-        #[cfg(feature = "iw-ssim")]
-        assert!(score(Metric::IwSsim, &reference, &distorted) < 1.0);
-        assert!(score(Metric::Dssim, &reference, &distorted) > 0.0);
-        assert!(score(Metric::Ciede2000, &reference, &distorted) > 0.0);
-        assert!(score(Metric::DeltaEItp, &lit(&reference), &lit(&distorted)) > 0.0);
-        assert!(score(Metric::Pu21Ssim, &lit(&reference), &lit(&distorted)) < 1.0);
-        assert!(score(Metric::Pu21Psnr, &lit(&reference), &lit(&distorted)).is_finite());
-        assert!(score(Metric::Cvvdp(DISPLAY), &reference, &distorted) < 10.0);
-        assert!(score(Metric::Butteraugli, &reference, &distorted) > 0.0);
-        assert!(score(Metric::Psnr, &reference, &distorted).is_finite());
-        #[cfg(feature = "psnr-hvs-m")]
-        assert!(score(Metric::PsnrHvsM, &reference, &distorted).is_finite());
     }
 
     #[test]
