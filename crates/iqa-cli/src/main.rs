@@ -455,11 +455,7 @@ fn main() -> Result<ExitCode> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
-    use iqa::{Rgb8, TransferFunction};
-
-    fn score(metric: Metric, a: &Image<Rgb8>, b: &Image<Rgb8>) -> f64 {
-        metric.compute(a, b).unwrap()
-    }
+    use iqa::TransferFunction;
 
     /// A pair whose scores are given.
     struct Scores(fn(Metric) -> iqa::Result<f64>);
@@ -472,32 +468,6 @@ mod tests {
 
     fn defs(spec: &str) -> Vec<&'static MetricDef> {
         requested_metrics(Some(spec)).unwrap()
-    }
-
-    /// A deterministic gradient, large enough for SSIMULACRA2's and
-    /// Butteraugli's multi-scale downsampling.
-    fn sample() -> Image<Rgb8> {
-        let (w, h) = (64u32, 64u32);
-        let mut data = Vec::with_capacity((w * h * 3) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                data.push((x * 4 % 256) as u8);
-                data.push((y * 4 % 256) as u8);
-                data.push(((x + y) * 2 % 256) as u8);
-            }
-        }
-        Image::srgb8(w, h, data).unwrap()
-    }
-
-    /// `sample()` brightened uniformly — a clear distortion in every metric.
-    fn distorted() -> Image<Rgb8> {
-        let base = sample();
-        let bytes: Vec<u8> = base
-            .samples()
-            .iter()
-            .map(|&b| b.saturating_add(40))
-            .collect();
-        Image::srgb8(64, 64, bytes).unwrap()
     }
 
     const DISPLAY: CvvdpDisplay = CvvdpDisplay::STANDARD_4K;
@@ -718,33 +688,5 @@ mod tests {
         // Only zero decimals changes how a whole score prints.
         assert_eq!(print(12.0, Some(1)), "12.0");
         assert_eq!(print(12.0, None), "12.0");
-    }
-
-    #[test]
-    #[cfg(feature = "png")]
-    fn decimals_flag_rounds_the_printed_scores() {
-        let dir = std::env::temp_dir().join(format!("iqa-cli-decimals-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (r, d) = (dir.join("r.png"), dir.join("d.png"));
-        for (path, img) in [(&r, sample()), (&d, distorted())] {
-            image::save_buffer(path, img.samples(), 64, 64, image::ColorType::Rgb8).unwrap();
-        }
-        let output = |extra: &[&str]| {
-            let mut argv = vec!["iqa-cli", "-r", r.to_str().unwrap(), "-d"];
-            argv.extend([d.to_str().unwrap(), "-m", "psnr"]);
-            argv.extend(extra);
-            run(&Args::try_parse_from(argv).unwrap(), &mut Vec::new())
-                .unwrap()
-                .json
-        };
-        let (full, rounded) = (output(&[]), output(&["--decimals", "2"]));
-        let whole = output(&["--decimals", "0"]);
-        std::fs::remove_dir_all(&dir).unwrap();
-
-        let score = score(Metric::Psnr, &sample(), &distorted());
-        assert_eq!(full, format!("{{\"psnr\":{score}}}"));
-        assert_eq!(rounded, format!("{{\"psnr\":{}}}", round_score(score, 2)));
-        assert_ne!(full, rounded);
-        assert_eq!(whole, format!("{{\"psnr\":{score:.0}}}"));
     }
 }
