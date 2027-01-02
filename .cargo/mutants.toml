@@ -13,10 +13,6 @@
 minimum_test_timeout = 60
 timeout_multiplier = 3.0
 
-# Equivalent / unviable mutants: mutations that cannot change observable
-# behaviour, so no test can (or should) kill them. Matched against the mutant
-# names printed by `cargo mutants --list`. Add an entry ONLY after confirming a
-# survivor is genuinely equivalent, and say why.
-exclude_re = [
-    # (populated below as survivors are confirmed equivalent)
-]
+# Mutants that no test can tell from the original, by their names in
+# `cargo mutants --list`. Say why for each.
+exclude_re = []
