@@ -433,6 +433,21 @@ fn opt_in_metrics_are_scored_or_say_why_they_are_not_built() {
 }
 
 #[test]
+fn decimals_rounds_the_printed_scores() {
+    let files = Files::new("decimals");
+    let [a, b] = ["gradient_ref.ppm", "gradient_lo.ppm"].map(shared);
+    let score = |args: &[&str]| {
+        let output = files.run(&a, &b, &[&["-m", "psnr"], args].concat());
+        output.json["psnr"].clone()
+    };
+    let exact = score(&[]).as_f64().unwrap();
+    let rounded = (exact * 100.0).round() / 100.0;
+    assert_ne!(exact, rounded);
+    assert_eq!(score(&["--decimals", "2"]), json!(rounded));
+    assert_eq!(score(&["--decimals", "0"]), json!(exact.round() as i64));
+}
+
+#[test]
 fn a_run_without_any_score_fails() {
     let files = Files::new("unscored");
     let linear = colored(cicp([9, 16, 0, 1]));
