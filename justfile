@@ -49,7 +49,7 @@ size:
 # Break the code in every way cargo-mutants knows, and check that a test fails each time.
 mutants metric:
     CARGO_PROFILE_DEV_OPT_LEVEL=1 cargo mutants --no-default-features \
-        --features {{ if metric == "model" { "psnr,ssim,delta-e-itp,pu21" } else { metric + ",vendored-lcms2" } }} \
+        --features {{ if metric == "model" { "full,iw-ssim,vendored-lcms2,gamut-core-4" } else { metric + ",vendored-lcms2" } }} \
         {{ if metric == "model" { "-f src/image.rs -f src/color.rs" } else { "-f 'src/" + replace(metric, "-", "_") + ".rs' -f 'src/" + replace(metric, "-", "_") + "/*.rs'" } }}
 
 # Needs uv, Octave, CMake, Ninja, and a C++ compiler. `just check-goldens ssim` checks one metric.
